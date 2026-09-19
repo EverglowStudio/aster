@@ -1,0 +1,41 @@
+.fixture-shell { height: 100%; display: flex; flex-direction: column; background: #eeefea; color: #303b33; font-size: 13px; }
+.fixture-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 28px; border-bottom: 1px solid #dce0d8; }
+.fixture-header p { color: #7e887d; font-size: 11px; letter-spacing: .01em; }
+.fixture-brand { display: flex; align-items: center; gap: 12px; font-weight: 650; font-size: 19px; letter-spacing: -.04em; white-space: nowrap; }
+.fixture-mark { font-size: 30px; line-height: 1; color: #47735a; }
+.fixture-tag { margin-left: 10px; font-size: 10px; font-weight: 500; letter-spacing: .03em; padding: 4px 8px; border: 1px solid #cfd7cc; border-radius: 4px; color: #717d70; vertical-align: middle; }
+.fixture-workspace { display: grid; grid-template-columns: 228px minmax(0, 1fr); flex: 1; min-height: 0; }
+.fixture-sidebar { padding: 28px 18px 16px; overflow: auto; border-right: 1px solid #dce0d8; }
+.fixture-label { text-transform: uppercase; font-size: 9px; font-weight: 650; letter-spacing: .12em; color: #8c9488; padding: 0 10px; margin-bottom: 10px; }
+.fixture-sidebar nav { display: flex; flex-direction: column; gap: 3px; }
+.fixture-sidebar nav button, .fixture-buttons button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px; border-radius: 6px; font-size: 12px; text-align: left; color: #697566; }
+.fixture-sidebar nav button:hover, .fixture-buttons button:hover { background: #e3e7de; }
+.fixture-sidebar nav button[aria-pressed="true"] { background: #dfe6d9; color: #375c44; font-weight: 600; }
+.fixture-section { border-top: 1px solid #dce0d8; margin-top: 24px; padding-top: 20px; }
+.fixture-segment { display: flex; padding: 3px; border: 1px solid #d7ddd2; border-radius: 7px; margin: 0 8px 12px; }
+.fixture-segment button { flex: 1; text-transform: capitalize; padding: 5px 4px; border-radius: 4px; font-size: 10px; color: #768271; }
+.fixture-segment button[aria-pressed="true"] { background: #fcfcf8; color: #344f3b; box-shadow: 0 1px 3px #28352a12; }
+.fixture-row { display: flex; align-items: center; justify-content: space-between; padding: 0 8px; font-size: 11px; color: #717d6c; }
+.fixture-row > button[aria-pressed="true"] { color: #375c44; text-decoration: underline; text-underline-offset: 4px; }
+.fixture-scale { display: flex; gap: 8px; }.fixture-scale button { width: 24px; height: 26px; font-weight: 550; }
+.fixture-buttons { display: flex; flex-direction: column; gap: 1px; }
+.fixture-buttons button { font-size: 11px; padding: 8px 10px; }.fixture-buttons button span { color: #8c9886; }
+.fixture-buttons button[aria-pressed="true"] { background: #e6dfcf; color: #8b673e; }
+.fixture-diagnostics { margin: 24px 10px 14px; padding-top: 16px; border-top: 1px solid #dce0d8; font-size: 10px; line-height: 2; }
+.fixture-diagnostics > div { display: flex; justify-content: space-between; gap: 8px; }.fixture-diagnostics dt { color: #8b9585; }.fixture-diagnostics dd { font-variant-numeric: tabular-nums; color: #53654e; }
+.fixture-footnote { font-size: 9px; line-height: 1.7; color: #929b8e; padding: 0 10px; }
+.fixture-stage { display: flex; flex-direction: column; min-height: 0; padding: 28px 32px 0; }
+.fixture-frame { min-height: 0; flex: 1; max-width: 1050px; width: 100%; align-self: center; overflow: hidden; border: 1px solid #dfe2d9; border-radius: 12px; box-shadow: 0 8px 28px #2c412908; }
+.fixture-status { min-height: 43px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 10px; font-size: 10px; line-height: 1.4; color: #8b9685; }
+.fixture-status > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.fixture-status-dot { width: 5px; height: 5px; border-radius: 50%; background: #85987a; flex-shrink: 0; }
+@media (max-width: 900px) {
+  .fixture-header { padding: 16px 20px; }.fixture-header p { max-width: 190px; text-align: right; font-size: 9px; }
+  .fixture-workspace { grid-template-columns: 190px minmax(0, 1fr); }.fixture-sidebar { padding: 24px 10px 16px; }.fixture-stage { padding: 20px 20px 0; }
+}
+@media (max-width: 620px) {
+  .fixture-header { padding: 12px 16px; }.fixture-brand { font-size: 16px; }.fixture-tag { display: none; }.fixture-header p { max-width: 180px; }
+  .fixture-workspace { display: flex; flex-direction: column; }.fixture-sidebar { padding: 10px 12px; border-right: 0; border-bottom: 1px solid #dce0d8; flex-shrink: 0; }
+  .fixture-sidebar > .fixture-label, .fixture-sidebar .fixture-section, .fixture-diagnostics, .fixture-footnote { display: none; }
+  .fixture-sidebar nav { flex-direction: row; overflow-x: auto; }.fixture-sidebar nav button { white-space: nowrap; font-size: 10px; padding: 6px 10px; }
+  .fixture-stage { padding: 0; flex: 1; }.fixture-frame { border: 0; border-radius: 0; }.fixture-status { min-height: 30px; font-size: 9px; padding: 8px; }
+}
