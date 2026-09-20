@@ -2,7 +2,13 @@
 
 AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
 
-This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. Conversation persistence, the execution owner, standalone product FFI bindings and product host UI remain separate work. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
+This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. The execution owner and complete conversation product remain separate work. The Apple source host consumes standalone product FFI bindings. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
+
+## Selected text publication
+
+On Unix, `aster_core::publisher::Publisher` publishes explicitly selected Markdown and plain-text sources as independent Weft Document bodies. Replicated `ProjectRef` values contain stable project/node identities and display metadata; the computer's local root stays in node-local storage. Publication persists an intent before the independent body transaction, then replays the same command after an interrupted or uncertain result.
+
+The publisher scans at most 64 sources per batch, tracks bounded filesystem hints and reconciles after overflow or restart. It preserves identity across observed renames, keeps the last good body on missing, binary, unstable, oversized or inaccessible sources, and does not follow symlinks. Deselect and close cancel the previous scan generation and await its work. Selection is explicit; it does not start a daemon, upload arbitrary directories or turn filesystem events into a durable queue.
 
 ## Document sessions
 
@@ -26,7 +32,7 @@ The crate re-exports the shared Item body, metadata, version and receipt types, 
 
 ## Dependencies and validation
 
-The Rust toolchain is pinned in `rust-toolchain.toml`. Both Weft dependencies use the same full Git revision declared in the root `Cargo.toml`; `Cargo.lock` records the resolved graph. The crate does not depend on the demo or declare a separate UniFFI dependency. The demo supplies the existing single FFI host.
+The Rust toolchain is pinned in `rust-toolchain.toml`. Weft dependencies and the product UniFFI runtime use the same full Git revision declared in the root `Cargo.toml`; `Cargo.lock` records the resolved graph. Product FFI and Apple hosts live here and do not depend on the demo. Their generation tools resolve the matching generator from the actual fixed Weft source.
 
 Native integration tests use real SQLite to cover explicit and idempotent creation, observation without selection with editing still enabled, fixed application and workspace isolation with reused titles and command IDs, file-backed recovery, independent title/body versions and outcomes, expected-version conflicts, deletion/restore, independent close, and drop cancellation while an owned native stream survives. Two-replica tests copy one creation and its body initialization before editing the same Item ID on both nodes; organization-only synchronization leaves the body awaiting initialization. Temporary databases use the platform's existing `tempfile` testing pattern and are removed after their owners close.
 

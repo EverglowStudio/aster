@@ -1,0 +1,166 @@
+use super::types::*;
+use notify::{
+    Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    event::{ModifyKind, RenameMode},
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::mpsc;
+
+pub(super) enum Hint {
+    Changed,
+    Rename(PathBuf, PathBuf),
+    RenameCandidate(PathBuf),
+    Unavailable,
+}
+
+pub(super) struct Watch {
+    watcher: Option<RecommendedWatcher>,
+    tx: mpsc::Sender<Hint>,
+    pub rx: mpsc::Receiver<Hint>,
+    overflow: Arc<AtomicBool>,
+    pub unavailable: bool,
+    interests: Vec<(PathBuf, SelectionKind)>,
+}
+
+impl Watch {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel(EVENT_CAPACITY);
+        let overflow = Arc::new(AtomicBool::new(false));
+        Self {
+            watcher: None,
+            tx,
+            rx,
+            overflow,
+            unavailable: false,
+            interests: Vec::new(),
+        }
+    }
+
+    pub fn rebuild(&mut self, paths: &[(PathBuf, SelectionKind)]) {
+        self.watcher.take();
+        self.unavailable = false;
+        self.interests = paths.to_vec();
+        let tx = self.tx.clone();
+        let overflow = self.overflow.clone();
+        let interests = self.interests.clone();
+        let watcher = RecommendedWatcher::new(
+            move |event| send(&tx, &overflow, &interests, event),
+            Config::default().with_follow_symlinks(false),
+        );
+        let mut watcher = match watcher {
+            Ok(w) => w,
+            Err(_) => {
+                self.unavailable = true;
+                return;
+            }
+        };
+        for (path, kind) in paths {
+            // A file's parent is necessary for editor atomic replacement; events
+            // are hints only and never broaden the persisted selection.
+            let watched = if *kind == SelectionKind::File {
+                path.parent().unwrap_or(path)
+            } else {
+                path
+            };
+            let mode = if *kind == SelectionKind::Directory {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            if watcher.watch(watched, mode).is_err() {
+                self.unavailable = true;
+            }
+            if *kind == SelectionKind::Directory
+                && let Some(parent) = path.parent()
+                && watcher.watch(parent, RecursiveMode::NonRecursive).is_err()
+            {
+                self.unavailable = true;
+            }
+        }
+        self.watcher = Some(watcher);
+    }
+
+    pub fn hint(&self, event: notify::Result<Event>) {
+        send(&self.tx, &self.overflow, &self.interests, event);
+    }
+    pub fn take_overflow(&self) -> bool {
+        self.overflow.swap(false, Ordering::AcqRel)
+    }
+    pub fn close(&mut self) {
+        self.watcher.take();
+        self.rx.close();
+    }
+}
+
+fn send(
+    tx: &mpsc::Sender<Hint>,
+    overflow: &AtomicBool,
+    interests: &[(PathBuf, SelectionKind)],
+    event: notify::Result<Event>,
+) {
+    if let Ok(event) = &event
+        && !relevant(event, interests)
+    {
+        return;
+    }
+    let hint = match event {
+        Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
+        Ok(event)
+            if event.kind == EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+                && event.paths.len() == 2
+                && event
+                    .paths
+                    .iter()
+                    .all(|p| p.as_os_str().len() <= MAX_PATH_BYTES) =>
+        {
+            Hint::Rename(event.paths[0].clone(), event.paths[1].clone())
+        }
+        Ok(event)
+            if matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
+                && event.paths.len() == 1
+                && event.paths[0].as_os_str().len() <= MAX_PATH_BYTES =>
+        {
+            Hint::RenameCandidate(event.paths[0].clone())
+        }
+        Ok(_) => Hint::Changed,
+        Err(_) => Hint::Unavailable,
+    };
+    if tx.try_send(hint).is_err() {
+        overflow.store(true, Ordering::Release);
+    }
+}
+
+fn relevant(event: &Event, interests: &[(PathBuf, SelectionKind)]) -> bool {
+    use notify::event::{CreateKind, RemoveKind};
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
+    }
+    if event.need_rescan() || event.paths.is_empty() {
+        return true;
+    }
+    let rename = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
+    let directory = matches!(
+        event.kind,
+        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
+            | EventKind::Any
+            | EventKind::Other
+    ) || rename;
+    event.paths.iter().any(|path| {
+        interests.iter().any(|(selected, kind)| match kind {
+            SelectionKind::File => {
+                path == selected || (rename && path.parent() == selected.parent())
+            }
+            SelectionKind::Directory => {
+                path == selected
+                    || (path.starts_with(selected) && (directory || text_extension(path)))
+            }
+        })
+    })
+}

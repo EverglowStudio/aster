@@ -1,5 +1,8 @@
 //! Item document sessions backed by the shared Weft runtime.
 
+#[cfg(unix)]
+pub mod publisher;
+
 use std::sync::Arc;
 use weft_core::{
     client::Client,
