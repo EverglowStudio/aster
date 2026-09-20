@@ -10,7 +10,7 @@ publish.workspace = true
 default = []
 postgres = ["weft-core/postgres"]
 
-[dependencies]
+[target.'cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))'.dependencies]
 aster-client = { path = "../aster-client" }
 aster-core = { path = "../aster-core" }
 weft-core.workspace = true
@@ -37,6 +37,6 @@ name = "aster-server"
 path = "src/bin/aster-server.rs"
 required-features = ["postgres"]
 
-[dev-dependencies]
+[target.'cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))'.dev-dependencies]
 tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

@@ -14,7 +14,7 @@ Published document Entries use the selected source's filename as their explicit 
 
 ## Document hosts
 
-The native [`aster-host`](crates/aster-host/README.md) provides an explicitly initialized SQLite daemon and a PostgreSQL server. The daemon owns selected-source publication independently of the Apple App, exposes source control only on its private Unix socket, and can serve document replication over authenticated TLS. The server validates its provisioned schema and exposes document/relay protocols without local source control or a Codex runtime.
+The native [`aster-host`](crates/aster-host/README.md) provides an explicitly initialized SQLite daemon and a PostgreSQL server. Its dependencies and entry points are limited to native Unix hosts; unsupported binary targets report an error. The portable crates and workspace WASM check do not imply a browser-hosted daemon. The daemon owns selected-source publication independently of the Apple App, exposes source control only on its private Unix socket, and can serve document replication over authenticated TLS. The server validates its provisioned schema and exposes document/relay protocols without local source control or a Codex runtime.
 
 [`aster-client`](crates/aster-client/README.md) supplies typed read-only catalog access and the separate Unix source-control capability. Relative-link lookup uses bounded pages and opaque cursors; consumers restart after catalog changes. Local contract results and product/device evidence are tracked in the workspace; these components alone do not establish a deployed cloud or cross-device route.
 
