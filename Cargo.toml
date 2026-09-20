@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/aster-core", "crates/aster-codex"]
+members = ["crates/aster-core", "crates/aster-codex", "crates/aster-ffi"]
 resolver = "3"
 
 [workspace.package]
@@ -10,9 +10,10 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-weft-core = { git = "https://github.com/EverglowStudio/weft.git", rev = "f48d559af37ae4023ded3ebc56cabfa8ae5eecda" }
-weft-ui = { git = "https://github.com/EverglowStudio/weft.git", rev = "f48d559af37ae4023ded3ebc56cabfa8ae5eecda" }
+weft-core = { git = "https://github.com/EverglowStudio/weft.git", rev = "aa1ab57a9dfa656c716e592277241f0b88d4c944" }
+weft-ui = { git = "https://github.com/EverglowStudio/weft.git", rev = "aa1ab57a9dfa656c716e592277241f0b88d4c944" }
 futures = "0.3"
+uniffi = { git = "https://github.com/EverglowStudio/weft.git", rev = "aa1ab57a9dfa656c716e592277241f0b88d4c944", default-features = false, features = ["macro-scaffolding", "async-runtime", "default-async-runtime-tokio", "wasm-unstable-single-threaded"] }
 
 [profile.dev]
 debug = 0

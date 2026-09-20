@@ -1,0 +1,22 @@
+[package]
+name = "aster-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+aster-core = { path = "../aster-core" }
+weft-core.workspace = true
+futures.workspace = true
+uniffi.workspace = true
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+tempfile = "3"
