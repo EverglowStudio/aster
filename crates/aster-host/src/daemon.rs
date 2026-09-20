@@ -1,0 +1,306 @@
+use crate::{
+    DaemonConfig, Result,
+    control::{Control, wait},
+    lease::Lease,
+    registration::Registrations,
+    scope, unavailable,
+};
+use aster_core::publisher::Publisher;
+use futures::StreamExt;
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
+use weft_core::{
+    CancellationToken, ConnectError,
+    client::Client,
+    peer::{PeerService, RouteConfig, RoutePhase, RouteSession},
+    relay::{MAX_RELAY_PAGE_ENTRIES, PullRelay, RelayPage, RelayTarget},
+    rpc,
+    service::Owner,
+};
+
+#[derive(Clone, Debug)]
+pub struct DaemonAddress {
+    pub socket: PathBuf,
+    pub lan: Option<SocketAddr>,
+    pub node_id: String,
+    /// The Apple Bonjour publisher advertises these bytes and the bound LAN port.
+    /// They carry exactly the PeerService incarnation served by that listener.
+    pub bonjour_txt: Option<Vec<u8>>,
+}
+
+pub struct Daemon {
+    owner: Arc<Owner>,
+    workspace: String,
+    route: Option<Arc<RouteSession>>,
+    address: DaemonAddress,
+    stop: CancellationToken,
+    done: watch::Receiver<Option<Result<()>>>,
+}
+
+impl Daemon {
+    /// Explicitly initialize the current layout; the platform rejects old schemas.
+    /// No network listener starts and no source is selected by initialization.
+    pub async fn initialize(config: &DaemonConfig) -> Result<()> {
+        scope(&config.workspace)?;
+        let lease = Lease::acquire(&config.database, &config.socket, true)?;
+        let url = lease.database_url()?;
+        Owner::migrate(&url).await?;
+        let owner = Owner::open_with_route(&url, &reserved_route(config)?).await?;
+        let initialized = async {
+            Registrations::open(owner.clone(), config.workspace.clone()).await?;
+            let mut publisher = Publisher::open(owner.clone(), config.workspace.clone()).await?;
+            publisher.close().await
+        }
+        .await;
+        let closed = owner.close().await;
+        initialized.and(closed)
+    }
+
+    pub async fn open(config: DaemonConfig) -> Result<Self> {
+        let peer_scope = scope(&config.workspace)?;
+        let cloud_record = config
+            .cloud
+            .as_ref()
+            .map(|c| c.record(peer_scope.clone()))
+            .transpose()?;
+        let route_config = reserved_route(&config)?;
+        let lan = match &config.lan {
+            Some(endpoint) => {
+                let access = endpoint.prepare(false)?;
+                let listener = TcpListener::bind(endpoint.listen)
+                    .await
+                    .map_err(|_| unavailable("could not bind daemon LAN listener"))?;
+                let address = listener
+                    .local_addr()
+                    .map_err(|_| unavailable("LAN address unavailable"))?;
+                Some((listener, access, address))
+            }
+            None => None,
+        };
+        let mut lease = Lease::acquire(&config.database, &config.socket, false)?;
+        let unix = lease.bind().await?;
+        // Reserve the cloud pairing even when disabled in this launch; removing
+        // cloud configuration must not resurrect a previously saved sync loop.
+        let owner = Owner::open_with_route(&lease.database_url()?, &route_config).await?;
+        let route = match cloud_record {
+            Some(record) => {
+                let result = async {
+                    owner
+                        .storage_write(move |store| {
+                            Box::pin(async move {
+                                store
+                                    .pairing_save(record)
+                                    .await
+                                    .map_err(|_| unavailable("cloud pairing persistence failed"))
+                            })
+                        })
+                        .await?;
+                    RouteSession::open_with_item_sync(&owner, route_config)
+                        .await
+                        .map(Arc::new)
+                        .map_err(|_| {
+                            ConnectError::failed_precondition("cloud route could not be opened")
+                        })
+                }
+                .await;
+                match result {
+                    Ok(route) => Some(route),
+                    Err(error) => {
+                        let _ = owner.close().await;
+                        return Err(error);
+                    }
+                }
+            }
+            None => None,
+        };
+        let control = match Control::start(owner.clone(), config.workspace.clone()).await {
+            Ok(control) => control,
+            Err(error) => {
+                if let Some(route) = &route {
+                    let _ = route.close().await;
+                }
+                let _ = owner.close().await;
+                return Err(error);
+            }
+        };
+        let peer = match PeerService::new(owner.clone(), peer_scope) {
+            Ok(peer) => peer,
+            Err(_) => {
+                let _ = control.close().await;
+                if let Some(route) = &route {
+                    let _ = route.close().await;
+                }
+                let _ = owner.close().await;
+                return Err(ConnectError::failed_precondition(
+                    "daemon node identity is invalid",
+                ));
+            }
+        };
+        let address = DaemonAddress {
+            socket: lease.socket.clone(),
+            lan: lan.as_ref().map(|(_, _, address)| *address),
+            node_id: owner.identity().into(),
+            bonjour_txt: lan.as_ref().map(|_| peer.bonjour_txt()),
+        };
+        let stop = CancellationToken::new();
+        let mut listeners = JoinSet::new();
+        let local = rpc::router(rpc::Handler::Owner {
+            owner: owner.clone(),
+            allow_proxy: false,
+        });
+        let service = rpc::configured_service(control.register(local));
+        let cancelled = stop.clone();
+        listeners.spawn(async move {
+            weft_core::server::serve_unix_service(unix, service, cancelled)
+                .await
+                .map_err(|_| unavailable("daemon IPC listener failed"))
+        });
+        if let Some((listener, access, _)) = lan {
+            let router = peer.register(rpc::router(rpc::Handler::Owner {
+                owner: owner.clone(),
+                allow_proxy: false,
+            }));
+            let cancelled = stop.clone();
+            listeners.spawn(async move {
+                access
+                    .serve(listener, rpc::configured_service(router), cancelled)
+                    .await
+                    .map_err(|_| unavailable("daemon LAN listener failed"))
+            });
+        }
+        let (finished, done) = watch::channel(None);
+        let cancellation = stop.clone();
+        let owned = owner.clone();
+        let sync = route.clone();
+        tokio::spawn(async move {
+            let mut changes = owned.changes();
+            let failure = async {
+                loop {
+                    if let Err(error) = changes.borrow_and_update().clone() {
+                        return error;
+                    }
+                    if changes.changed().await.is_err() {
+                        return unavailable("daemon storage worker stopped");
+                    }
+                }
+            };
+            let cloud_failure = async {
+                let Some(route) = &sync else {
+                    return futures::future::pending::<ConnectError>().await;
+                };
+                let mut states = route.watch();
+                while let Some(state) = states.next().await {
+                    if matches!(state.phase, RoutePhase::Failed | RoutePhase::Closed) {
+                        return unavailable("cloud route worker stopped");
+                    }
+                }
+                unavailable("cloud route state stream stopped")
+            };
+            let mut result = tokio::select! { biased;
+                _ = cancellation.cancelled() => Ok(()),
+                result = wait(control.done.clone()) => result.and(Err(unavailable("publisher stopped unexpectedly"))),
+                error = failure => Err(error),
+                error = cloud_failure => Err(error),
+                result = listeners.join_next() => listener_result(result),
+            };
+            control.stop();
+            cancellation.cancel();
+            while let Some(joined) = listeners.join_next().await {
+                let next = listener_result(Some(joined));
+                result = result.and(next);
+            }
+            let closed = control.close().await;
+            result = result.and(closed);
+            if let Some(route) = sync {
+                let closed = route
+                    .close()
+                    .await
+                    .map_err(|_| unavailable("cloud route did not drain"));
+                result = result.and(closed);
+            }
+            let closed = owned.close().await;
+            result = result.and(closed);
+            drop(lease);
+            finished.send_replace(Some(result));
+        });
+        Ok(Self {
+            owner,
+            workspace: config.workspace,
+            route,
+            address,
+            stop,
+            done,
+        })
+    }
+
+    pub fn address(&self) -> DaemonAddress {
+        self.address.clone()
+    }
+    pub fn platform_client(&self) -> Client {
+        Client::direct(self.owner.clone())
+    }
+    pub fn cloud_states(
+        &self,
+    ) -> Option<futures::stream::BoxStream<'static, weft_core::peer::RouteStatus>> {
+        self.route.as_ref().map(|route| route.watch())
+    }
+
+    /// Pull one bounded page over the currently identity-verified cloud lease.
+    /// S10 does not accept execution or ACK a page. S16 supplies the durable
+    /// ExecutionHandle consumer before acknowledging any relay revision.
+    pub async fn pull_relay_page(&self, after: u64) -> Result<RelayPage> {
+        let route = self
+            .route
+            .as_ref()
+            .ok_or_else(|| ConnectError::failed_precondition("cloud relay is not configured"))?;
+        let lease = route
+            .current()
+            .ok_or_else(|| unavailable("cloud relay is not connected"))?;
+        lease
+            .client()
+            .relay_pull(PullRelay {
+                target: RelayTarget {
+                    app_id: "aster".into(),
+                    workspace_id: self.workspace.clone(),
+                    node_id: self.owner.identity().into(),
+                },
+                after,
+                limit: MAX_RELAY_PAGE_ENTRIES,
+            })
+            .await
+    }
+    pub async fn wait_stopped(&self) -> Result<()> {
+        wait(self.done.clone()).await
+    }
+    pub async fn close(&self) -> Result<()> {
+        self.stop.cancel();
+        self.wait_stopped().await
+    }
+}
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+fn reserved_route(config: &DaemonConfig) -> Result<RouteConfig> {
+    let scope = scope(&config.workspace)?;
+    match &config.cloud {
+        Some(cloud) => cloud.route(scope),
+        None => Ok(RouteConfig {
+            scope,
+            target_node_id: "disabled".into(),
+            lan_pairing_id: "aster-cloud".into(),
+            cloud: None,
+            cached_lan_origins: Vec::new(),
+        }),
+    }
+}
+pub(crate) fn listener_result(
+    value: Option<std::result::Result<Result<()>, tokio::task::JoinError>>,
+) -> Result<()> {
+    match value {
+        Some(Ok(result)) => result,
+        _ => Err(unavailable("host listener worker stopped")),
+    }
+}

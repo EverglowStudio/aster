@@ -476,15 +476,15 @@ impl Conversations {
             source,
             input_digest,
         };
+        let title = match role {
+            TurnRole::User => "User",
+            TurnRole::Assistant => "Assistant",
+        };
         let mut mutations = vec![
             ItemMutation::Create {
                 temp_id: "turn".into(),
                 kind: ItemKind::Message,
-                title: match role {
-                    TurnRole::User => "User",
-                    TurnRole::Assistant => "Assistant",
-                }
-                .into(),
+                title: title.into(),
                 properties: properties("turn", &metadata)?,
                 file: None,
             },
@@ -492,6 +492,7 @@ impl Conversations {
                 temp_id: "membership".into(),
                 parent: ItemRef::Id(conversation.item_id.clone()),
                 child: ItemRef::Temp("turn".into()),
+                name: title.into(),
                 properties: BTreeMap::from([(
                     "aster_relation".into(),
                     Json::String("contains".into()),
@@ -504,6 +505,7 @@ impl Conversations {
                 temp_id: "causal".into(),
                 parent: ItemRef::Id(cause.clone()),
                 child: ItemRef::Temp("turn".into()),
+                name: title.into(),
                 properties: BTreeMap::from([(
                     "aster_relation".into(),
                     Json::String("causes".into()),

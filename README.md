@@ -10,9 +10,19 @@ On Unix, `aster_core::publisher::Publisher` publishes explicitly selected Markdo
 
 The publisher scans at most 64 sources per batch, tracks bounded filesystem hints and reconciles after overflow or restart. It preserves identity across observed renames, keeps the last good body on missing, binary, unstable, oversized or inaccessible sources, and does not follow symlinks. Deselect and close cancel the previous scan generation and await its work. Selection is explicit; it does not start a daemon, upload arbitrary directories or turn filesystem events into a durable queue.
 
+Published document Entries use the selected source's filename as their explicit initial name. Item and Entry IDs are canonical UUID strings; the Entry name is independent of the document title and local path metadata.
+
+## Document hosts
+
+The native [`aster-host`](crates/aster-host/README.md) provides an explicitly initialized SQLite daemon and a PostgreSQL server. The daemon owns selected-source publication independently of the Apple App, exposes source control only on its private Unix socket, and can serve document replication over authenticated TLS. The server validates its provisioned schema and exposes document/relay protocols without local source control or a Codex runtime.
+
+[`aster-client`](crates/aster-client/README.md) supplies typed read-only catalog access and the separate Unix source-control capability. Relative-link lookup uses bounded pages and opaque cursors; consumers restart after catalog changes. Local contract results and product/device evidence are tracked in the workspace; these components alone do not establish a deployed cloud or cross-device route.
+
 ## Conversation records
 
 `aster_core::conversation::Conversations` stores a conversation as a Folder and each role turn as an independent Message Item. Small organization metadata supports lists without reading bodies; stable internal entry/block IDs preserve reasoning, tool calls/results and text deltas in typed Map/List/Text containers. Membership and causal edges are separate. Missing bodies and partially published bodies remain explicit states.
+
+Membership and causal Entries use the child turn's existing `User` or `Assistant` display label as their explicit name. Relations remain identified by typed metadata and canonical Item/Entry UUIDs; names do not determine conversation or turn identity.
 
 The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. An execution owner must persist each normalized event and sequence before publishing it. Exact event replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the same event digest and only publishing its final receipt after completion. This module does not dispatch Codex, create an execution queue or claim exactly-once external effects.
 
@@ -41,6 +51,8 @@ The crate re-exports the shared Item body, metadata, version and receipt types, 
 The Rust toolchain is pinned in `rust-toolchain.toml`. Weft dependencies and the product UniFFI runtime use the same full Git revision declared in the root `Cargo.toml`; `Cargo.lock` records the resolved graph. Product FFI and Apple hosts live here and do not depend on the demo. Their generation tools resolve the matching generator from the actual fixed Weft source.
 
 Native integration tests use real SQLite to cover explicit and idempotent creation, observation without selection with editing still enabled, fixed application and workspace isolation with reused titles and command IDs, file-backed recovery, independent title/body versions and outcomes, expected-version conflicts, deletion/restore, independent close, and drop cancellation while an owned native stream survives. Two-replica tests copy one creation and its body initialization before editing the same Item ID on both nodes; organization-only synchronization leaves the body awaiting initialization. Temporary databases use the platform's existing `tempfile` testing pattern and are removed after their owners close.
+
+Organization test replication carries the source's persistent space `epoch` through manifest pages, persists each manifest and transfers its actual fragments in chunks of at most 256 KiB before checking durable receipts. Organization versions are logical writer prefixes; body versions remain independent native version vectors. Existing conversation, document body, replay, cancellation and resource-close assertions remain in place.
 
 The committed lockfile pins the standalone dependency graph. Run:
 

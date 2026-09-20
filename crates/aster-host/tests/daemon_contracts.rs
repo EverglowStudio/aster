@@ -1,0 +1,378 @@
+#![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
+mod common;
+use aster_client::{DaemonClient, SelectionKind, SourceProblem, SourceStatus};
+use aster_host::{Daemon, EndpointConfig, NetworkAccess};
+use common::*;
+use futures::StreamExt;
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    time::Duration,
+};
+use weft_core::{ErrorCode, client::Client, items::ItemBodyKey, peer::PeerScope};
+
+#[tokio::test]
+async fn ipc_publisher_persists_identity_and_last_good_body_across_restart() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("read me.md"), "你好 from the real source").unwrap();
+    let (daemon, client) = fixture.start().await;
+    let project = client
+        .register_project(
+            "register".into(),
+            "Project".into(),
+            fixture.root.to_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+    let again = client
+        .register_project(
+            "register".into(),
+            "Project".into(),
+            fixture.root.to_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, project);
+    assert_eq!(
+        client
+            .register_project(
+                "register".into(),
+                "Changed payload".into(),
+                fixture.root.to_str().unwrap().into()
+            )
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Aborted
+    );
+    let selection = client
+        .select(
+            project.project_id.clone(),
+            "read me.md".into(),
+            SelectionKind::File,
+        )
+        .await
+        .unwrap();
+    let source = sources(&client, &project.item_id, 1).await.remove(0);
+    let key = ItemBodyKey {
+        space: client.catalog().space(),
+        item_id: source.item_id.clone(),
+    };
+    let body = client
+        .platform_client()
+        .item_body_get(key.clone())
+        .await
+        .unwrap();
+    assert_eq!(body.text.as_deref(), Some("你好 from the real source"));
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("read me.md")).unwrap(),
+        "你好 from the real source"
+    );
+    client.deselect(selection.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let page = client
+                .catalog()
+                .sources(project.item_id.clone(), String::new(), 64)
+                .await
+                .unwrap();
+            if page.entries[0].status == SourceStatus::Deselected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.close().await.unwrap();
+    client.close().await.unwrap();
+    let socket = daemon.address().socket;
+    daemon.close().await.unwrap();
+    assert!(!socket.exists());
+    let daemon = Daemon::open(fixture.config.clone()).await.unwrap();
+    let client = fixture.connect(&daemon).await;
+    assert_eq!(
+        client
+            .register_project(
+                "register".into(),
+                "Project".into(),
+                fixture.root.to_str().unwrap().into()
+            )
+            .await
+            .unwrap(),
+        project
+    );
+    let page = client
+        .catalog()
+        .sources(project.item_id, String::new(), 64)
+        .await
+        .unwrap();
+    assert_eq!(page.entries[0].source_id, source.source_id);
+    assert_eq!(page.entries[0].item_id, source.item_id);
+    assert_eq!(
+        client
+            .platform_client()
+            .item_body_get(key)
+            .await
+            .unwrap()
+            .text,
+        body.text
+    );
+    client.close().await.unwrap();
+    daemon.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn first_publication_failure_has_a_typed_local_invalidation_and_no_body() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("binary.txt"), b"hello\0not text").unwrap();
+    let (daemon, client) = fixture.start().await;
+    let project = client
+        .register_project(
+            "failure".into(),
+            "Failure".into(),
+            fixture.root.to_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+    let mut changes = client.source_changes();
+    assert_eq!(changes.next().await.unwrap().unwrap().revision, 0);
+    client
+        .select(
+            project.project_id.clone(),
+            "binary.txt".into(),
+            SelectionKind::File,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            changes.next().await.unwrap().unwrap();
+            let page = client
+                .local_sources(project.project_id.clone(), String::new(), 64)
+                .await
+                .unwrap();
+            if let Some(source) = page.entries.first()
+                && matches!(source.status, SourceStatus::Failed(_))
+            {
+                assert!(source.item_id.is_none());
+                assert_eq!(source.status, SourceStatus::Failed(SourceProblem::Binary));
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        client
+            .catalog()
+            .sources(project.item_id, String::new(), 64)
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    client.close().await.unwrap();
+    assert!(changes.next().await.is_none());
+    daemon.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn daemon_rejects_implicit_initialization_wrong_scope_and_source_escape() {
+    let fixture = Fixture::new();
+    assert!(Daemon::open(fixture.config.clone()).await.is_err());
+    let (daemon, client) = fixture.start().await;
+    assert!(
+        DaemonClient::connect_ipc(
+            daemon.address().socket.to_str().unwrap(),
+            "another-workspace".into()
+        )
+        .await
+        .is_err()
+    );
+    let project = client
+        .register_project(
+            "paths".into(),
+            "Paths".into(),
+            fixture.root.to_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+    let outside = fixture.directory.path().join("outside.md");
+    fs::write(&outside, "must remain private").unwrap();
+    symlink(&outside, fixture.root.join("link.md")).unwrap();
+    for path in ["../outside.md", "link.md"] {
+        assert!(
+            client
+                .select(project.project_id.clone(), path.into(), SelectionKind::File)
+                .await
+                .is_err()
+        );
+    }
+    assert!(client.selections().await.unwrap().is_empty());
+    assert!(
+        daemon.pull_relay_page(0).await.is_err(),
+        "unconfigured relay must fail explicitly"
+    );
+    assert_eq!(
+        fs::metadata(daemon.address().socket).unwrap().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        Daemon::open(fixture.config.clone()).await.is_err(),
+        "one database/socket owner"
+    );
+    client.close().await.unwrap();
+    daemon.close().await.unwrap();
+    let shared = fixture.directory.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut invalid = fixture.config.clone();
+    invalid.socket = shared.join("ipc.sock");
+    assert!(Daemon::open(invalid).await.is_err());
+}
+
+#[tokio::test]
+async fn dropping_close_future_keeps_owned_shutdown_and_watch_cleanup_running() {
+    let fixture = Fixture::new();
+    let (daemon, client) = fixture.start().await;
+    let mut changes = client.source_changes();
+    changes.next().await.unwrap().unwrap();
+    let mut close = Box::pin(daemon.close());
+    assert!(futures::poll!(close.as_mut()).is_pending());
+    drop(close);
+    tokio::time::timeout(Duration::from_secs(10), daemon.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(client.selections().await.is_err());
+    client.close().await.unwrap();
+    assert!(changes.next().await.is_none());
+    daemon.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn describe_reconnect_preserves_identity_and_rejects_a_different_database() {
+    let mut fixture = Fixture::new();
+    let (daemon, client) = fixture.start().await;
+    let original = client.info();
+    daemon.close().await.unwrap();
+    let daemon = Daemon::open(fixture.config.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(info) = client.describe().await {
+                assert_eq!(info, original);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    daemon.close().await.unwrap();
+    fixture.config.database = fixture.directory.path().join("different.db");
+    Daemon::initialize(&fixture.config).await.unwrap();
+    let replacement = Daemon::open(fixture.config.clone()).await.unwrap();
+    assert_ne!(replacement.address().node_id, original.node_id);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Err(error) = client.describe().await
+                && error.code == ErrorCode::FailedPrecondition
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        client.info(),
+        original,
+        "a probe must never replace the frozen node identity"
+    );
+    client.close().await.unwrap();
+    replacement.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn authenticated_lan_has_identity_and_documents_but_no_source_control() {
+    let mut fixture = Fixture::new();
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
+    let certificate = fixture.directory.path().join("cert.pem");
+    let key = fixture.directory.path().join("key.pem");
+    let token = fixture.directory.path().join("token");
+    write_private(&certificate, cert.pem());
+    write_private(&key, signing_key.serialize_pem());
+    write_private(&token, "contract-token-012345678901234567890123456789");
+    fixture.config.lan = Some(EndpointConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        access: NetworkAccess::Tls {
+            certificate_file: certificate,
+            private_key_file: key,
+            token_file: token,
+        },
+    });
+    let (daemon, local) = fixture.start().await;
+    let origin = format!("https://{}", daemon.address().lan.unwrap());
+    let client = Client::peer(
+        &origin,
+        &cert.pem(),
+        "contract-token-012345678901234567890123456789",
+    )
+    .unwrap();
+    let scope = PeerScope {
+        app_id: "aster".into(),
+        workspace_id: fixture.config.workspace.clone(),
+    };
+    assert_eq!(
+        client.peer_identity(scope.clone()).await.unwrap().node_id,
+        daemon.address().node_id
+    );
+    assert!(
+        daemon
+            .address()
+            .bonjour_txt
+            .unwrap()
+            .windows(4)
+            .any(|v| v == b"app=")
+    );
+    let bad = Client::peer(
+        &origin,
+        &cert.pem(),
+        "wrong-contract-token-01234567890123456789012",
+    )
+    .unwrap();
+    assert!(bad.peer_identity(scope).await.is_err());
+    let (transport, config) = client.connection().unwrap();
+    let control =
+        aster_client::proto::aster::documents::v1::SourceControlClient::new(transport, config);
+    assert!(
+        control
+            .describe(aster_client::proto::aster::documents::v1::Scope {
+                workspace: fixture.config.workspace.clone(),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+    let (transport, config) = local.platform_client().connection().unwrap();
+    let forwarded = aster_client::proto::aster::documents::v1::SourceControlClient::new(
+        transport,
+        config.with_default_header("x-weft-remote", "https://example.invalid"),
+    );
+    assert!(
+        forwarded
+            .describe(aster_client::proto::aster::documents::v1::Scope {
+                workspace: fixture.config.workspace.clone(),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+    bad.close().await;
+    client.close().await;
+    local.close().await.unwrap();
+    daemon.close().await.unwrap();
+}

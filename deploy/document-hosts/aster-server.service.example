@@ -1,0 +1,27 @@
+[Unit]
+Description=Aster document and relay replica
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=weft
+WorkingDirectory=/opt/aster
+ExecStart=/opt/aster/bin/aster-server --config /etc/aster/server.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+UMask=0077
+StateDirectory=aster
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/aster
+TasksMax=64
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target
+

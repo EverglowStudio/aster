@@ -1,0 +1,15 @@
+{
+  "workspace": "aster-personal",
+  "database_url_file": "/etc/aster/private/database-url",
+  "endpoint": {
+    "listen": "127.0.0.1:8793",
+    "access": {
+      "kind": "loopback",
+      "token_file": "/etc/aster/private/access-token"
+    }
+  },
+  "logging": {
+    "directory": "/var/lib/aster/logs",
+    "filter": "info"
+  }
+}

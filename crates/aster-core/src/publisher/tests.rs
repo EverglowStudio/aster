@@ -130,6 +130,7 @@ async fn publisher_one_mib_atomic_replacement_and_restart_preserve_identity() {
         .await
         .unwrap();
     assert_eq!(children.entries.len(), 1);
+    assert_eq!(children.entries[0].edge.as_ref().unwrap().name, "a.md");
     assert_eq!(
         children.entries[0].item.id,
         first.document.as_ref().unwrap().item_id
@@ -660,6 +661,7 @@ async fn restart_pending_rename(kind: SelectionKind, metadata_committed: bool) {
         .await
         .unwrap();
     let original_edge = children.entries[0].edge.clone();
+    assert_eq!(original_edge.as_ref().unwrap().name, "a.md");
     let before = f
         .owner
         .item_body_get(original.document.clone().unwrap())

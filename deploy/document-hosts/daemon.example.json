@@ -1,0 +1,11 @@
+{
+  "workspace": "aster-personal",
+  "database": "/absolute/private/aster/node.sqlite",
+  "socket": "/absolute/private/aster/daemon.sock",
+  "lan": null,
+  "cloud": null,
+  "logging": {
+    "directory": "/absolute/private/aster/logs",
+    "filter": "info"
+  }
+}

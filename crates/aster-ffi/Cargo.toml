@@ -15,7 +15,14 @@ weft-core.workspace = true
 futures.workspace = true
 uniffi.workspace = true
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+async-stream = "0.3"
+tokio = { version = "1", features = ["sync", "fs", "io-util"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aster-client = { path = "../aster-client" }
+weft-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time"] }

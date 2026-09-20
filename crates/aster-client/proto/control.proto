@@ -1,0 +1,66 @@
+syntax = "proto3";
+package aster.documents.v1;
+
+// Registered only on the private Unix socket, never on a LAN/cloud router.
+// Document reads use the platform Item service on every transport.
+service SourceControl {
+  rpc Describe(Scope) returns (DaemonInfo);
+  rpc RegisterProject(RegisterProjectRequest) returns (Project);
+  rpc Select(SelectRequest) returns (Selection);
+  rpc Deselect(DeselectRequest) returns (Empty);
+  rpc Selections(Scope) returns (SelectionsResponse);
+  rpc Sources(SourcesRequest) returns (SourcesResponse);
+  rpc WatchSources(Scope) returns (stream SourceChange);
+}
+message Scope { string workspace = 1; }
+message DaemonInfo { string workspace = 1; string node_id = 2; }
+message Empty {}
+message SourceChange { uint64 revision = 1; }
+message Project {
+  string project_id = 1;
+  string execution_node_id = 2;
+  string title = 3;
+  string item_id = 4;
+}
+message RegisterProjectRequest {
+  string workspace = 1;
+  string command_id = 2;
+  string title = 3;
+  // Local IPC only. This field is never replicated into an Item or logged.
+  string root = 4;
+}
+message SelectRequest {
+  string workspace = 1;
+  string project_id = 2;
+  string relative_path = 3;
+  bool directory = 4;
+}
+message DeselectRequest { string workspace = 1; string selection_id = 2; }
+message Selection {
+  string id = 1;
+  string project_id = 2;
+  string relative_path = 3;
+  bool directory = 4;
+  bool selected = 5;
+}
+message SelectionsResponse { repeated Selection entries = 1; }
+message SourcesRequest {
+  string workspace = 1;
+  string project_id = 2;
+  string after = 3;
+  uint32 limit = 4;
+}
+// Local failures can exist before a document has ever been published.
+message LocalSource {
+  string source_id = 1;
+  string project_id = 2;
+  string selection_id = 3;
+  string relative_path = 4;
+  string item_id = 5;
+  string status = 6;
+  string problem = 7;
+}
+message SourcesResponse {
+  repeated LocalSource entries = 1;
+  string next_cursor = 2;
+}

@@ -1,0 +1,20 @@
+# Aster document client
+
+`aster-client` owns the typed Rust document catalog and private source-control Connect protocol. It does not depend on `aster-host`, PostgreSQL, Publisher/notify, or the Codex adapter. The existing Weft client provides direct, Unix, HTTP/TLS and routed transport; there is no JavaScript business RPC.
+
+`DaemonClient::connect_ipc(path: &str, workspace: String).await` probes the real service before returning. `platform_client()` clones the same Weft Client and cancellation lifetime. `info()` is the initial identity; `describe().await` performs a new probe and rejects a changed workspace or database node. A changed node requires reopening the product library. `catalog()` borrows that client. `close().await` is idempotent, cancels and drains local calls/watches, and retains the result. Unix HTTP does not provide a remote cleanup ACK; closing a client does not shut down the daemon.
+
+`DocumentCatalog::new(client, workspace)` works against either the daemon or an iOS-local Weft Owner. It reads replicated S07 Item metadata, never a local project root:
+
+- `projects(after, limit)` returns `Page<ProjectRef>`.
+- `sources(project_item_id, after, limit)` returns `Page<SourceDTO>`, including retained missing/deselected history. Incomplete publication metadata is omitted until a later invalidation.
+- `project_from_item` and `source_from_item` are the common typed projection helpers.
+- `resolve_document_link(item_id, relative_href)` returns an existing, selected Document `ItemBodyKey` in the same project. It does not fetch a URL or open a filesystem path. Traversal is bounded by platform graph budgets and reads one bounded page at a time.
+- `watch()` is the existing organization stream. `limit` must be 1–128. Filtering may yield an empty page with a next cursor; follow it until `None`. Restart pagination after invalidation. Queries are live views, not a transaction spanning pages.
+
+Private IPC control methods are `register_project(command_id, title, root)`, `select(project_id, relative_path, kind)`, `deselect(selection_id)`, `selections()` and `local_sources(project_id, after, limit)`. A project registration selects no files. Register retries must preserve the command ID and exact payload. Selecting/deselecting uses Publisher's persistent selection identity. Source metadata never exposes the absolute root. `local_sources` includes failures before a Document exists; these are absent from the replicated catalog. `source_changes()` emits coalesced `SourceChange { revision }` invalidations, initially zero for each subscription. It is not a durable receipt or a publication-success signal.
+
+Streams are single subscriptions and report real transport errors. The product library owns bounded retry/re-subscription and must probe `describe()` before reopening an IPC watch. Neither this client nor the transport layer retries product mutations. Apple security-scoped bookmarks stay in the Apple host; this protocol neither transfers them nor claims to transfer sandbox authorization. The daemon verifies its own filesystem access and returns an explicit failure if unavailable.
+
+The source-control router is only mounted on a private Unix socket in a same-user `0700` directory, with socket mode `0600`. It accepts no forwarding headers. LAN/cloud routers expose the existing authenticated Weft Item/peer/relay services and contain no source-control registration. Mobile product objects expose read-only document operations even though trusted Rust host composition can use the complete Weft Client.
+

@@ -623,6 +623,7 @@ impl Publisher {
                             temp_id: "project-source".into(),
                             parent: ItemRef::Id(project.item_id),
                             child: ItemRef::Temp("document".into()),
+                            name: file_title(&row.initial_path),
                             properties: Default::default(),
                             order: ItemOrderTarget::End,
                         },

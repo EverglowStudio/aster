@@ -1,14 +1,17 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+mod support;
+
 use std::{collections::BTreeMap, sync::Arc};
+use support::sync_organization as organization;
 
 use aster_core::conversation::*;
 use weft_core::{
     client::Client,
     items::{
-        GetItem, ImportItemBody, ImportItems, ItemBodyAvailability, ItemBodyImport, ItemBodyKey,
-        ItemBodyMutation, ItemBodyPathSegment, ItemBodyValue, ItemImport, ItemKind, ListItems,
-        MAX_ITEM_BODY_MUTATIONS, MutateItemBody, PageItemBody, PageItems,
+        GetItem, ImportItemBody, ItemBodyAvailability, ItemBodyImport, ItemBodyKey,
+        ItemBodyMutation, ItemBodyPathSegment, ItemBodyValue, ItemKind, ListItems,
+        MAX_ITEM_BODY_MUTATIONS, MutateItemBody, PageItemBody,
     },
     service::Owner,
 };
@@ -128,41 +131,6 @@ fn answer(snapshot: &TurnSnapshot) -> &str {
     }
 }
 
-async fn organization(source: &Client, target: &Client, space: &weft_core::items::ItemSpaceKey) {
-    let mut after = 0;
-    loop {
-        let page = source
-            .item_page(PageItems {
-                space: space.clone(),
-                after,
-                limit: 64,
-            })
-            .await
-            .unwrap();
-        if page.entries.is_empty() {
-            break;
-        }
-        target
-            .item_import(ImportItems {
-                space: space.clone(),
-                entries: page
-                    .entries
-                    .into_iter()
-                    .map(|b| ItemImport {
-                        batch_id: b.batch_id,
-                        bytes: b.bytes,
-                    })
-                    .collect(),
-            })
-            .await
-            .unwrap();
-        after = page.through;
-        if after == page.state.head {
-            break;
-        }
-    }
-}
-
 async fn body_batches(client: &Client, key: &ItemBodyKey) -> Vec<ItemBodyImport> {
     let mut after = 0;
     let mut result = Vec::new();
@@ -239,10 +207,26 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
         .unwrap();
     assert_eq!(causal.entries.len(), 1);
     assert_eq!(causal.entries[0].item.id, f.key().item_id);
+    assert_eq!(causal.entries[0].edge.as_ref().unwrap().name, "Assistant");
     assert_eq!(
         causal.entries[0].edge.as_ref().unwrap().properties["aster_relation"],
         "causes"
     );
+    let membership = f
+        .client
+        .item_children(ListItems {
+            space: f.repo.space().clone(),
+            item_id: Some(f.conversation.item_id.clone()),
+            after: String::new(),
+            limit: 8,
+        })
+        .await
+        .unwrap();
+    assert_eq!(membership.entries.len(), 2);
+    for entry in &membership.entries {
+        assert_eq!(entry.edge.as_ref().unwrap().name, entry.item.title);
+        assert!(matches!(entry.item.title.as_str(), "User" | "Assistant"));
+    }
 
     let retry = f
         .repo
