@@ -93,10 +93,33 @@ def sources(offline: bool = False) -> dict:
                 or package["source"] is not None):
             raise RuntimeError(f"生成器 {name} 与运行时源码不一致")
     inputs = {name: digest(ROOT / name) for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")}
-    for name in ("aster-core", "aster-ffi"):
-        inputs.update({f"crates/{name}/{path}": value
-                       for path, value in hashes(ROOT / "crates" / name).items()})
+    # Include every actual local dependency of the FFI, including the typed
+    # product client. Unrelated daemon/runtime members do not invalidate Swift.
+    ffi = unique(data, "aster-ffi")
+    nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
+    packages = {package["id"]: package for package in data["packages"]}
+    pending, visited = [ffi["id"]], set()
+    while pending:
+        package_id = pending.pop()
+        if package_id in visited:
+            continue
+        visited.add(package_id)
+        package = packages[package_id]
+        manifest_path = Path(package["manifest_path"]).resolve()
+        if package["source"] is None and manifest_path.is_relative_to(ROOT):
+            directory = manifest_path.parent
+            for name, value in hashes(directory).items():
+                if not name.startswith("target/"):
+                    inputs[str(directory.relative_to(ROOT) / name)] = value
+        pending.extend(dep["pkg"] for dep in nodes[package_id]["deps"]
+                       if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]))
+    discovery = root / "apple/WeftPeerDiscovery"
+    if not (discovery / "Package.swift").is_file():
+        raise RuntimeError("固定 Weft 来源缺少 S04 Apple Bonjour package；请先集成正式 pin")
     return {"aster": checkout(ROOT), "platform": platform_git, "platform_source": source,
             "uniffi": fork_git, "uniffi_gitlink": gitlink[2],
             "generator_manifest": str(manifest), "generator_lock": digest(manifest.with_name("Cargo.lock")),
-            "cargo_target_directory": data["target_directory"], "aster_inputs": inputs}
+            "cargo_target_directory": data["target_directory"], "aster_inputs": inputs,
+            "peer_discovery": {"root": str(discovery), "sha256": {
+                "Package.swift": digest(discovery / "Package.swift"),
+                **{f"Sources/{name}": value for name, value in hashes(discovery / "Sources").items()}}}}

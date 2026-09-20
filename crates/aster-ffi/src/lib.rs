@@ -3,6 +3,19 @@
 mod state;
 pub use state::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod library;
+#[cfg(not(target_arch = "wasm32"))]
+mod library_state;
+#[cfg(not(target_arch = "wasm32"))]
+mod library_watch;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile;
+#[cfg(not(target_arch = "wasm32"))]
+pub use library::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use library_state::*;
+
 use futures::StreamExt;
 use std::sync::Arc;
 use uniffi::async_runtime::BoxStream;
@@ -32,8 +45,8 @@ impl From<weft_core::ConnectError> for AsterError {
 }
 
 /// One local SQLite owner and client. Closing a document does not close this store.
-/// S01 hosts use isolated databases; a future daemon connection is a separate entry point.
-#[derive(uniffi::Object)]
+/// Rust-only document contract harness retained for the existing persistence tests.
+/// The product bindings expose AsterLibrary and never export create/save operations.
 pub struct AsterLocalStore {
     owner: Arc<Owner>,
     client: Client,
@@ -41,9 +54,7 @@ pub struct AsterLocalStore {
     close_result: tokio::sync::OnceCell<Result<(), AsterError>>,
 }
 
-#[uniffi::export]
 impl AsterLocalStore {
-    #[uniffi::constructor]
     pub async fn open(database_url: String, workspace_id: String) -> Result<Arc<Self>, AsterError> {
         if !database_url.starts_with("sqlite:") || workspace_id.trim().is_empty() {
             return Err(aster_core::UiError::new(
@@ -116,12 +127,10 @@ impl AsterLocalStore {
     }
 }
 
-#[derive(uniffi::Object)]
 pub struct AsterDocumentSession {
     inner: aster_core::ItemDocumentSession,
 }
 
-#[uniffi::export]
 impl AsterDocumentSession {
     /// Independent, coalescing Rust snapshots; readers do not retain the session.
     pub fn states(&self) -> BoxStream<'static, Result<DocumentState, AsterError>> {

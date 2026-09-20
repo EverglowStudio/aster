@@ -18,6 +18,8 @@ APP = ROOT / "apps/apple"
 OUT = ROOT / ".artifacts/apple"
 PACKAGE = OUT / "bindings/artifacts/apple"
 REPORT = OUT / "bindings.json"
+RENDERER = ROOT / "packages/renderer"
+RENDERER_REPORT = OUT / "renderer.json"
 TARGETS = ("aarch64-apple-ios-sim", "aarch64-apple-ios-macabi")
 PLATFORMS = {"simulator": "IOSSIMULATOR", "maccatalyst": "MACCATALYST", "device": "IOS"}
 
@@ -62,8 +64,42 @@ def orchestration_inputs() -> dict:
 def apple_inputs(facts: dict, artifacts: dict) -> dict:
     return {"rust": rust_inputs(facts), "package": artifacts["sha256"],
             "consumer": hashes(APP / "Sources"),
+            "tests": hashes(APP / "Tests"),
             "manifests": {name: digest(APP / name) for name in ("Project.swift", "Tuist.swift")},
-            "orchestration": orchestration_inputs()}
+            "orchestration": orchestration_inputs(), "renderer": renderer_inputs(),
+            "renderer_artifact": hashes(RENDERER / "dist")}
+
+
+def renderer_inputs() -> dict:
+    return {"sources": hashes(RENDERER / "src"), "host": hashes(RENDERER / "host"),
+            "vite": digest(RENDERER / "vite.config.ts"),
+            "package": digest(RENDERER / "package.json"),
+            "workspace": digest(ROOT / "package.json"), "lock": digest(ROOT / "bun.lock")}
+
+
+def renderer(args, evidence: Path, env: dict) -> None:
+    RENDERER_REPORT.unlink(missing_ok=True)
+    before = renderer_inputs()
+    write(evidence / "inputs-before.json", before)
+    version = run(["bun", "--version"], evidence, "bun-version", env=env).strip()
+    expected = json.loads((ROOT / "package.json").read_text())["packageManager"].removeprefix("bun@")
+    if version != expected:
+        raise RuntimeError("Bun 版本与项目固定版本不符")
+    run(["bun", "run", "renderer:build"], evidence, "renderer-build", env=env)
+    artifacts = hashes(RENDERER / "dist")
+    if set(artifacts) != {"index.html", "renderer.js", "renderer.css"}:
+        raise RuntimeError("renderer 必须仅包含本地 host 的三个制品，不打包 fixture")
+    require_unchanged(before, renderer_inputs(), evidence)
+    write(RENDERER_REPORT, {"inputs": before, "sha256": artifacts, "build": "passed", "runtime": "not run"})
+
+
+def stage_link(path: Path, target: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        raise RuntimeError(f"不覆盖已有目录：{path}")
+    path.symlink_to(target, target_is_directory=True)
 
 
 def run(argv: list, evidence: Path, name: str, *, env: dict, cwd: Path = ROOT) -> str:
@@ -153,15 +189,17 @@ def build(args, evidence: Path, env: dict) -> None:
     if stale:
         write(evidence / "stale-bindings.json", {"changed": stale})
         raise RuntimeError("Rust 来源或生成包已变化；需重新生成 bindings：" + ", ".join(stale))
+    if not RENDERER_REPORT.is_file():
+        raise RuntimeError("请先用 renderer 子命令构建并登记本地展示资源")
+    renderer_receipt = json.loads(RENDERER_REPORT.read_text())
+    if (renderer_receipt["inputs"] != renderer_inputs()
+            or renderer_receipt["sha256"] != hashes(RENDERER / "dist")):
+        raise RuntimeError("renderer 来源或制品变化；请重新运行 renderer 子命令")
     inputs = apple_inputs(before, artifacts)
     write(evidence / "inputs-before.json", inputs)
-    staged = APP / ".build/RustPackage"
-    staged.parent.mkdir(parents=True, exist_ok=True)
-    if staged.is_symlink():
-        staged.unlink()
-    elif staged.exists():
-        raise RuntimeError(f"不覆盖已有目录：{staged}")
-    staged.symlink_to(PACKAGE, target_is_directory=True)
+    stage_link(APP / ".build/RustPackage", PACKAGE)
+    stage_link(APP / ".build/WeftPeerDiscovery", Path(before["peer_discovery"]["root"]))
+    stage_link(APP / ".build/Renderer", RENDERER / "dist")
     run(["tuist", "version"], evidence, "tuist-version", env=env)
     run(["xcodebuild", "-version"], evidence, "xcode-version", env=env)
     run(["tuist", "generate", "--path", APP, "--no-open"], evidence, "tuist-generate", env=env, cwd=APP)
@@ -184,6 +222,9 @@ def build(args, evidence: Path, env: dict) -> None:
     check_binary(binary, variant)
     frameworks = product / ("Contents/Frameworks" if catalyst else "Frameworks")
     check_binary(frameworks / "aster_ffiFFI.framework/aster_ffiFFI", variant)
+    resources = product / ("Contents/Resources/Renderer" if catalyst else "Renderer")
+    if hashes(resources) != renderer_receipt["sha256"]:
+        raise RuntimeError("App 内 renderer 与正式 host 制品不一致")
     linked = run(["xcrun", "otool", "-L", binary], evidence, "linked-libraries", env=env)
     if "aster_ffiFFI.framework/" not in linked:
         raise RuntimeError("App 未链接实际生成的 Aster framework")
@@ -201,6 +242,7 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true", help="仅使用已缓存依赖")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("sources", help="核验并输出实际 Cargo/UniFFI/生成器来源")
+    sub.add_parser("renderer", help="用既有 Bun/Vite 构建本地展示资源；不安装依赖")
     binding = sub.add_parser("bindings", help="生成 simulator 和 macabi Swift package")
     binding.add_argument("--device-slice", action="store_true", help="同时生成 iOS 真机 slice")
     app = sub.add_parser("build", help="Tuist 生成工程并编译所选平台；运行必须另行验证")
@@ -218,6 +260,8 @@ def main() -> None:
     try:
         if args.command == "bindings":
             bindings(args, evidence, env)
+        elif args.command == "renderer":
+            renderer(args, evidence, env)
         else:
             build(args, evidence, env)
     except Exception as error:

@@ -4,109 +4,173 @@ import SwiftUI
 @MainActor
 struct DocumentView: View {
     @ObservedObject var model: DocumentModel
-    @FocusState private var focused: DocumentField?
+    @State private var projectID: String?
+    @State private var showSources = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text(model.lifecycle)
-                        .accessibilityIdentifier("aster.lifecycle")
-                    if let error = model.hostError {
-                        Text(error).foregroundStyle(.red).textSelection(.enabled)
-                            .accessibilityIdentifier("aster.host-error")
+        NavigationSplitView {
+            List(selection: $projectID) {
+                Section { ConnectionView(model: model) }
+                Section("Projects") {
+                    ForEach(model.projects, id: \.itemId) { project in
+                        NavigationLink(value: project.itemId) {
+                            Label(project.title, systemImage: "folder")
+                        }.accessibilityIdentifier("aster.project.\(project.projectId)")
                     }
-                    if let error = model.state?.error {
-                        Text("\(error.code): \(error.message)").foregroundStyle(.red)
+                    if model.projects.isEmpty && !model.loading {
+                        Text("No published projects on this device yet.").foregroundStyle(.secondary)
                     }
-                    HStack {
-                        Button("Open") { model.setActive(true) }
-                            .disabled(model.isOpen || model.transitioning)
-                            .accessibilityIdentifier("aster.open")
-                        Button("Close") { focused = nil; model.setActive(false) }
-                            .disabled(!model.isOpen || model.transitioning)
-                            .accessibilityIdentifier("aster.close")
+                    if model.projectCursor != nil {
+                        Button("Next projects") { model.nextProjects() }
+                            .disabled(model.loading).accessibilityIdentifier("aster.projects.next")
                     }
-                }
-                Section("Saved document") {
-                    Text(model.state?.metadata?.title ?? "Loading title…")
-                        .font(.headline).textSelection(.enabled)
-                        .accessibilityIdentifier("aster.saved.title")
-                    if model.state?.body?.availability == .ready, let text = model.state?.body?.text {
-                        Text(text.isEmpty ? "Empty document" : text)
-                            .textSelection(.enabled)
-                            .accessibilityLabel(text.isEmpty ? "Empty document" : text)
-                            .accessibilityIdentifier("aster.saved.body")
-                    } else {
-                        Text("Document body is not available yet").foregroundStyle(.secondary)
-                            .accessibilityIdentifier("aster.body-unavailable")
-                    }
-                }
-                ForEach(DocumentField.allCases) { field in
-                    editor(field)
-                }
-                Section("Storage details") {
-                    Text(model.fixture).accessibilityIdentifier("aster.fixture")
-                    Text(model.state?.identity.itemId ?? "No document")
-                        .font(.caption.monospaced()).textSelection(.enabled)
-                        .accessibilityIdentifier("aster.item-id")
-                    Text(model.state.map { String(describing: $0.phase) } ?? "closed")
-                        .accessibilityIdentifier("aster.phase")
-                    Text(model.state?.body.map { String(describing: $0.availability) } ?? "notLoaded")
-                        .accessibilityIdentifier("aster.availability")
                 }
             }
-            .buttonStyle(.borderless)
             .navigationTitle("Aster")
+            .onChange(of: projectID) { value in
+                if let project = model.projects.first(where: { $0.itemId == value }) { model.selectProject(project) }
+            }
             .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") { focused = nil }
-                        .accessibilityIdentifier("aster.keyboard.done")
+                ToolbarItem(id: "aster.library.refresh", placement: .primaryAction) {
+                    ToolbarActionButton("Refresh", systemImage: "arrow.clockwise",
+                                        isDisabled: !model.isOpen || model.loading,
+                                        accessibilityIdentifier: "aster.refresh") { model.refresh() }
+                }
+                #if targetEnvironment(macCatalyst)
+                ToolbarItem(id: "aster.library.sources", placement: .primaryAction) {
+                    ToolbarActionButton("Sources", systemImage: "folder.badge.gearshape",
+                                        isDisabled: !model.canManageSources,
+                                        accessibilityIdentifier: "aster.sources.manage") { showSources = true }
+                }
+                #endif
+            }
+        } detail: {
+            NavigationStack {
+                DocumentListView(model: model)
+                    .navigationDestination(isPresented: Binding(
+                        get: { model.selectedSource != nil },
+                        set: { if !$0 { model.selectDocument(nil) } })) {
+                        DocumentReaderView(model: model)
+                    }
+            }
+        }
+        .sheet(isPresented: $showSources) { SourceManagementView(model: model) }
+    }
+}
+
+@MainActor
+private struct DocumentListView: View {
+    @ObservedObject var model: DocumentModel
+
+    var body: some View {
+        List {
+            if let project = model.project {
+                Section(project.title) {
+                    ForEach(model.sources, id: \.sourceId) { source in
+                        Button { model.selectDocument(source) } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Label(source.title, systemImage: source.markdown ? "doc.richtext" : "doc.text")
+                                Text(source.relativePath).font(.caption).foregroundStyle(.secondary)
+                                if source.status != .ready {
+                                    Text(sourceStatus(source.status, source.problem)).font(.caption).foregroundStyle(.orange)
+                                }
+                            }.padding(.vertical, 4)
+                        }.accessibilityIdentifier("aster.document.\(source.itemId)")
+                    }
+                    if model.sources.isEmpty && !model.loading {
+                        Text("No published documents in this page. More metadata may still be arriving.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if model.sourceCursor != nil {
+                        Button("Next documents") { model.nextSources() }
+                            .disabled(model.loading).accessibilityIdentifier("aster.documents.next")
+                    }
+                    Button("First page") { model.refresh() }.disabled(model.loading || !model.isOpen)
+                }
+            } else {
+                Text("Choose a project to read its published documents.").foregroundStyle(.secondary)
+            }
+            if model.loading { ProgressView("Loading documents") }
+            if let error = model.hostError { Text(error).foregroundStyle(.red).accessibilityIdentifier("aster.host-error") }
+        }
+        .navigationTitle(model.project?.title ?? "Documents")
+        .refreshable { model.refresh() }
+    }
+}
+
+@MainActor
+private struct DocumentReaderView: View {
+    @ObservedObject var model: DocumentModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+    @ScaledMetric(relativeTo: .body) private var fontScale = 1.0
+    @State private var rendererID = UUID()
+    @State private var rendererError: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label(accessLabel, systemImage: model.document?.access == .cached ? "internaldrive" : "doc.text")
+                    .font(.caption).accessibilityIdentifier("aster.document.access")
+                Spacer()
+                Text("Read only").font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal).padding(.vertical, 8)
+            if let source = model.selectedSource, source.status != .ready {
+                Text(sourceStatus(source.status, source.problem)).font(.caption).foregroundStyle(.orange)
+                    .padding(.horizontal).accessibilityIdentifier("aster.document.source-status")
+                if model.document?.document.body?.text != nil {
+                    Text("Showing the last published content").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let error = rendererError ?? model.readerError ?? model.document?.document.error?.message ?? model.hostError {
+                Text(error).font(.caption).foregroundStyle(.red).padding()
+                    .accessibilityIdentifier("aster.reader.error")
+            }
+            if model.isOpen, let state = model.document, let source = model.selectedSource {
+                DocumentWebView(display: DocumentDisplay(state: state.document, markdown: source.markdown,
+                    subtitle: source.relativePath.utf16.count <= 512 ? source.relativePath : nil,
+                    theme: colorScheme == .dark ? "dark" : "light",
+                    scale: min(2, max(0.85, fontScale))), onLink: handleLink,
+                    onError: { rendererError = $0 })
+                    .id(rendererID).accessibilityIdentifier("aster.reader.webview")
+            } else if model.isOpen {
+                ProgressView("Opening document").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text("The library is closed. Reopen it to read the saved document.")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .navigationTitle(model.selectedSource?.title ?? "Document")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(id: "aster.reader.reload", placement: .primaryAction) {
+                ToolbarActionButton("Reload reader", systemImage: "arrow.clockwise",
+                                    isDisabled: !model.isOpen, accessibilityIdentifier: "aster.reader.reload") {
+                    rendererError = nil; rendererID = UUID(); model.reloadReader()
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private func editor(_ field: DocumentField) -> some View {
-        Section(field == .title ? "Edit title" : "Edit body") {
-            let binding = Binding(get: { model.value(field) }, set: { model.setValue($0, for: field) })
-            if field == .title {
-                TextField("Title", text: binding).focused($focused, equals: field)
-                    .disabled(!model.canEdit(field))
-                    .accessibilityIdentifier("aster.title.input")
-            } else {
-                TextEditor(text: binding).frame(minHeight: 140)
-                    .focused($focused, equals: field)
-                    .disabled(!model.canEdit(field))
-                    .accessibilityLabel("Document body")
-                    .accessibilityIdentifier("aster.body.input")
-            }
-            HStack {
-                Button("Save") { focused = nil; model.save(field) }
-                    .disabled(!model.canEdit(field) || model.editor(field).draft == nil)
-                    .accessibilityIdentifier("aster.\(field.rawValue).save")
-                Button("Use latest") { model.useLatest(field) }
-                    .disabled(!model.canEdit(field))
-                    .accessibilityIdentifier("aster.\(field.rawValue).latest")
-                Button("Clear draft") { model.setValue("", for: field) }
-                    .disabled(!model.canEdit(field))
-                    .accessibilityIdentifier("aster.\(field.rawValue).clear")
-                if model.canRetry(field) {
-                    Button("Retry original") { model.retry(field) }
-                        .accessibilityIdentifier("aster.\(field.rawValue).retry")
-                }
-            }
-            if let save = model.saveState(field) {
-                Text("\(String(describing: save.outcome)) · pending=\(save.pending)")
-                    .font(.caption).accessibilityIdentifier("aster.\(field.rawValue).outcome")
-                if let receipt = save.receipt {
-                    Text("durable=\(receipt.durable) applied=\(receipt.applied)")
-                        .font(.caption).accessibilityIdentifier("aster.\(field.rawValue).receipt")
-                }
-                if let error = save.error { Text(error.message).foregroundStyle(.red) }
-            }
+    private var accessLabel: String {
+        guard let access = model.document?.access else { return "Loading" }
+        switch access {
+        case .notLoaded: return "Body not downloaded"
+        case .syncing: return "Downloading body"
+        case .readable: return "Ready to read"
+        case .cached: return "Saved on this device"
+        case .unavailable: return "Document unavailable"
+        case .error: return "Document error"
+        case .closed: return "Library closed"
+        }
+    }
+
+    private func handleLink(_ href: String) {
+        if let url = URL(string: href), let scheme = url.scheme?.lowercased() {
+            guard ["https", "http", "mailto"].contains(scheme), url.user == nil, url.password == nil else { return }
+            openURL(url)
+        } else if !href.hasPrefix("//") && !href.hasPrefix("/") {
+            model.openDocumentLink(href)
         }
     }
 }

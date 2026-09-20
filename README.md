@@ -2,7 +2,7 @@
 
 AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
 
-This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. Typed conversation persistence and event normalization are implemented; the execution owner and complete conversation product remain separate work. The Apple source host consumes standalone product FFI bindings. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
+This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. Typed conversation persistence and event normalization are implemented; the execution owner and complete conversation product remain separate work. The Apple app consumes standalone typed product FFI bindings for a read-only project/document library, local rendering and bounded reader recovery. Catalyst exposes a separate local source-control capability; phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
 
 ## Selected text publication
 

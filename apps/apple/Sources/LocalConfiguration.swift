@@ -1,43 +1,52 @@
 import Foundation
 
 struct LocalConfiguration {
-    let fixture: String
     let workspaceID: String
     let databaseURL: String
+    let connectionFile: URL
+    let socketPath: String?
 
     static func load() throws -> Self {
         let arguments = ProcessInfo.processInfo.arguments
-        func argument(_ flag: String, default fallback: String) throws -> String {
-            guard let index = arguments.firstIndex(of: flag) else { return fallback }
+        func argument(_ flag: String) throws -> String? {
+            guard let index = arguments.firstIndex(of: flag) else { return nil }
             guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") else {
-                throw failure("Missing value for \(flag)")
+                throw failure("A launch configuration value is missing.")
             }
             return arguments[index + 1]
         }
-        let fixture = try argument("-aster-fixture", default: "local")
-        guard !fixture.isEmpty, fixture.utf8.count <= 64,
-              fixture.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+        let profile = try argument("-aster-profile") ?? "default"
+        guard !profile.isEmpty, profile.utf8.count <= 64,
+              profile.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
                   || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
-            throw failure("Fixture must contain 1–64 ASCII letters, digits, dashes or underscores")
+            throw failure("The library profile identifier is invalid.")
         }
-        let workspaceID = try argument("-aster-workspace", default: "aster-local")
-        guard !workspaceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw failure("Workspace ID must not be empty")
-        }
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask,
-            appropriateFor: nil, create: true)
-        // S01 never opens a daemon's database or another product's data directory.
-        let directory = support.appendingPathComponent("Aster/S01", isDirectory: true)
-            .appendingPathComponent(fixture, isDirectory: true)
+        let workspace = try argument("-aster-workspace") ?? "aster-local"
+        let support = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("Aster/S13", isDirectory: true)
+            .appendingPathComponent(profile, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var url = URLComponents()
-        url.scheme = "sqlite"
-        url.host = ""
-        url.path = directory.appendingPathComponent("aster.sqlite").path
-        url.queryItems = [URLQueryItem(name: "mode", value: "rwc")]
-        guard let databaseURL = url.url?.absoluteString else { throw failure("Invalid SQLite path") }
-        return Self(fixture: fixture, workspaceID: workspaceID, databaseURL: databaseURL)
+        var database = URLComponents()
+        database.scheme = "sqlite"
+        database.host = ""
+        database.path = directory.appendingPathComponent("aster.sqlite").path
+        database.queryItems = [URLQueryItem(name: "mode", value: "rwc")]
+        guard let databaseURL = database.url?.absoluteString else { throw failure("The local library could not be located.") }
+        let connection = try argument("-aster-connection").map { URL(fileURLWithPath: $0) }
+            ?? directory.appendingPathComponent("connection.json")
+        var socket = try argument("-aster-socket")
+        #if targetEnvironment(macCatalyst)
+        if socket == nil {
+            struct DesktopConfiguration: Decodable { let socket_path: String }
+            let handle = try FileHandle(forReadingFrom: connection)
+            defer { try? handle.close() }
+            let bytes = try handle.read(upToCount: 128 * 1024 + 1) ?? Data()
+            guard bytes.count <= 128 * 1024 else { throw failure("The desktop connection configuration is too large.") }
+            socket = try JSONDecoder().decode(DesktopConfiguration.self, from: bytes).socket_path
+        }
+        #endif
+        return Self(workspaceID: workspace, databaseURL: databaseURL, connectionFile: connection, socketPath: socket)
     }
 
     static func failure(_ message: String) -> NSError {
