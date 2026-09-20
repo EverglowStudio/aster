@@ -6,9 +6,10 @@ struct DocumentView: View {
     @ObservedObject var model: DocumentModel
     @State private var projectID: String?
     @State private var showSources = false
+    @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $projectID) {
                 Section { ConnectionView(model: model) }
                 Section("Projects") {
@@ -30,20 +31,15 @@ struct DocumentView: View {
             .onChange(of: projectID) { value in
                 if let project = model.projects.first(where: { $0.itemId == value }) { model.selectProject(project) }
             }
+            #if !targetEnvironment(macCatalyst)
             .toolbar {
                 ToolbarItem(id: "aster.library.refresh", placement: .primaryAction) {
                     ToolbarActionButton("Refresh", systemImage: "arrow.clockwise",
                                         isDisabled: !model.isOpen || model.loading,
                                         accessibilityIdentifier: "aster.refresh") { model.refresh() }
                 }
-                #if targetEnvironment(macCatalyst)
-                ToolbarItem(id: "aster.library.sources", placement: .primaryAction) {
-                    ToolbarActionButton("Sources", systemImage: "folder.badge.gearshape",
-                                        isDisabled: !model.canManageSources,
-                                        accessibilityIdentifier: "aster.sources.manage") { showSources = true }
-                }
-                #endif
             }
+            #endif
         } detail: {
             NavigationStack {
                 DocumentListView(model: model)
@@ -54,8 +50,34 @@ struct DocumentView: View {
                     }
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .nativeWindowToolbar(model.selectedSource?.title ?? model.project?.title ?? "Aster",
+                             isEnabled: !showSources, actions: nativeActions)
+        #endif
         .sheet(isPresented: $showSources) { SourceManagementView(model: model) }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private var nativeActions: [NativeToolbarAction] {
+        var actions = [
+            NativeToolbarAction(columnVisibility == .detailOnly ? "Show Sidebar" : "Hide Sidebar",
+                                systemImage: "sidebar.left", identifier: "aster.sidebar.toggle", isNavigational: true) {
+                columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+            },
+        ]
+        if model.selectedSource != nil {
+            actions.append(NativeToolbarAction("Back to documents", systemImage: "chevron.backward",
+                                               identifier: "aster.reader.back", isNavigational: true) {
+                model.selectDocument(nil)
+            })
+        }
+        actions.append(NativeToolbarAction("Refresh", systemImage: "arrow.clockwise",
+            isDisabled: !model.isOpen || model.loading, identifier: "aster.refresh") { model.refresh() })
+        actions.append(NativeToolbarAction("Sources", systemImage: "folder.badge.gearshape",
+            isDisabled: !model.canManageSources, identifier: "aster.sources.manage") { showSources = true })
+        return actions
+    }
+    #endif
 }
 
 @MainActor
@@ -142,6 +164,14 @@ private struct DocumentReaderView: View {
         }
         .navigationTitle(model.selectedSource?.title ?? "Document")
         .navigationBarTitleDisplayMode(.inline)
+        #if targetEnvironment(macCatalyst)
+        .preference(key: NativeToolbarActionsKey.self, value: [
+            NativeToolbarAction("Reload reader", systemImage: "arrow.clockwise",
+                                isDisabled: !model.isOpen, identifier: "aster.reader.reload") {
+                rendererError = nil; rendererID = UUID(); model.reloadReader()
+            },
+        ])
+        #else
         .toolbar {
             ToolbarItem(id: "aster.reader.reload", placement: .primaryAction) {
                 ToolbarActionButton("Reload reader", systemImage: "arrow.clockwise",
@@ -150,6 +180,7 @@ private struct DocumentReaderView: View {
                 }
             }
         }
+        #endif
     }
 
     private var accessLabel: String {

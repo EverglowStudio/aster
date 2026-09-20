@@ -57,7 +57,15 @@ struct DocumentWebView: UIViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(context.coordinator, name: "asterRenderer")
+        #if targetEnvironment(macCatalyst)
+        let webView = DocumentKeyboardWebView(frame: .zero, configuration: configuration)
+        webView.documentID = display.state.identity.itemId
+        webView.onKeyboardScrollFailure = { [weak coordinator = context.coordinator] in
+            coordinator?.onError("The document could not scroll to its boundary. Reload the reader.")
+        }
+        #else
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -67,12 +75,20 @@ struct DocumentWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        #if targetEnvironment(macCatalyst)
+        (webView as? DocumentKeyboardWebView)?.documentID = display.state.identity.itemId
+        #endif
         context.coordinator.onLink = onLink
         context.coordinator.onError = onError
         context.coordinator.publish(display)
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.close() }
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        #if targetEnvironment(macCatalyst)
+        (webView as? DocumentKeyboardWebView)?.deactivateDocumentKeys()
+        #endif
+        coordinator.close()
+    }
 
     @MainActor
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {

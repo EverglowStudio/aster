@@ -376,3 +376,74 @@ async fn authenticated_lan_has_identity_and_documents_but_no_source_control() {
     local.close().await.unwrap();
     daemon.close().await.unwrap();
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_bonjour_close_observer_cancellation_drains_and_reopens_incarnation() {
+    let mut fixture = Fixture::new();
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
+    let certificate = fixture.directory.path().join("bonjour-cert.pem");
+    let key = fixture.directory.path().join("bonjour-key.pem");
+    let token = fixture.directory.path().join("bonjour-token");
+    let bearer = "bonjour-contract-token-01234567890123456789";
+    write_private(&certificate, cert.pem());
+    write_private(&key, signing_key.serialize_pem());
+    write_private(&token, bearer);
+    fixture.config.lan = Some(EndpointConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        access: NetworkAccess::Tls {
+            certificate_file: certificate,
+            private_key_file: key,
+            token_file: token,
+        },
+    });
+    Daemon::initialize(&fixture.config).await.unwrap();
+    let mut previous = None;
+    for _ in 0..2 {
+        // On macOS open waits for the actual DNS-SD Add callback. No test
+        // publication path replaces the production publisher here.
+        let daemon = Daemon::open(fixture.config.clone()).await.unwrap();
+        let address = daemon.address();
+        let lan = address.lan.unwrap();
+        assert_ne!(lan.port(), 0);
+        let client = Client::peer(&format!("https://{lan}"), &cert.pem(), bearer).unwrap();
+        let scope = PeerScope {
+            app_id: "aster".into(),
+            workspace_id: fixture.config.workspace.clone(),
+        };
+        let identity = client.peer_identity(scope.clone()).await.unwrap();
+        assert_eq!(identity.node_id, address.node_id);
+        let mut expected = Vec::new();
+        for (key, value) in [
+            ("app", &identity.app_id),
+            ("workspace", &identity.workspace_id),
+            ("node", &identity.node_id),
+            ("generation", &identity.service_generation),
+        ] {
+            let entry = format!("{key}={value}");
+            expected.push(u8::try_from(entry.len()).unwrap());
+            expected.extend_from_slice(entry.as_bytes());
+        }
+        assert_eq!(address.bonjour_txt.as_deref(), Some(expected.as_slice()));
+        if let Some((node, generation)) = previous {
+            assert_eq!(identity.node_id, node);
+            assert_ne!(identity.service_generation, generation);
+        }
+        previous = Some((identity.node_id, identity.service_generation));
+        let mut close = Box::pin(daemon.close());
+        assert!(futures::poll!(close.as_mut()).is_pending());
+        drop(close);
+        // This is only an observer; it does not issue a second stop request.
+        tokio::time::timeout(Duration::from_secs(10), daemon.wait_stopped())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!address.socket.exists());
+        assert!(client.peer_identity(scope).await.is_err());
+        let listener = tokio::net::TcpListener::bind(lan).await.unwrap();
+        drop(listener);
+        daemon.close().await.unwrap();
+        client.close().await;
+    }
+}

@@ -18,13 +18,16 @@ use weft_core::{
     service::Owner,
 };
 
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
+
 #[derive(Clone, Debug)]
 pub struct DaemonAddress {
     pub socket: PathBuf,
     pub lan: Option<SocketAddr>,
     pub node_id: String,
-    /// The Apple Bonjour publisher advertises these bytes and the bound LAN port.
-    /// They carry exactly the PeerService incarnation served by that listener.
+    /// The macOS daemon advertises these bytes and the bound LAN port before
+    /// open succeeds. They carry exactly this listener's PeerService incarnation.
     pub bonjour_txt: Option<Vec<u8>>,
 }
 
@@ -57,6 +60,22 @@ impl Daemon {
     }
 
     pub async fn open(config: DaemonConfig) -> Result<Self> {
+        Self::open_inner(
+            config,
+            #[cfg(target_os = "macos")]
+            crate::bonjour::Bonjour::start,
+        )
+        .await
+    }
+
+    async fn open_inner(
+        config: DaemonConfig,
+        #[cfg(target_os = "macos")] start_bonjour: impl FnOnce(
+            u16,
+            Vec<u8>,
+        )
+            -> Result<crate::bonjour::Bonjour>,
+    ) -> Result<Self> {
         let peer_scope = scope(&config.workspace)?;
         let cloud_record = config
             .cloud
@@ -142,14 +161,37 @@ impl Daemon {
             node_id: owner.identity().into(),
             bonjour_txt: lan.as_ref().map(|_| peer.bonjour_txt()),
         };
+        #[cfg(target_os = "macos")]
+        let mut bonjour = match (&address.lan, &address.bonjour_txt) {
+            (Some(lan), Some(txt)) => match start_bonjour(lan.port(), txt.clone()) {
+                Ok(publisher) => Some(publisher),
+                Err(error) => {
+                    let _ = control.close().await;
+                    if let Some(route) = &route {
+                        let _ = route.close().await;
+                    }
+                    let _ = owner.close().await;
+                    return Err(error);
+                }
+            },
+            _ => None,
+        };
+        #[cfg(target_os = "macos")]
+        let announcement = bonjour.as_ref().map(|publisher| publisher.ready.clone());
+        // A stop request must not cancel listeners until Bonjour has been
+        // withdrawn and its owner joined. The supervisor owns both lifetimes.
         let stop = CancellationToken::new();
+        #[cfg(target_os = "macos")]
+        let listener_stop = CancellationToken::new();
+        #[cfg(not(target_os = "macos"))]
+        let listener_stop = stop.clone();
         let mut listeners = JoinSet::new();
         let local = rpc::router(rpc::Handler::Owner {
             owner: owner.clone(),
             allow_proxy: false,
         });
         let service = rpc::configured_service(control.register(local));
-        let cancelled = stop.clone();
+        let cancelled = listener_stop.clone();
         listeners.spawn(async move {
             weft_core::server::serve_unix_service(unix, service, cancelled)
                 .await
@@ -160,7 +202,7 @@ impl Daemon {
                 owner: owner.clone(),
                 allow_proxy: false,
             }));
-            let cancelled = stop.clone();
+            let cancelled = listener_stop.clone();
             listeners.spawn(async move {
                 access
                     .serve(listener, rpc::configured_service(router), cancelled)
@@ -196,15 +238,31 @@ impl Daemon {
                 }
                 unavailable("cloud route state stream stopped")
             };
+            let publication_failure = async {
+                #[cfg(target_os = "macos")]
+                if let Some(publisher) = &bonjour {
+                    return match wait(publisher.done.clone()).await {
+                        Err(error) => error,
+                        Ok(()) => unavailable("Bonjour publisher stopped unexpectedly"),
+                    };
+                }
+                futures::future::pending::<ConnectError>().await
+            };
             let mut result = tokio::select! { biased;
                 _ = cancellation.cancelled() => Ok(()),
                 result = wait(control.done.clone()) => result.and(Err(unavailable("publisher stopped unexpectedly"))),
                 error = failure => Err(error),
                 error = cloud_failure => Err(error),
+                error = publication_failure => Err(error),
                 result = listeners.join_next() => listener_result(result),
             };
             control.stop();
-            cancellation.cancel();
+            #[cfg(target_os = "macos")]
+            if let Some(publisher) = &mut bonjour {
+                let closed = publisher.close().await;
+                result = result.and(closed);
+            }
+            listener_stop.cancel();
             while let Some(joined) = listeners.join_next().await {
                 let next = listener_result(Some(joined));
                 result = result.and(next);
@@ -223,14 +281,24 @@ impl Daemon {
             drop(lease);
             finished.send_replace(Some(result));
         });
-        Ok(Self {
+        let daemon = Self {
             owner,
             workspace: config.workspace,
             route,
             address,
             stop,
             done,
-        })
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(announcement) = announcement
+            && let Err(error) = wait(announcement).await
+        {
+            // Cleanup was transferred before waiting for the real Add callback.
+            // Dropping this open future also drops daemon and requests shutdown.
+            let closed = daemon.close().await;
+            return Err(closed.err().unwrap_or(error));
+        }
+        Ok(daemon)
     }
 
     pub fn address(&self) -> DaemonAddress {

@@ -1,6 +1,8 @@
 //! Native document hosts. The Apple-facing client lives in `aster-client`.
 #![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 
+#[cfg(target_os = "macos")]
+mod bonjour;
 pub mod cli;
 mod config;
 mod control;

@@ -26,7 +26,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync",
 tracing = "0.1.44"
 url = "2"
 async-stream = "0.3"
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "event"] }
 
 [[bin]]
 name = "aster-daemon"

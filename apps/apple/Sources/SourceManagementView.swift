@@ -84,6 +84,9 @@ struct SourceManagementView: View {
                 if let error = model.hostError { Text(error).foregroundStyle(.red) }
             }
             .navigationTitle("Sources")
+            #if targetEnvironment(macCatalyst)
+            .toolbar(.hidden, for: .navigationBar)
+            #else
             .toolbar {
                 ToolbarItem(id: "aster.sources.done", placement: .confirmationAction) {
                     ToolbarActionButton("Done", accessibilityIdentifier: "aster.sources.done") { dismiss() }
@@ -93,8 +96,21 @@ struct SourceManagementView: View {
                                         accessibilityIdentifier: "aster.sources.refresh") { model.refresh() }
                 }
             }
+            #endif
         }.frame(minWidth: 320, minHeight: 400)
         #if targetEnvironment(macCatalyst)
+        // A sheet may share the presenting scene, whose titlebar is outside this modal content.
+        .safeAreaInset(edge: .top) {
+            HStack {
+                Text("Sources").font(.headline)
+                Spacer()
+                ToolbarActionButton("Refresh", isDisabled: model.loading || !model.isOpen,
+                                    accessibilityIdentifier: "aster.sources.refresh") { model.refresh() }
+                ToolbarActionButton("Done", accessibilityIdentifier: "aster.sources.done") { dismiss() }
+            }
+            .padding().background(.bar)
+            .disabled(sourcePicker != nil)
+        }
         .sheet(item: $sourcePicker) { kind in
             SourcePicker(kind: kind, onCompletion: finishSourceSelection)
         }
