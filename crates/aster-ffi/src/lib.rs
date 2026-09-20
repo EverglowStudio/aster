@@ -1,5 +1,18 @@
 //! Aster's product bindings. Persistence and document state remain in the shared Rust runtime.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod conversation;
+#[cfg(not(target_arch = "wasm32"))]
+pub use conversation::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod conversation_state;
+#[cfg(not(target_arch = "wasm32"))]
+pub use conversation_state::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod conversation_requests;
+#[cfg(not(target_arch = "wasm32"))]
+pub use conversation_requests::*;
+
 mod state;
 pub use state::*;
 

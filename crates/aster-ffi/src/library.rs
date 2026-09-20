@@ -23,6 +23,12 @@ pub struct AsterLibrary {
     closed: tokio::sync::OnceCell<Result<(), AsterError>>,
 }
 
+impl AsterLibrary {
+    pub(crate) fn conversation_context(&self) -> (Client, String) {
+        (self.client.clone(), self.catalog.space().workspace_id)
+    }
+}
+
 #[uniffi::export]
 impl AsterLibrary {
     #[uniffi::constructor]

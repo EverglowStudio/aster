@@ -1,0 +1,63 @@
+# Generated Swift conversation contract
+
+`Sources/ConversationSmoke` imports the official generated `AsterFfiApple` package.
+It contains no handwritten binding declarations or alternate business RPC. The
+native fixture mounts the production Weft router and `ExecutionService` around a
+real SQLite S09 owner, while reusing S09's synthetic protocol subprocess. This is
+an ABI/typed-consumer contract, not an installed-model or Apple UI/IME test.
+
+The consumer creates a task, sends immutable input, repeats the same command,
+reads one-entry metadata pages and a typed assistant entry/body, then closes
+streams, readers and actions. The runner signals the fixture to drain/reap before
+its temporary database/project are removed. Failure exits nonzero and leaves
+only synthetic evidence. Existing S13 product files are not changed.
+
+No generation/build/run has been performed in the S11 worktree. After central
+root/lock integration, an Apple Silicon Mac can execute these sequential commands
+from the integrated Aster repository. Keep the centrally selected shared target
+and cached dependency source. The `sources(True)` call resolves and checks the
+actual fixed Weft/UniFFI runtime, macros, generator and host source; no second fork
+checkout or manually selected generator revision is used.
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
+python3 - <<'PY'
+import json
+from pathlib import Path
+import sys
+sys.path.insert(0, "tools")
+from apple_sources import sources
+facts = sources(True)
+out = Path(".artifacts/s11-swift")
+out.mkdir(parents=True, exist_ok=True)
+(out / "sources.json").write_text(json.dumps(facts, indent=2) + "\n")
+PY
+export CARGO_TARGET_DIR="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["cargo_target_directory"])')"
+ASTER_S11_GENERATOR="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["generator_manifest"])')"
+cargo build --locked --offline --manifest-path "$ASTER_S11_GENERATOR"
+cargo build --locked --offline -p aster-runtime --example conversation_binding_fixture
+"$CARGO_TARGET_DIR/debug/weft-bindgen" artifacts build --manifest-path crates/aster-ffi/Cargo.toml --target apple --managed-layout --package-dir .artifacts/s11-swift/bindings --apple-target aarch64-apple-darwin --no-format
+export ASTER_S11_BINDINGS="$PWD/.artifacts/s11-swift/bindings/artifacts/apple"
+swift build --package-path crates/aster-ffi/tests/swift --scratch-path .artifacts/s11-swift/swift --jobs 2
+python3 crates/aster-ffi/tests/swift/run.py --fixture "$CARGO_TARGET_DIR/debug/examples/conversation_binding_fixture" --consumer .artifacts/s11-swift/swift/debug/ConversationSmoke --evidence .artifacts/s11-swift/run
+```
+
+The last command builds nothing; it runs the existing fixture and consumer with
+15-second startup, 60-second consumer and 15-second cleanup deadlines. The Rust
+fixture also has its own 120-second ceiling. Check both exit codes, the consumer
+JSON and `fixture.close.json`; a generated package alone is not a passing run.
+
+The existing formal mobile/Catalyst generation path remains:
+
+```sh
+python3 tools/apple.py --offline bindings
+```
+
+It validates generated slices and source guards. S14 will consume these exported
+conversation types in Apple controls. `AsterLibrary::conversations()` borrows the
+document replica/IPC client. `AsterConversations::connect_daemon` requires an
+actually registered execution service and rejects a document-only endpoint.
+Rust hosts can inject direct/routed `ExecutionClient` and relay clients using
+`AsterConversations::from_clients`; S16 owns that host assembly and endpoint auth.
+Apple normal dependencies contain no `aster-runtime`, `aster-host`, native Codex
+adapter or PostgreSQL feature. The fixture's dev-only native graph is separate.

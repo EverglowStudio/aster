@@ -1,0 +1,109 @@
+# Aster conversation UI
+
+Portable Rust views over the existing S08 conversation records and S09 execution
+facts. There is no native adapter, host, PostgreSQL feature, renderer, scheduler
+or second persistent command queue in this crate. Apple can use this crate and
+`aster-client` without linking `aster-runtime`.
+
+## Views and lifetimes
+
+`ConversationUi::new(Client, workspace)` borrows a platform owner/connection and
+owns an independent view client. `conversations(after, limit)` and
+`turns(conversation, after, limit)` read small organization projections; turn rows
+use one `item_body_states` batch and never read a body. Empty filtered pages can
+have a next cursor. Follow it, and restart a live listing when `changes()` reports
+a different organization epoch/change head. A list is not a frozen transaction.
+
+`open_turn(item_id, select_body, limit)` opens a shared `TurnReader`. Select only
+on a local replica when explicitly desired; remote clients leave selection alone.
+One Weft body watch owns its real active-body lease, and all `states()` subscribers
+share the latest typed projection. Each subscriber may coalesce intermediate
+states. The UI retains one bounded turn projection and one visible entry page,
+not historical bodies. Stable Item/entry/block IDs survive page and text updates.
+`page(cursor, limit)` requires that cursor's exact body version; stale cursors fail
+without changing the current page. The active window stays at its entry offset
+across append-only source updates.
+
+`Unavailable(NotLoaded/AwaitingInitialization)` is separate from `Preparing` and
+a ready page. S08 still validates the complete body: a Weft `Ready`/zero-pending
+raw prefix is not necessarily a completed Aster publication. Unsupported schemas
+close the reader with a typed error. Read-only observations reconnect with capped
+backoff; the body reader stops after six consecutive unsuccessful attempts and
+retains its error for `close()`.
+
+Close actions, readers/views and their owning clients before closing a shared
+Owner. Reader close/drop releases observation and active priority, keeping local
+selection. Closing a view drains its reader window and independent calls/watches;
+the borrowed owner and other clients remain usable. Parent client cancellation
+ends observations. Explicit close returns cleanup errors; drop initiates cleanup.
+
+## Commands
+
+`ConversationActions` uses a real `ExecutionClient` and an optional Weft relay
+client. `create_task`, `send` and `steer` first await the existing conversation or
+immutable User Message writes. Send/steer reference the acknowledged Item ID,
+exact body version and text digest. `interrupt`, `respond_approval` and
+`respond_input` use the complete canonical turn/request identities.
+
+These methods return an immutable `PreparedCommand`, without dispatching it.
+`submit()` and `submit_relay()` transport the same command ID, target and digest.
+`prepared(envelope)` also accepts an existing canonical envelope for explicit
+retry after a route change. UI preparation and observer state are in memory;
+the persistent inbox/outbox and all scheduling belong to S09. There is no claim
+that a command was queued until a real receipt has arrived. Retrying interrupted
+preparation must use the same IDs and inputs; no automatic mutation retry occurs.
+
+`CommandViewState.owner` is the durable S09 receipt; `relay` is a separate
+transport receipt. `WaitingForInput`, `WaitingForProject`, `AwaitingResolution`,
+terminal status, generation, source turn and publication-pending facts come from
+S09. `OutcomeUnknown` never triggers an external RPC retry. `reconcile` is an
+explicit user operation on an already owned conversation.
+
+`withdraw_relay()` shows `AwaitingOwner`, even when the relay returned a tombstone.
+Only owner withdrawal/receipts can show `Withdrawn` or `TooLate`. Closing a command
+observation does not withdraw it or interrupt its Codex turn. Started UI operations
+run independently of the observer future; action close stops admission and drains
+those calls. It neither owns nor closes the execution owner.
+
+## Bounds and validation
+
+| Resource | Bound |
+| --- | --- |
+| Metadata/body entry page | 1–64 entries |
+| Active turn readers per view | 8; each body remains under S02/S08 limits |
+| In-flight action calls / body page requests | 8 each; excess rejected |
+| Prepared-command observations per controller | 64; coalescing state, one watch each |
+| FFI action controllers per conversation view | 8 |
+| Execution/relay unary transport wait | 30 seconds; timeout preserves uncertainty |
+| Execution command / document references | Existing S09 256 KiB / 32 |
+| Live requests | 128; 4 MiB each, 16 MiB total; Connect response 24 MiB |
+
+`tests/conversation_views.rs` uses real SQLite and manifest/chunk/body replication
+for header-only lists, empty continuations, late bodies, ready raw prefixes,
+versioned entry pages, Unicode deltas, multiple subscribers and active lease
+release. `aster-runtime/tests/conversation_ui.rs` composes the production Connect
+service, S09 owner and original protocol subprocess fixture. It checks duplicate
+routes/digests, withdrawal arbitration, typed FFI questions/approval tokens and
+old controls, body prefixes across reopen, dropped futures, close and unknown
+outcomes without resubmission. The subprocess fixture is not installed-Codex
+evidence. S06/S09/S13 assertions and timeouts are unchanged.
+
+These new contracts are prepared, not run. After central root/lock wiring, run
+sequentially with the shared target, `CARGO_INCREMENTAL=0` and `CARGO_BUILD_JOBS=2`:
+
+```sh
+cargo test --locked --offline -p aster-client --test execution_wire
+cargo test --locked --offline -p aster-ui --test conversation_views
+cargo test --locked --offline -p aster-runtime --test conversation_ui
+cargo test --locked --offline -p aster-codex --test protocol_process
+cargo test --locked --offline -p aster-runtime --lib --test execution_owner --test codex_events
+cargo test --locked --offline -p aster-ffi --test documents --test library
+cargo clippy --locked --offline -p aster-codex-protocol -p aster-client -p aster-ui -p aster-codex -p aster-runtime -p aster-ffi --all-targets -- -D warnings
+cargo check --locked --offline --workspace --target wasm32-unknown-unknown
+cargo check --locked --offline -p aster-ffi --target aarch64-apple-ios-sim
+```
+
+Formal Swift generation and the native minimum consumer are documented in
+[`aster-ffi/tests/swift/README.md`](../aster-ffi/tests/swift/README.md). S14 owns the
+actual Apple conversation controls/IME and S16 mounts execution on real hosts;
+neither is claimed by these module contracts.

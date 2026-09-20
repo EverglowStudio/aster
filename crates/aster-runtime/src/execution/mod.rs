@@ -13,9 +13,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use aster_codex::{
-    CloseReport, Codex, Options, ServerRequestToken, StartupError, protocol::ServerRequest,
-};
+use aster_codex::{CloseReport, Codex, Options, StartupError};
 use aster_core::{conversation::Conversations, publisher::ProjectRepository};
 use futures::FutureExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -37,13 +35,7 @@ pub const MAX_ACTIVE_CONVERSATIONS: u64 = 8;
 pub const MAX_LIVE_REQUESTS: usize = 128;
 pub const MAX_LIVE_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
-/// Small invalidation signal. Requery receipts; this is not an event history.
-#[derive(Clone, Debug)]
-pub struct ExecutionState {
-    pub revision: u64,
-    pub closed: bool,
-    pub failure: Option<ConnectError>,
-}
+pub use aster_client::execution::{ExecutionState, PendingRequest};
 
 #[derive(Clone, Debug)]
 pub struct ExecutionCloseReport {
@@ -72,16 +64,6 @@ impl fmt::Display for OpenError {
 }
 impl std::error::Error for OpenError {}
 
-/// Request content is live and bounded, never retained in the command database.
-/// The token (including its ordinal) is the only valid response capability.
-#[derive(Clone)]
-pub struct PendingRequest {
-    pub conversation_id: String,
-    pub token: ServerRequestToken,
-    pub request: Arc<ServerRequest>,
-    pub responding: bool,
-}
-
 #[derive(Clone)]
 pub struct ExecutionHandle {
     operations: mpsc::Sender<Operation>,
@@ -90,6 +72,15 @@ pub struct ExecutionHandle {
 }
 
 impl ExecutionHandle {
+    /// The durable scope owned by this handle; transports cannot select another owner.
+    pub fn target(&self) -> weft_core::relay::RelayTarget {
+        weft_core::relay::RelayTarget {
+            app_id: "aster".into(),
+            workspace_id: self.repository.workspace.clone(),
+            node_id: self.repository.node.clone(),
+        }
+    }
+
     /// A successful receipt is the durable local inbox fact required before a
     /// RelayPuller may ACK. It never asserts that Codex executed this command.
     pub async fn accept(&self, envelope: CommandEnvelope) -> Result<CommandReceipt> {

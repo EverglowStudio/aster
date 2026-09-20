@@ -1,4 +1,4 @@
-# Aster document client
+# Aster portable clients
 
 `aster-client` owns the typed Rust document catalog and private source-control Connect protocol. It does not depend on `aster-host`, PostgreSQL, Publisher/notify, or the Codex adapter. The existing Weft client provides direct, Unix, HTTP/TLS and routed transport; there is no JavaScript business RPC.
 
@@ -18,3 +18,32 @@ Streams are single subscriptions and report real transport errors. The product l
 
 The source-control router is only mounted on a private Unix socket in a same-user `0700` directory, with socket mode `0600`. It accepts no forwarding headers. LAN/cloud routers expose the existing authenticated Weft Item/peer/relay services and contain no source-control registration. Mobile product objects expose read-only document operations even though trusted Rust host composition can use the complete Weft Client.
 
+## Execution client (S11)
+
+`execution::command` is the single canonical S09 command implementation. The
+native runtime re-exports it; both transports retain the same empty context,
+serialized payload and Weft identity digest. Protocol data comes from the portable
+`aster-codex-protocol`, without a native adapter dependency.
+
+`ExecutionClient::direct(Arc<dyn ExecutionBackend>)` borrows the real owner handle.
+`ExecutionClient::connect(Client, workspace, node)` uses the existing authenticated
+Weft connection; call `describe().await` before exposing that capability. Every RPC
+is bound to that owner scope. A document-only server fails the probe rather than
+claiming execution availability. The client borrows the supplied connection and
+never shuts down its owner or retries a mutation automatically.
+
+`accept`, `withdraw`, `query`, `page`, `requests`, `reconcile` and `changes` map to
+the existing S09 operations. Pages are at most 64 small receipts and omit payloads.
+Request responses retain complete typed canonical content and tokens; the wire
+uses canonical serialized bytes, not another command implementation or a lossy
+text bridge. Live requests are capped at 128/16 MiB and individual content at
+4 MiB; Connect responses allow 24 MiB including JSON/base64 overhead. Unary calls
+and initial watch establishment have a 30-second ceiling. Timed-out mutation
+observers do not cancel already accepted S09 work. `changes` coalesces revision
+invalidation and owner close/failure facts, not an event history.
+
+The production native registration is
+`aster_runtime::execution_service::ExecutionService::new(handle).register(router)`.
+S16 mounts it on authorized host endpoints; this client adds no server, queue,
+FFI business RPC or PostgreSQL feature. S11 tests and generation commands are
+listed in [`aster-ui`](../aster-ui/README.md); they have not been run in this worktree.

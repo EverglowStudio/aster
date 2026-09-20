@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/aster-core", "crates/aster-codex", "crates/aster-ffi", "crates/aster-runtime", "crates/aster-client", "crates/aster-host"]
+members = ["crates/aster-core", "crates/aster-codex", "crates/aster-ffi", "crates/aster-runtime", "crates/aster-client", "crates/aster-host", "crates/aster-codex-protocol", "crates/aster-ui"]
 resolver = "3"
 
 [workspace.package]

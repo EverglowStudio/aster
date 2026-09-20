@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aster-client = { path = "../aster-client" }
+connectrpc.workspace = true
+async-stream = "0.3"
 aster-core = { path = "../aster-core" }
 aster-codex = { path = "../aster-codex" }
 weft-core.workspace = true
@@ -20,5 +23,13 @@ tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+aster-ui = { path = "../aster-ui" }
+aster-ffi = { path = "../aster-ffi" }
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["macros", "rt", "net"] }
 tempfile = "3"

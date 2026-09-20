@@ -147,6 +147,7 @@ dependencies = [
 name = "aster-client"
 version = "0.1.0"
 dependencies = [
+ "aster-codex-protocol",
  "async-stream",
  "buffa",
  "connectrpc",
@@ -163,6 +164,7 @@ dependencies = [
 name = "aster-codex"
 version = "0.1.0"
 dependencies = [
+ "aster-codex-protocol",
  "futures",
  "serde",
  "serde_json",
@@ -170,6 +172,15 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "aster-codex-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "uuid",
 ]
 
@@ -197,7 +208,9 @@ name = "aster-ffi"
 version = "0.1.0"
 dependencies = [
  "aster-client",
+ "aster-codex-protocol",
  "aster-core",
+ "aster-ui",
  "async-stream",
  "futures",
  "serde",
@@ -238,18 +251,44 @@ dependencies = [
 name = "aster-runtime"
 version = "0.1.0"
 dependencies = [
+ "aster-client",
  "aster-codex",
  "aster-core",
+ "aster-ffi",
+ "aster-ui",
+ "async-stream",
  "blake3",
+ "bytes",
+ "connectrpc",
  "futures",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "sea-orm",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
+ "tower",
  "uuid",
  "weft-core",
+]
+
+[[package]]
+name = "aster-ui"
+version = "0.1.0"
+dependencies = [
+ "aster-client",
+ "aster-codex-protocol",
+ "aster-core",
+ "async-stream",
+ "futures",
+ "tempfile",
+ "tokio",
+ "weft-core",
+ "weft-ui",
 ]
 
 [[package]]

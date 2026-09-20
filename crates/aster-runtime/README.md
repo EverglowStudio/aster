@@ -77,8 +77,32 @@ two execution owners for the same node/workspace.
 
 S10/S13 remain document-only. S16 can combine this handle with S10's explicit
 RelayPuller: ACK only after `accept_delivery` has durably committed; expose
-`TooLate` as such. This crate registers no Connect/FFI service and contains no UI,
-renderer, fork/native-agent support, cloud credentials or independent database.
+`TooLate` as such. S11 supplies an explicit Connect service wrapper; the host must
+register it. This crate contains no UI, FFI binding, renderer, fork/native-agent
+support, cloud credentials or independent database.
+
+### Portable S11 clients and explicit service composition
+
+`aster-client::execution::command` now owns the original S09 command implementation;
+`aster_runtime::command` only re-exports it. The portable
+`aster-codex-protocol` owns protocol data and the native adapter re-exports those
+same types. No second command encoding, digest or execution state machine is
+introduced. `ExecutionState` and `PendingRequest` are shared client DTOs.
+
+`ExecutionHandle::target()` returns its durable Aster workspace/node scope.
+`ExecutionClient::direct(Arc::new(handle))` calls that real handle.
+`execution_service::ExecutionService::new(handle).register(router)` exposes the
+same operations through production Connect, validating the supplied scope on
+every call. It neither creates nor closes an execution owner. The existing queue,
+storage transactions, normalized-event durability, independent body replay and
+external OutcomeUnknown behavior are unchanged.
+
+S16 must supply endpoint authentication and lifecycle ownership. Relay delivery
+still calls `accept_delivery` before ACK, and owner close precedes the borrowed
+platform Owner. S10's document-only daemon/server are not changed by this module.
+The new `conversation_ui` integration contracts mount the actual service around
+S09/SQLite with the original synthetic subprocess fixture. Their commands, bounds
+and pending validation status are in [`aster-ui`](../aster-ui/README.md).
 
 ## Persistent tables and budgets
 

@@ -1,0 +1,67 @@
+syntax = "proto3";
+package aster.execution.v1;
+
+// The host registers this service only with its authenticated Weft endpoints.
+// Scope names identify an existing owner; they never select a process or URL.
+service ExecutionControl {
+  rpc Describe(Scope) returns (Scope);
+  rpc Accept(SubmitCommand) returns (Receipt);
+  rpc Withdraw(Identity) returns (Withdrawal);
+  rpc Query(QueryCommand) returns (OptionalReceipt);
+  rpc Page(PageCommands) returns (ReceiptPage);
+  rpc Requests(Scope) returns (RequestsPage);
+  rpc Reconcile(Conversation) returns (Empty);
+  rpc Watch(Scope) returns (stream State);
+}
+message Scope { string workspace = 1; string node = 2; }
+message Empty {}
+message Identity {
+  Scope scope = 1;
+  string command_id = 2;
+  bytes digest = 3;
+}
+message SubmitCommand {
+  Identity identity = 1;
+  // The canonical CommandPayload bytes covered by this exact RelayCommand digest.
+  // Re-encoding with a second command schema would invalidate its identity.
+  bytes payload = 2;
+}
+message QueryCommand { Scope scope = 1; string command_id = 2; }
+message PageCommands { Scope scope = 1; uint64 after = 2; uint32 limit = 3; }
+message Conversation { Scope scope = 1; string conversation_id = 2; }
+message Receipt {
+  string command_id = 1;
+  bytes digest = 2;
+  optional string conversation_id = 3;
+  uint64 accepted_sequence = 4;
+  uint64 revision = 5;
+  // Validated using the canonical CommandStatus/CommandFailure definitions.
+  string status = 6;
+  optional string failure = 7;
+  optional string thread_id = 8;
+  optional string turn_id = 9;
+  optional string generation = 10;
+  bool publication_pending = 11;
+}
+message OptionalReceipt { Receipt receipt = 1; }
+message ReceiptPage { repeated Receipt entries = 1; uint64 through = 2; bool has_more = 3; }
+message Withdrawal { Receipt receipt = 1; bool too_late = 2; }
+message Failure { string code = 1; string message = 2; }
+message State { uint64 revision = 1; bool closed = 2; Failure failure = 3; }
+message RequestToken {
+  string generation = 1;
+  oneof request_id { string string_id = 2; int64 integer_id = 3; }
+  string thread_id = 4;
+  string turn_id = 5;
+  string item_id = 6;
+  uint64 ordinal = 7;
+}
+message PendingRequest {
+  string conversation_id = 1;
+  RequestToken token = 2;
+  // Canonical portable ServerRequest, decoded to its typed variant at the boundary.
+  // Content is live only; it is not persisted as a command or transcript.
+  bytes request = 3;
+  bool responding = 4;
+}
+message RequestsPage { repeated PendingRequest entries = 1; }

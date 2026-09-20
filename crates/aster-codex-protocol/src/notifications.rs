@@ -72,33 +72,3 @@ pub struct ServerRequestResolved {
     pub thread_id: String,
     pub request_id: RequestId,
 }
-
-pub(crate) fn decode_notification(
-    method: String,
-    params: Value,
-) -> Result<Notification, crate::Failure> {
-    use Notification::*;
-    macro_rules! decode {
-        ($variant:ident) => {
-            serde_json::from_value(params)
-                .map($variant)
-                .map_err(|_| crate::Failure::Protocol("invalid notification payload"))
-        };
-    }
-    match method.as_str() {
-        "thread/started" => decode!(ThreadStarted),
-        "turn/started" => decode!(TurnStarted),
-        "turn/completed" => decode!(TurnCompleted),
-        "item/started" => decode!(ItemStarted),
-        "item/completed" => decode!(ItemCompleted),
-        "item/agentMessage/delta" => decode!(AgentMessageDelta),
-        "item/reasoning/textDelta" => decode!(ReasoningTextDelta),
-        "item/reasoning/summaryTextDelta" => decode!(ReasoningSummaryDelta),
-        "item/plan/delta" => decode!(PlanDelta),
-        "item/commandExecution/outputDelta" => decode!(CommandOutputDelta),
-        "item/fileChange/outputDelta" => decode!(FileChangeOutputDelta),
-        "error" => decode!(Error),
-        "serverRequest/resolved" => decode!(ServerRequestResolved),
-        _ => Ok(Other { method, params }),
-    }
-}

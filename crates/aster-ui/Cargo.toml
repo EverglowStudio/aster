@@ -1,0 +1,21 @@
+[package]
+name = "aster-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aster-core = { path = "../aster-core" }
+aster-client = { path = "../aster-client" }
+aster-codex-protocol = { path = "../aster-codex-protocol" }
+weft-core.workspace = true
+weft-ui.workspace = true
+futures.workspace = true
+async-stream = "0.3"
+tokio = { version = "1", features = ["sync", "macros"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+tempfile = "3"
