@@ -2,7 +2,7 @@
 
 AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
 
-This repository implements a minimal Rust document entry point in `crates/aster-core`. It is not a complete Aster product. Agent integration, conversations and broader AI workflows remain outside this extraction. Standalone product FFI bindings, product host UI and a real Agent are not implemented here.
+This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. Conversation persistence, the execution owner, standalone product FFI bindings and product host UI remain separate work. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
 
 ## Document sessions
 
