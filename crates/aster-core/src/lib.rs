@@ -1,5 +1,7 @@
 //! Item document sessions backed by the shared Weft runtime.
 
+pub mod conversation;
+
 #[cfg(unix)]
 pub mod publisher;
 

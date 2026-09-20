@@ -1,0 +1,17 @@
+[package]
+name = "aster-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aster-core = { path = "../aster-core" }
+aster-codex = { path = "../aster-codex" }
+weft-core.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

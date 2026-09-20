@@ -10,6 +10,9 @@ publish.workspace = true
 weft-core.workspace = true
 weft-ui.workspace = true
 futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 notify = "=8.2.0"

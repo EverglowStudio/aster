@@ -2,13 +2,19 @@
 
 AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
 
-This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. The execution owner and complete conversation product remain separate work. The Apple source host consumes standalone product FFI bindings. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
+This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. Typed conversation persistence and event normalization are implemented; the execution owner and complete conversation product remain separate work. The Apple source host consumes standalone product FFI bindings. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
 
 ## Selected text publication
 
 On Unix, `aster_core::publisher::Publisher` publishes explicitly selected Markdown and plain-text sources as independent Weft Document bodies. Replicated `ProjectRef` values contain stable project/node identities and display metadata; the computer's local root stays in node-local storage. Publication persists an intent before the independent body transaction, then replays the same command after an interrupted or uncertain result.
 
 The publisher scans at most 64 sources per batch, tracks bounded filesystem hints and reconciles after overflow or restart. It preserves identity across observed renames, keeps the last good body on missing, binary, unstable, oversized or inaccessible sources, and does not follow symlinks. Deselect and close cancel the previous scan generation and await its work. Selection is explicit; it does not start a daemon, upload arbitrary directories or turn filesystem events into a durable queue.
+
+## Conversation records
+
+`aster_core::conversation::Conversations` stores a conversation as a Folder and each role turn as an independent Message Item. Small organization metadata supports lists without reading bodies; stable internal entry/block IDs preserve reasoning, tool calls/results and text deltas in typed Map/List/Text containers. Membership and causal edges are separate. Missing bodies and partially published bodies remain explicit states.
+
+The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. An execution owner must persist each normalized event and sequence before publishing it. Exact event replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the same event digest and only publishing its final receipt after completion. This module does not dispatch Codex, create an execution queue or claim exactly-once external effects.
 
 ## Document sessions
 

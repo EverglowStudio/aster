@@ -122,6 +122,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster-runtime"
+version = "0.1.0"
+dependencies = [
+ "aster-codex",
+ "aster-core",
+ "blake3",
+ "serde_json",
+ "tokio",
+ "weft-core",
+]
+
+[[package]]
 name = "async-compat"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
