@@ -241,8 +241,14 @@ dependencies = [
  "aster-codex",
  "aster-core",
  "blake3",
+ "futures",
+ "sea-orm",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tokio-util",
+ "uuid",
  "weft-core",
 ]
 

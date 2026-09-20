@@ -12,6 +12,13 @@ aster-codex = { path = "../aster-codex" }
 weft-core.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+serde.workspace = true
+futures.workspace = true
+sea-orm = { version = "=2.0.2", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+tempfile = "3"

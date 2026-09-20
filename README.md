@@ -2,7 +2,7 @@
 
 AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
 
-This repository provides Rust document sessions in `crates/aster-core` and a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md). It is not a complete Aster product. Typed conversation persistence and event normalization are implemented; the execution owner and complete conversation product remain separate work. The Apple app consumes standalone typed product FFI bindings for a read-only project/document library, local rendering and bounded reader recovery. Catalyst exposes a separate local source-control capability; phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
+This repository provides Rust document sessions in `crates/aster-core`, a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md), and a durable execution owner in [`aster-runtime`](crates/aster-runtime/README.md). It is not a complete Aster conversation product. The Apple app consumes standalone typed product FFI bindings for a read-only project/document library, local rendering and bounded reader recovery. Catalyst exposes a separate local source-control capability; phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
 
 ## Selected text publication
 
@@ -24,7 +24,7 @@ The native [`aster-host`](crates/aster-host/README.md) provides an explicitly in
 
 Membership and causal Entries use the child turn's existing `User` or `Assistant` display label as their explicit name. Relations remain identified by typed metadata and canonical Item/Entry UUIDs; names do not determine conversation or turn identity.
 
-The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. An execution owner must persist each normalized event and sequence before publishing it. Exact event replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the same event digest and only publishing its final receipt after completion. This module does not dispatch Codex, create an execution queue or claim exactly-once external effects.
+The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. Its execution owner persists a bounded command inbox, per-conversation dispatch ownership and each normalized event before publication. Exact replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the event digest until final publication. Reopening classifies uncertain external outcomes and requires explicit reconciliation without blindly resending commands. Close drains owned work and reaps the adapter. Remote host composition and Apple conversation controls remain separate work; the module makes no exactly-once external-effect claim.
 
 ## Document sessions
 
