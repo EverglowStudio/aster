@@ -1,5 +1,6 @@
 //! Native foreground owner composition. Configuration and verified origins stay on this device.
 use crate::{AsterError, LibraryConnection};
+use aster_ui::CommandRuntime;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,8 +11,10 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use uniffi::async_runtime::BoxStream;
 use weft_core::{
-    ConnectError,
+    CancellationToken, ConnectError,
+    client::Client,
     peer::{CloudRoute, PeerScope, RouteConfig, RoutePhase, RouteSession},
+    relay::RelayTarget,
     service::Owner,
 };
 use weft_storage::pairings::{PairingRecord, PairingRoute};
@@ -103,9 +106,77 @@ fn read_private(path: &Path) -> Result<Vec<u8>, AsterError> {
 }
 
 pub(crate) struct MobileRuntime {
+    #[cfg(test)]
     pub owner: Arc<Owner>,
+    pub client: Client,
     pub route: Arc<RouteSession>,
+    pub commands: Arc<CommandRuntime>,
     cache: Arc<RouteCache>,
+    pub closed: Arc<LibraryClose>,
+}
+
+pub(crate) type CloseResult = tokio::sync::watch::Receiver<Option<Result<(), AsterError>>>;
+
+/// Spawn while opening on the Rust executor. Foreign destructors only signal it.
+pub(crate) struct LibraryClose {
+    stop: CancellationToken,
+    result: CloseResult,
+}
+
+impl LibraryClose {
+    pub fn new(
+        operation: impl std::future::Future<Output = Result<(), AsterError>> + Send + 'static,
+    ) -> Arc<Self> {
+        let stop = CancellationToken::new();
+        let closing = stop.clone();
+        let operation = Box::pin(operation);
+        let result = own_close(async move {
+            closing.cancelled().await;
+            operation.await
+        });
+        Arc::new(Self { stop, result })
+    }
+
+    pub fn start(&self) -> CloseResult {
+        self.stop.cancel();
+        self.result.clone()
+    }
+}
+
+impl Drop for LibraryClose {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+/// Retain the entire cleanup operation independently of its FFI observer.
+pub(crate) fn own_close(
+    operation: impl std::future::Future<Output = Result<(), AsterError>> + Send + 'static,
+) -> CloseResult {
+    let (publish, result) = tokio::sync::watch::channel(None);
+    // Box before spawn polls the submission on the calling Swift thread.
+    let task = weft_core::spawn(Box::pin(operation));
+    weft_core::spawn(async move {
+        let result = task
+            .wait()
+            .await
+            .map_err(|_| failure("Internal", "Library cleanup task ended unexpectedly."))
+            .and_then(|value| value);
+        publish.send_replace(Some(result));
+    });
+    result
+}
+
+pub(crate) async fn close_result(mut result: CloseResult) -> Result<(), AsterError> {
+    loop {
+        if let Some(value) = result.borrow_and_update().clone() {
+            return value;
+        }
+        result
+            .changed()
+            .await
+            .map_err(|_| failure("Internal", "Library cleanup ended without a result."))?;
+    }
 }
 
 impl MobileRuntime {
@@ -197,6 +268,11 @@ impl MobileRuntime {
         cache.save(config.clone()).await?;
         // Reserve route pairing IDs before the Owner can restore any synchronization.
         let owner = Owner::open_with_route(database_url, &config).await?;
+        let target = RelayTarget {
+            app_id: config.scope.app_id.clone(),
+            workspace_id: config.scope.workspace_id.clone(),
+            node_id: config.target_node_id.clone(),
+        };
         let opened = async {
             owner
                 .storage_write(move |store| {
@@ -217,17 +293,61 @@ impl MobileRuntime {
                 .map_err(route_error)
         }
         .await;
-        match opened {
-            Ok(route) => Ok(Self {
-                owner,
-                route: Arc::new(route),
-                cache,
-            }),
+        let route = match opened {
+            Ok(route) => Arc::new(route),
             Err(error) => {
-                let _ = owner.close().await;
-                Err(error)
+                let _ = close_result(own_close(
+                    async move { owner.close().await.map_err(Into::into) },
+                ))
+                .await;
+                return Err(error);
             }
-        }
+        };
+        let commands = match CommandRuntime::open(owner.clone(), route.clone(), target).await {
+            Ok(commands) => commands,
+            Err(error) => {
+                let _ = close_result(own_close(async move {
+                    let route_result = route.close().await.map_err(route_error);
+                    let owner_result = owner.close().await.map_err(AsterError::from);
+                    route_result.and(owner_result)
+                }))
+                .await;
+                return Err(error.into());
+            }
+        };
+        let client = Client::direct(owner.clone());
+        let closed = {
+            let commands = commands.clone();
+            let client = client.clone();
+            let cache = cache.clone();
+            let route = route.clone();
+            let owner = owner.clone();
+            LibraryClose::new(async move {
+                let commands = commands.close().await.map_err(AsterError::from);
+                let document = if client.close().await {
+                    Ok(())
+                } else {
+                    Err(failure(
+                        "Unavailable",
+                        "Local document subscriptions did not finish closing.",
+                    ))
+                };
+                let cached = cache.save(route.configuration()).await;
+                let route = route.close().await.map_err(route_error);
+                let owner = owner.close().await.map_err(AsterError::from);
+                // Evaluate every cleanup before retaining the earliest failure.
+                commands.and(document).and(cached).and(route).and(owner)
+            })
+        };
+        Ok(Self {
+            client,
+            #[cfg(test)]
+            owner,
+            route,
+            commands,
+            cache,
+            closed,
+        })
     }
 
     pub fn connection_states(&self) -> BoxStream<'static, Result<LibraryConnection, AsterError>> {
@@ -247,11 +367,18 @@ impl MobileRuntime {
         }))
     }
 
+    pub(crate) fn start_close(&self) -> CloseResult {
+        self.closed.start()
+    }
+
     pub async fn close(&self) -> Result<(), AsterError> {
-        let cached = self.cache.save(self.route.configuration()).await;
-        let route = self.route.close().await.map_err(route_error);
-        let owner = self.owner.close().await.map_err(AsterError::from);
-        cached.and(route).and(owner)
+        close_result(self.start_close()).await
+    }
+}
+
+impl Drop for MobileRuntime {
+    fn drop(&mut self) {
+        self.start_close();
     }
 }
 
@@ -297,3 +424,6 @@ impl RouteCache {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,13 +5,14 @@ use aster_core::{
     conversation::{ConversationError, Conversations},
     publisher::ProjectRepository,
 };
-use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use weft_core::{ConnectError, ErrorCode, relay::RelayCommand};
 
 use super::dispatch::Completion;
-use super::{ExecutionCloseReport, ExecutionState, PendingRequest, closed};
+use super::events::AppendBatch;
+use super::{ExecutionCloseReport, ExecutionObservation, ExecutionState, PendingRequest, closed};
 use crate::{command::*, persistence::Repository};
 
 pub(super) enum Operation {
@@ -21,6 +22,7 @@ pub(super) enum Operation {
     ),
     Withdraw(RelayCommand, oneshot::Sender<Result<Withdrawal>>),
     Requests(oneshot::Sender<Result<Vec<PendingRequest>>>),
+    Observation(oneshot::Sender<Result<ExecutionObservation>>),
     Reconcile(String, oneshot::Sender<Result<()>>),
 }
 impl Operation {
@@ -33,6 +35,9 @@ impl Operation {
                 let _ = reply.send(Err(closed()));
             }
             Self::Requests(reply) => {
+                let _ = reply.send(Err(closed()));
+            }
+            Self::Observation(reply) => {
                 let _ = reply.send(Err(closed()));
             }
             Self::Reconcile(_, reply) => {
@@ -57,6 +62,7 @@ pub(super) struct Worker {
     pub conversations: Conversations,
     pub codex: Codex,
     pub events: Events,
+    pub(super) append_batch: Option<AppendBatch>,
     operations: mpsc::Receiver<Operation>,
     state: watch::Sender<ExecutionState>,
     cancellation: CancellationToken,
@@ -65,6 +71,9 @@ pub(super) struct Worker {
     pub requests: Vec<LiveRequest>,
     pub cursor: u64,
     pub stopping: bool,
+    incarnation_revision: u64,
+    confirmed_revision: u64,
+    pub terminal_observation: watch::Sender<Option<ExecutionObservation>>,
 }
 
 impl Worker {
@@ -78,12 +87,15 @@ impl Worker {
         cancellation: CancellationToken,
     ) -> Self {
         let (codex, events) = adapter;
+        let incarnation_revision = state.borrow().revision;
+        let (terminal_observation, _) = watch::channel(None);
         Self {
             repository,
             projects,
             conversations,
             codex,
             events,
+            append_batch: None,
             operations,
             state,
             cancellation,
@@ -92,6 +104,9 @@ impl Worker {
             requests: Vec::new(),
             cursor: 0,
             stopping: false,
+            incarnation_revision,
+            confirmed_revision: incarnation_revision,
+            terminal_observation,
         }
     }
     pub async fn run(&mut self) -> Result<()> {
@@ -107,21 +122,45 @@ impl Worker {
             if lifetime.is_cancelled() {
                 return Err(closed());
             }
+            let batching = self.append_batch.is_some();
             tokio::select! {
                 _ = self.cancellation.cancelled() => return Ok(()),
                 _ = lifetime.cancelled() => return Err(closed()),
                 operation = self.operations.recv() => match operation {
-                    Some(operation) => self.operation(operation).await?,
+                    Some(operation) => {
+                        self.flush_appends().await?;
+                        self.operation(operation).await?;
+                    },
                     None => return Ok(()),
                 },
-                event = self.events.recv() => match event {
-                    Some(event) => self.event(event).await?,
-                    None => return Err(ConnectError::unavailable("execution adapter stopped")),
+                event = async {
+                    if batching {
+                        // recv is cancellation-safe. Poll once, without waiting
+                        // to fill a batch or introducing another raw event queue.
+                        self.events.recv().now_or_never()
+                    } else {
+                        Some(self.events.recv().await)
+                    }
+                } => match event {
+                    Some(Some(event)) => self.event(event).await?,
+                    Some(None) => {
+                        self.flush_appends().await?;
+                        return Err(ConnectError::unavailable("execution adapter stopped"));
+                    },
+                    None => self.flush_appends().await?,
                 },
-                Some(completion) = self.calls.next(), if !self.calls.is_empty() => self.complete(completion).await?,
-                _ = ticks.tick() => self.schedule().await?,
+                Some(completion) = self.calls.next(), if !self.calls.is_empty() => {
+                    self.flush_appends().await?;
+                    self.complete(completion).await?;
+                },
+                _ = ticks.tick() => {
+                    self.flush_appends().await?;
+                    self.schedule().await?;
+                },
             }
-            self.signal().await?;
+            if self.append_batch.is_none() {
+                self.signal().await?;
+            }
         }
     }
     async fn operation(&mut self, operation: Operation) -> Result<()> {
@@ -149,6 +188,14 @@ impl Worker {
                     .filter(|r| !r.resolved)
                     .map(|r| r.view.clone())
                     .collect()));
+            }
+            Operation::Observation(reply) => {
+                let result = self.observation().await;
+                let fatal = fatal_result(&result);
+                let _ = reply.send(result);
+                if let Some(error) = fatal {
+                    return Err(error);
+                }
             }
             Operation::Reconcile(conversation, reply) => {
                 if let Err((error, reply)) = self.start_reconcile(conversation, Some(reply)).await {
@@ -183,34 +230,57 @@ impl Worker {
                 ConnectError::unavailable("execution adapter cleanup retained a failure")
             });
         }
+        // Already accepted appends precede control completions, readback, and
+        // draining the adapter queue. Preserve the first failure if cleanup also
+        // fails; a successful stage transfers replay responsibility to SQL.
+        let mut ingest = match self.flush_appends().await {
+            Ok(()) => true,
+            Err(error) => {
+                failure.get_or_insert(error);
+                false
+            }
+        };
         while let Some(completion) = self.calls.next().await {
             if let Err(error) = self.complete(completion).await {
                 failure.get_or_insert(error);
             }
         }
         // The finite adapter queue may contain the last real terminal facts.
-        let mut ingest = true;
         while let Some(event) = self.events.recv().await {
             if ingest && let Err(error) = self.event(event).await {
                 failure.get_or_insert(error);
                 ingest = false;
             }
         }
+        if ingest && let Err(error) = self.flush_appends().await {
+            failure.get_or_insert(error);
+            ingest = false;
+        }
         if ingest && let Err(error) = self.publish_pending().await {
             failure.get_or_insert(error);
         }
-        let recovery_failure = self.repository.recover().await.err();
+        let mut recovery_failure = self.repository.recover().await.err();
         self.requests.clear();
-        let revision = self
-            .repository
-            .revision()
-            .await
-            .unwrap_or_else(|_| self.state.borrow().revision);
-        self.state.send_replace(ExecutionState {
+        let revision = match self.repository.revision().await {
+            Ok(revision) => revision,
+            Err(error) => {
+                recovery_failure.get_or_insert(error);
+                self.confirmed_revision
+            }
+        };
+        let state = ExecutionState {
             revision,
             closed: true,
             failure: failure.clone().or_else(|| recovery_failure.clone()),
-        });
+        };
+        self.terminal_observation
+            .send_replace(Some(ExecutionObservation {
+                incarnation_revision: self.incarnation_revision,
+                generation: self.codex.generation(),
+                state: state.clone(),
+                requests: Vec::new(),
+            }));
+        self.state.send_replace(state);
         ExecutionCloseReport {
             adapter,
             failure,
@@ -219,6 +289,7 @@ impl Worker {
     }
     pub async fn signal(&mut self) -> Result<()> {
         let revision = self.repository.revision().await?;
+        self.confirmed_revision = revision;
         self.state.send_if_modified(|state| {
             if state.revision == revision {
                 false
@@ -228,6 +299,25 @@ impl Worker {
             }
         });
         Ok(())
+    }
+    async fn observation(&mut self) -> Result<ExecutionObservation> {
+        let revision = self.repository.revision().await?;
+        self.confirmed_revision = revision;
+        Ok(ExecutionObservation {
+            incarnation_revision: self.incarnation_revision,
+            generation: self.codex.generation(),
+            state: ExecutionState {
+                revision,
+                closed: false,
+                failure: self.state.borrow().failure.clone(),
+            },
+            requests: self
+                .requests
+                .iter()
+                .filter(|r| !r.resolved)
+                .map(|r| r.view.clone())
+                .collect(),
+        })
     }
     pub fn request_index(&self, token: &ServerRequestToken) -> Option<usize> {
         self.requests.iter().position(|r| r.view.token == *token)

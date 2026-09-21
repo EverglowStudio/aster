@@ -1,5 +1,8 @@
 //! Typed Connect projection of the single canonical execution contract.
-use super::{ExecutionState, PendingRequest, command::*};
+use super::{
+    ExecutionObservation, ExecutionState, MAX_EXECUTION_RESPONSE_BYTES, MAX_RECEIPT_PAGE_BYTES,
+    MAX_REQUESTS, PendingRequest, ReceiptChanges, ReceiptCursor, command::*,
+};
 use crate::proto::aster::execution::v1 as pb;
 use aster_codex_protocol::{Generation, RequestId, ServerRequest, ServerRequestToken};
 use weft_core::{
@@ -11,6 +14,162 @@ pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_REQUEST_CONTENT_BYTES: usize = 16 * 1024 * 1024;
 // S09 budgets the variant's content. The canonical enum adds at most 32 bytes.
 pub const REQUEST_TAG_BYTES: usize = 32;
+
+/// Enforce both supported encodings without allocating beyond the JSON budget.
+pub fn check_size(value: &(impl buffa::Message + serde::Serialize), limit: usize) -> Result<()> {
+    if buffa::Message::encoded_len(value) as usize > limit {
+        return Err(capacity());
+    }
+    bounded_encode(value, limit)?;
+    Ok(())
+}
+
+pub fn encode_cursor(value: ReceiptCursor) -> pb::ReceiptCursor {
+    pb::ReceiptCursor {
+        revision: value.revision,
+        command_id: value.command_id,
+        ..Default::default()
+    }
+}
+pub fn cursor(value: pb::ReceiptCursor) -> Result<ReceiptCursor> {
+    let value = ReceiptCursor {
+        revision: value.revision,
+        command_id: value.command_id,
+    };
+    value.validate()?;
+    Ok(value)
+}
+pub fn check_receipt_page(after: Option<&ReceiptCursor>, limit: u32) -> Result<()> {
+    if !(1..=MAX_PAGE).contains(&limit) {
+        return Err(invalid("receipt page limit"));
+    }
+    if let Some(after) = after {
+        after.validate()?;
+    }
+    Ok(())
+}
+pub fn check_changes(
+    page: &ReceiptChanges,
+    after: Option<&ReceiptCursor>,
+    limit: u32,
+) -> Result<()> {
+    check_receipt_page(after, limit)?;
+    if page.entries.len() > limit as usize {
+        return Err(capacity());
+    }
+    let mut previous = after.cloned();
+    for receipt in &page.entries {
+        let next = ReceiptCursor::from_receipt(receipt);
+        next.validate()?;
+        if previous.as_ref().is_some_and(|old| old >= &next) {
+            return Err(invalid("receipt page order"));
+        }
+        previous = Some(next);
+    }
+    if page.through != previous || (page.has_more && page.entries.is_empty()) {
+        return Err(invalid("receipt page cursor"));
+    }
+    Ok(())
+}
+pub fn encode_receipt_changes(value: ReceiptChanges) -> Result<pb::ReceiptChangesPage> {
+    let value = pb::ReceiptChangesPage {
+        entries: value
+            .entries
+            .into_iter()
+            .map(encode_receipt)
+            .collect::<Result<_>>()?,
+        through: value.through.map(encode_cursor).into(),
+        has_more: value.has_more,
+        ..Default::default()
+    };
+    check_size(&value, MAX_RECEIPT_PAGE_BYTES)?;
+    Ok(value)
+}
+pub fn receipt_changes(value: pb::ReceiptChangesPage) -> Result<ReceiptChanges> {
+    check_size(&value, MAX_RECEIPT_PAGE_BYTES)?;
+    if value.entries.len() > MAX_PAGE as usize {
+        return Err(capacity());
+    }
+    Ok(ReceiptChanges {
+        entries: value
+            .entries
+            .into_iter()
+            .map(receipt)
+            .collect::<Result<_>>()?,
+        through: value.through.into_option().map(cursor).transpose()?,
+        has_more: value.has_more,
+    })
+}
+
+pub fn encode_observation(value: ExecutionObservation) -> Result<pb::ExecutionObservation> {
+    let value = pb::ExecutionObservation {
+        incarnation_revision: value.incarnation_revision,
+        generation: value.generation.to_string(),
+        state: Some(encode_state(value.state)).into(),
+        requests: value
+            .requests
+            .into_iter()
+            .map(encode_request)
+            .collect::<Result<_>>()?,
+        ..Default::default()
+    };
+    check_observation(&value)?;
+    Ok(value)
+}
+fn check_observation(value: &pb::ExecutionObservation) -> Result<()> {
+    check_size(value, MAX_EXECUTION_RESPONSE_BYTES)?;
+    let state = value
+        .state
+        .as_option()
+        .ok_or_else(|| invalid("observation state"))?;
+    if value.incarnation_revision == 0
+        || value.incarnation_revision > i64::MAX as u64
+        || state.revision < value.incarnation_revision
+        || state.revision > i64::MAX as u64
+        || (state.closed && !value.requests.is_empty())
+    {
+        return Err(invalid("observation revision or lifecycle"));
+    }
+    if value.requests.len() > MAX_REQUESTS
+        || value
+            .requests
+            .iter()
+            .map(|v| v.request.len())
+            .sum::<usize>()
+            > MAX_REQUEST_CONTENT_BYTES + MAX_REQUESTS * REQUEST_TAG_BYTES
+    {
+        return Err(capacity());
+    }
+    let mut tokens = std::collections::HashSet::new();
+    for request in &value.requests {
+        let token = request
+            .token
+            .as_option()
+            .ok_or_else(|| invalid("request token"))?;
+        if token.generation != value.generation || !tokens.insert(bounded_encode(token, 4096)?) {
+            return Err(invalid("observation request generation or duplicate"));
+        }
+    }
+    Ok(())
+}
+pub fn observation(value: pb::ExecutionObservation) -> Result<ExecutionObservation> {
+    check_observation(&value)?;
+    Ok(ExecutionObservation {
+        incarnation_revision: value.incarnation_revision,
+        generation: generation(value.generation)?,
+        state: state(
+            value
+                .state
+                .into_option()
+                .ok_or_else(|| invalid("observation state"))?,
+        )?,
+        requests: value
+            .requests
+            .into_iter()
+            .map(request)
+            .collect::<Result<_>>()?,
+    })
+}
 
 pub fn scope(value: &RelayTarget) -> Result<pb::Scope> {
     value.validate().map_err(|_| invalid("scope"))?;

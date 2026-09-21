@@ -35,7 +35,10 @@ pub const MAX_ACTIVE_CONVERSATIONS: u64 = 8;
 pub const MAX_LIVE_REQUESTS: usize = 128;
 pub const MAX_LIVE_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 
-pub use aster_client::execution::{ExecutionState, PendingRequest};
+pub use aster_client::execution::{
+    DeliveryAcceptance, ExecutionObservation, ExecutionState, PendingRequest, ReceiptChanges,
+    ReceiptCursor,
+};
 
 #[derive(Clone, Debug)]
 pub struct ExecutionCloseReport {
@@ -69,6 +72,7 @@ pub struct ExecutionHandle {
     operations: mpsc::Sender<Operation>,
     repository: Repository,
     state: watch::Receiver<ExecutionState>,
+    terminal_observation: watch::Receiver<Option<ExecutionObservation>>,
 }
 
 impl ExecutionHandle {
@@ -128,6 +132,31 @@ impl ExecutionHandle {
     pub fn changes(&self) -> watch::Receiver<ExecutionState> {
         self.state.clone()
     }
+    pub async fn receipt_changes(
+        &self,
+        after: Option<ReceiptCursor>,
+        limit: u32,
+    ) -> Result<ReceiptChanges> {
+        self.repository.receipt_changes(after, limit).await
+    }
+    pub async fn observation(&self) -> Result<ExecutionObservation> {
+        match self.request(Operation::Observation).await {
+            Ok(value) => Ok(value),
+            Err(error) if !self.operations.is_closed() => Err(error),
+            Err(_) => {
+                // finish owns the terminal snapshot after the operation queue closes.
+                let mut terminal = self.terminal_observation.clone();
+                loop {
+                    if let Some(value) = terminal.borrow().clone() {
+                        return Ok(value);
+                    }
+                    terminal.changed().await.map_err(|_| {
+                        ConnectError::internal("execution terminal observation was lost")
+                    })?;
+                }
+            }
+        }
+    }
     pub async fn requests(&self) -> Result<Vec<PendingRequest>> {
         self.request(Operation::Requests).await
     }
@@ -151,12 +180,6 @@ impl ExecutionHandle {
             })?;
         receive.await.map_err(|_| closed())?
     }
-}
-
-#[derive(Clone, Debug)]
-pub enum DeliveryAcceptance {
-    Command(CommandReceipt),
-    Withdrawal(Withdrawal),
 }
 
 /// Owns only its execution worker and Codex process. The host owns the shared
@@ -189,13 +212,8 @@ impl ExecutionOwner {
         });
         let (completion_tx, completion) = watch::channel(None);
         let cancellation = CancellationToken::new();
-        let handle = ExecutionHandle {
-            operations,
-            repository: repository.clone(),
-            state,
-        };
         let mut worker = Worker::new(
-            repository,
+            repository.clone(),
             projects,
             conversations,
             adapter,
@@ -203,6 +221,12 @@ impl ExecutionOwner {
             state_tx,
             cancellation.clone(),
         );
+        let handle = ExecutionHandle {
+            operations,
+            repository,
+            state,
+            terminal_observation: worker.terminal_observation.subscribe(),
+        };
         tokio::spawn(async move {
             // A dropped observer or close future never drops the owned RPCs or
             // the process cleanup. A panic is retained as a host-visible failure.

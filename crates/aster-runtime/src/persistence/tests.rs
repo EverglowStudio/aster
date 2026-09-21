@@ -6,6 +6,9 @@ use weft_core::{
     items::{ItemBodyValue, MAX_ITEM_BODY_MUTATIONS},
 };
 
+#[path = "tests/batching.rs"]
+mod batching;
+
 fn generation() -> Generation {
     serde_json::from_str("\"fc2bd145-118d-420b-9c86-a476795b1888\"").unwrap()
 }

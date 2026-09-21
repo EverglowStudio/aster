@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use aster_codex::protocol::*;
 use aster_codex::{
-    Codex, Event, Events, Failure, MAX_DIAGNOSTIC_BYTES, MAX_PENDING_REQUESTS, Options, Outcome,
+    Codex, Event, Events, Failure, Lifecycle, MAX_DIAGNOSTIC_BYTES, MAX_EVENTS,
+    MAX_PENDING_REQUESTS, MAX_QUEUE_BYTES, Options, Outcome, Pending,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -444,19 +445,268 @@ async fn timeout_and_explicit_close_reap_and_do_not_retry() {
     assert_eq!(fixture.count("turn/start"), 1);
 }
 
-#[tokio::test]
-async fn bounded_event_queue_fails_loudly_and_stderr_keeps_a_bounded_tail() {
-    let fixture = Fixture::new("flood");
-    let (adapter, _events) = fixture.spawn().await;
+const BURST_DELTAS: usize = 300;
+
+async fn paused_burst(
+    fixture: &Fixture,
+) -> (
+    Codex,
+    Events,
+    Pending<TurnResponse>,
+    Pending<ThreadReadResponse>,
+) {
+    let (adapter, events) = fixture.spawn().await;
     let pending = adapter.turn_start(start()).unwrap();
-    let report = adapter.wait_closed().await;
+    assert_eq!(
+        fixture.checkpoint("burst-written.json").await["events"],
+        BURST_DELTAS + 1
+    );
+    // A second request must still reach the real peer while stdout is paused.
+    // Its response follows the burst, so it cannot complete before event drain.
+    let fence = adapter
+        .thread_read(ThreadReadParams {
+            thread_id: "fence".into(),
+            include_turns: true,
+        })
+        .unwrap();
+    assert_eq!(
+        fixture.checkpoint("burst-read-replied.json").await["replied"],
+        true
+    );
+    assert!(matches!(adapter.lifecycle(), Lifecycle::Ready));
+    (adapter, events, pending, fence)
+}
+
+async fn assert_queued_prefix(events: &mut Events, generation: Generation) {
+    // The peer wrote more than the original budget. No extra queue or retained
+    // reservation may enlarge this prefix or keep recv alive after close.
+    let count = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut count = 0;
+        while let Some(event) = events.recv().await {
+            assert_eq!(event.generation(), generation);
+            assert_eq!(event.sequence(), count as u64 + 1);
+            let Event::Notification {
+                notification: Notification::AgentMessageDelta(delta),
+                ..
+            } = event
+            else {
+                panic!("unexpected event before the burst response");
+            };
+            assert_eq!(delta.delta, count.to_string());
+            count += 1;
+        }
+        count
+    })
+    .await
+    .expect("a reservation retained its sender after close");
+    assert_eq!(count, MAX_EVENTS);
+}
+
+#[tokio::test]
+async fn ready_event_backpressure_preserves_every_event_and_the_original_pending_responses() {
+    let fixture = Fixture::new("flood");
+    let (adapter, mut events, pending, fence) = paused_burst(&fixture).await;
+    let key = pending.key.clone();
+    let mut result = Box::pin(pending.result());
+    let mut fence = Box::pin(fence.result());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut fence)
+            .await
+            .is_err(),
+        "a response overtook more than the bounded event queue without drain"
+    );
+    assert!(matches!(adapter.lifecycle(), Lifecycle::Ready));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for index in 0..=BURST_DELTAS {
+            let event = events.recv().await.expect("lost burst event");
+            assert_eq!(event.generation(), key.generation);
+            assert_eq!(event.sequence(), index as u64 + 1);
+            let Event::Notification { notification, .. } = event else {
+                panic!("unexpected burst event kind");
+            };
+            if index < BURST_DELTAS {
+                let Notification::AgentMessageDelta(delta) = notification else {
+                    panic!("lost or reordered delta");
+                };
+                assert_eq!(delta.delta, index.to_string());
+                assert_eq!(delta.context.thread_id, "thread-1");
+                assert_eq!(delta.context.turn_id, "turn-1");
+            } else {
+                let Notification::TurnCompleted(completed) = notification else {
+                    panic!("missing final turn fact");
+                };
+                assert_eq!(completed.turn.id, "turn-1");
+                assert_eq!(completed.turn.status, TurnStatus::Completed);
+            }
+        }
+        let response = (&mut result).await.unwrap();
+        assert_eq!(response.turn.id, "turn-1");
+        assert_eq!(response.turn.status, TurnStatus::InProgress);
+        assert_eq!((&mut fence).await.unwrap().thread.id, "fence");
+    })
+    .await
+    .expect("event drain did not unblock the original RPC responses");
+    let report = adapter.close().await;
+    assert!(report.failure.is_none() && report.cleanup_failure.is_none());
+    assert!(report.reaped && !report.forced);
+    assert_eq!(report.exit_code, Some(0));
+    assert!(report.unresolved.is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("unused event permit retained a sender")
+            .is_none()
+    );
+    assert_eq!(fixture.count("turn/start"), 1);
+    assert_eq!(fixture.count("thread/read"), 1);
+    let calls = fixture.messages();
+    let sent = calls
+        .iter()
+        .find(|call| call["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(sent["id"], serde_json::to_value(&key.id).unwrap());
+}
+
+#[tokio::test]
+async fn full_event_queue_close_reaps_without_consumer_drain_and_releases_all_senders() {
+    let fixture = Fixture::new("flood");
+    let (adapter, mut events, pending, fence) = paused_burst(&fixture).await;
+    let key = pending.key.clone();
+    let mut fence = Box::pin(fence.result());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut fence)
+            .await
+            .is_err()
+    );
+    let report = tokio::time::timeout(Duration::from_secs(5), adapter.close())
+        .await
+        .expect("close waited for an event slot");
+    assert!(report.failure.is_none() && report.cleanup_failure.is_none());
+    assert!(report.reaped && !report.forced);
+    assert_eq!(report.exit_code, Some(0));
+    assert_eq!(report.unresolved.len(), 2);
+    let error = pending.result().await.unwrap_err();
+    assert_eq!(error.request.as_ref(), Some(&key));
+    assert_eq!(error.failure, Failure::Closed);
+    assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+    assert_eq!(fence.await.unwrap_err().outcome, Outcome::OutcomeUnknown);
+    assert_queued_prefix(&mut events, adapter.generation()).await;
+    assert_eq!(fixture.count("turn/start"), 1);
+    assert_eq!(fixture.count("thread/read"), 1);
+}
+
+#[tokio::test]
+async fn full_event_queue_keeps_the_original_pending_deadline_and_drains_after_failure() {
+    let fixture = Fixture::new("flood");
+    let (adapter, mut events, pending, fence) = paused_burst(&fixture).await;
+    // Keep the fixture's original five-second request deadline. The response
+    // exists on stdout, but this deliberately paused consumer never admits it.
+    let report = tokio::time::timeout(Duration::from_secs(10), adapter.wait_closed())
+        .await
+        .expect("event capacity wait masked the pending RPC deadline");
+    assert_eq!(report.failure, Some(Failure::Timeout));
+    assert!(report.reaped && report.cleanup_failure.is_none());
+    let error = pending.result().await.unwrap_err();
+    assert_eq!(error.failure, Failure::Timeout);
+    assert_eq!(error.outcome, Outcome::OutcomeUnknown);
+    assert_eq!(
+        fence.result().await.unwrap_err().outcome,
+        Outcome::OutcomeUnknown
+    );
+    assert_queued_prefix(&mut events, adapter.generation()).await;
+    assert_eq!(fixture.count("turn/start"), 1);
+    assert_eq!(fixture.count("thread/read"), 1);
+}
+
+#[tokio::test]
+async fn dropping_a_backpressured_consumer_is_fatal_and_cancels_the_slot_wait() {
+    let fixture = Fixture::new("flood");
+    let (adapter, events, pending, fence) = paused_burst(&fixture).await;
+    let mut fence = Box::pin(fence.result());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut fence)
+            .await
+            .is_err()
+    );
+    drop(events);
+    let report = tokio::time::timeout(Duration::from_secs(5), adapter.wait_closed())
+        .await
+        .expect("consumer Drop did not cancel the event reservation");
+    assert_eq!(
+        report.failure,
+        Some(Failure::Capacity("event consumer closed"))
+    );
+    assert!(report.reaped && report.cleanup_failure.is_none());
+    assert_eq!(
+        pending.result().await.unwrap_err().outcome,
+        Outcome::OutcomeUnknown
+    );
+    assert_eq!(fence.await.unwrap_err().outcome, Outcome::OutcomeUnknown);
+    assert_eq!(fixture.count("turn/start"), 1);
+}
+
+#[tokio::test]
+async fn starting_event_overflow_still_fails_before_returning_a_consumer() {
+    let fixture = Fixture::new("init-flood");
+    let error = tokio::time::timeout(
+        Duration::from_secs(10),
+        Codex::spawn(fixture.options.clone()),
+    )
+    .await
+    .expect("startup waited for a consumer it had not returned")
+    .err()
+    .expect("startup event overflow must remain fatal");
+    assert_eq!(error.failure, Failure::Capacity("event queue"));
+    let report = error.close_report.unwrap();
     assert_eq!(report.failure, Some(Failure::Capacity("event queue")));
+    assert!(report.reaped);
+    assert_eq!(fixture.count("initialize"), 1);
+    assert_eq!(fixture.count("initialized"), 0);
+}
+
+#[tokio::test]
+async fn ready_event_byte_overflow_remains_fatal_below_the_event_count_limit() {
+    let fixture = Fixture::new("event-bytes");
+    let (adapter, mut events) = fixture.spawn().await;
+    let pending = adapter.turn_start(start()).unwrap();
+    let report = tokio::time::timeout(Duration::from_secs(10), adapter.wait_closed())
+        .await
+        .expect("event bytes escaped the unchanged budget");
+    assert_eq!(report.failure, Some(Failure::Capacity("event bytes")));
     assert_eq!(
         pending.result().await.unwrap_err().outcome,
         Outcome::OutcomeUnknown
     );
     assert!(report.reaped);
+    let mut count = 0;
+    let mut retained_text_bytes = 0;
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("failed byte admission retained its event permit")
+    {
+        assert_eq!(event.sequence(), count + 1);
+        let Event::Notification {
+            notification: Notification::AgentMessageDelta(delta),
+            ..
+        } = event
+        else {
+            panic!("unexpected byte-budget event");
+        };
+        assert_eq!(
+            delta.delta,
+            format!("{count}:{}", "b".repeat(2 * 1024 * 1024))
+        );
+        retained_text_bytes += delta.delta.len();
+        count += 1;
+    }
+    assert_eq!(count, 7);
+    assert!(retained_text_bytes < MAX_QUEUE_BYTES);
+    assert!(retained_text_bytes + 2 * 1024 * 1024 > MAX_QUEUE_BYTES);
+    assert_eq!(fixture.count("turn/start"), 1);
+}
 
+#[tokio::test]
+async fn stderr_keeps_its_original_bounded_tail() {
     let fixture = Fixture::new("diagnostics");
     let (adapter, _events) = fixture.spawn().await;
     adapter.turn_start(start()).unwrap().result().await.unwrap();

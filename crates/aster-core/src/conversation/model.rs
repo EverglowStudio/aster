@@ -4,10 +4,14 @@ use weft_core::items::{
     ItemSpaceKey, ItemVersion,
 };
 
+/// Conversation and turn organization metadata; independent of the body layout.
 pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
+pub const CONVERSATION_BODY_SCHEMA_VERSION: u32 = 2;
 pub const MAX_TURN_ENTRIES: usize = 1024;
 pub const MAX_ENTRY_BLOCKS: usize = 128;
-pub const MAX_SOURCE_EVENTS: usize = 4096;
+/// A full receipt segment is immutable. The complete body retains every segment
+/// under the existing shared body byte/node/history limits, not a per-turn count.
+pub const MAX_RECEIPT_SEGMENT_EVENTS: usize = 4096;
 pub const MAX_EVENT_BATCH: usize = 32;
 /// A publication command performs at most this many changes or entry seals.
 /// Larger events retain their durable cursor and continue in another command.
@@ -71,6 +75,24 @@ pub enum TurnStatus {
 impl TurnStatus {
     pub fn is_terminal(self) -> bool {
         self != Self::Running
+    }
+
+    pub(super) fn permits_entry_observation(self, entry: &Entry) -> bool {
+        entry.status.is_terminal()
+            || (self == Self::Completed
+                && entry.status == Self::Running
+                && matches!(entry.role, EntryRole::Assistant | EntryRole::Tool)
+                && entry.tool_call_id.is_some()
+                && !entry.blocks.is_empty()
+                && entry.blocks.iter().all(|block| {
+                    matches!(
+                        &block.content,
+                        BlockContent::Tool {
+                            status: Self::Running,
+                            ..
+                        }
+                    )
+                }))
     }
 }
 
@@ -176,8 +198,11 @@ pub enum TurnChange {
         entry_id: String,
         status: TurnStatus,
     },
-    /// Successful completion requires every entry to be complete. Failure and
-    /// interruption seal unfinished entries with the same terminal status.
+    /// Completed turns retain the last observed state of identified running
+    /// tool call/result entries. Other entries must already be terminal. A
+    /// retained running tool is neither an active owner nor a live request;
+    /// the entire transcript remains immutable after this event. Failure and
+    /// interruption still seal unfinished entries with the terminal status.
     Finish {
         status: TurnStatus,
         error: Option<String>,

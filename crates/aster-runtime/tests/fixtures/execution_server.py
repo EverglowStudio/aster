@@ -39,6 +39,13 @@ def notify(method, params):
     emit({"method": method, "params": params})
 
 
+def checkpoint(name):
+    target = pathlib.Path(name)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text("ready")
+    temporary.replace(target)
+
+
 def record(message):
     # Tests retain identities/counts only, never submitted text or answers.
     params = message.get("params", {})
@@ -106,6 +113,16 @@ def handle(message):
         item = {"id": "answer-" + turn["id"], "type": "agentMessage", "text": ""}
         turn["items"].append(item)
         notify("item/started", {"threadId": thread["id"], "turnId": turn["id"], "item": item})
+        if mode == "event-burst":
+            # Admit the original RPC before the SQL consumer publishes this
+            # larger-than-capacity burst. Its request deadline is unchanged.
+            reply(message, {"turn": turn})
+            for index in range(300):
+                delta = f"{index:03d};"
+                item["text"] += delta
+                notify("item/agentMessage/delta", {"threadId": thread["id"], "turnId": turn["id"], "itemId": item["id"], "delta": delta})
+            finish(thread, turn)
+            return
         item["text"] = "result🙂"
         notify("item/agentMessage/delta", {"threadId": thread["id"], "turnId": turn["id"], "itemId": item["id"], "delta": item["text"]})
         save()
@@ -151,11 +168,42 @@ def handle(message):
         thread = state["threads"][params["threadId"]]
         turn = thread["turns"][-1]
         assert params["expectedTurnId"] == turn["id"]
+        if mode == "receipt-segments":
+            checkpoint("receipt-control-received")
+            item = turn["items"][0]
+            for index in range(4100):
+                delta = f"{index:04d};"
+                item["text"] += delta
+                notify("item/agentMessage/delta", {"threadId": thread["id"], "turnId": turn["id"], "itemId": item["id"], "delta": delta})
+            # The control response is behind every original notification. The
+            # checkpoint only records a completed pipe write, never an ACK.
+            reply(message, {"turnId": turn["id"]})
+            checkpoint("receipt-control-response-written")
+            waiting["receipt-terminal"] = [thread, turn, False]
+            return
         reply(message, {"turnId": turn["id"]})
     elif method == "turn/interrupt":
         thread = state["threads"][params["threadId"]]
         turn = thread["turns"][-1]
         assert params["turnId"] == turn["id"]
+        if mode == "control-burst":
+            checkpoint("control-received")
+            while not pathlib.Path("release-control-burst").exists():
+                time.sleep(0.005)
+            item = turn["items"][0]
+            for index in range(300):
+                delta = f"{index:03d};"
+                item["text"] += delta
+                notify("item/agentMessage/delta", {"threadId": thread["id"], "turnId": turn["id"], "itemId": item["id"], "delta": delta})
+            # This is only a pipe-write checkpoint, never an adapter RPC ACK.
+            # The original response is strictly behind all 300 notifications.
+            reply(message, {})
+            checkpoint("control-response-written")
+            # Avoid a terminal snapshot blocking this peer's stdin/EOF loop.
+            # Success tests release it only after the original RPC was received;
+            # the deadline test keeps it absent and observes actual pipe close.
+            waiting["control-terminal"] = [thread, turn, False]
+            return
         reply(message, {})
         finish(thread, turn, "interrupted")
     elif method is None:
@@ -176,11 +224,21 @@ while True:
                 notify("serverRequest/resolved", {"threadId": thread["id"], "requestId": identity})
                 finish(thread, turn)
                 del waiting[identity]
+    if mode == "control-burst" and pathlib.Path("release-control-terminal").exists():
+        pending = waiting.pop("control-terminal", None)
+        if pending is not None:
+            finish(pending[0], pending[1], "interrupted")
+    if mode == "receipt-segments" and pathlib.Path("release-receipt-terminal").exists():
+        pending = waiting.pop("receipt-terminal", None)
+        if pending is not None:
+            finish(pending[0], pending[1])
     readable, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
     if not readable:
         continue
     chunk = os.read(sys.stdin.fileno(), 65536)
     if not chunk:
+        if mode == "control-burst":
+            checkpoint("control-peer-eof")
         break
     buffer += chunk
     while b"\n" in buffer:

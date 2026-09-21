@@ -1,0 +1,233 @@
+//! Real SQLite, RouteSession and typed FFI contracts, with both peers disconnected.
+#![cfg(not(target_arch = "wasm32"))]
+
+use aster_ffi::{
+    AsterDurableConversationActions, AsterError, AsterLibrary, ChatOutboxDelivery, ChatOutboxEntry,
+    ChatPayloadAvailability,
+};
+use futures::StreamExt;
+use std::{path::Path, time::Duration};
+
+const WAIT: Duration = Duration::from_secs(15);
+const WORKSPACE: &str = "s16-mobile-ffi";
+
+fn configuration(root: &Path) -> String {
+    let path = root.join("connection.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "workspace_id": WORKSPACE,
+            "lan": {"node_id": "offline-mac", "origin": "http://127.0.0.1:9",
+                "trusted_cert_pem": "", "bearer_token": "a".repeat(32), "ssh_loopback": true},
+            "cloud": {"node_id": "offline-cloud", "origin": "http://127.0.0.1:9",
+                "trusted_cert_pem": "", "bearer_token": "b".repeat(32), "ssh_loopback": true},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    path.to_str().unwrap().into()
+}
+
+async fn prepared(actions: &AsterDurableConversationActions, id: &str) -> ChatOutboxEntry {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let entry = actions.query(id.into()).await.unwrap().unwrap();
+            if entry.payload == ChatPayloadAvailability::Retained {
+                return entry;
+            }
+            assert!(actions.snapshot().failure.is_none());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("local preparation did not finish")
+}
+
+fn assert_local(entry: &ChatOutboxEntry) {
+    assert_eq!(entry.workspace_id, WORKSPACE);
+    assert_eq!(entry.execution_node_id, "offline-mac");
+    assert_eq!(entry.delivery, ChatOutboxDelivery::Pending);
+    assert!(entry.owner.is_none());
+    assert!(entry.relay.is_none());
+    assert!(entry.withdrawal.is_none());
+}
+
+#[tokio::test]
+async fn offline_preparing_is_durable_and_reopens_without_inventing_remote_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let database = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("mobile.db").display()
+    );
+    let config = configuration(root.path());
+    let library = AsterLibrary::open_mobile(database.clone(), WORKSPACE.into(), config.clone())
+        .await
+        .unwrap();
+    let conversations = library.conversations().unwrap();
+    let actions = conversations.durable_commands().unwrap();
+    assert!(actions.snapshot().live.is_none());
+    assert_eq!(actions.snapshot().route.target_node_id, "offline-mac");
+    assert!(matches!(conversations.commands("offline-mac".into()).await,
+        Err(AsterError::Failure { code, .. }) if code == "FailedPrecondition"));
+
+    let preparing = actions
+        .create_task(
+            "create-offline".into(),
+            "Offline".into(),
+            "project".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(preparing.payload, ChatPayloadAvailability::Preparing);
+    assert!(preparing.digest.is_none());
+    assert!(preparing.conversation_id.is_none());
+    assert!(preparing.sequence > 0);
+    assert_local(&preparing);
+    let original = prepared(&actions, "create-offline").await;
+    assert!(original.digest.is_some());
+    assert!(original.conversation_id.is_some());
+    assert_local(&original);
+    let duplicate = actions
+        .create_task(
+            "create-offline".into(),
+            "Offline".into(),
+            "project".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate.digest, original.digest);
+    assert_eq!(duplicate.sequence, original.sequence);
+    assert!(
+        actions
+            .create_task(
+                "create-offline".into(),
+                "Changed".into(),
+                "project".into(),
+                None
+            )
+            .await
+            .is_err()
+    );
+
+    let input = actions
+        .send(
+            "send-offline".into(),
+            original.conversation_id.clone().unwrap(),
+            None,
+            "Durable local input".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(input.payload, ChatPayloadAvailability::Preparing);
+    assert_eq!(input.conversation_id, original.conversation_id);
+    assert!(input.digest.is_none());
+    assert_local(&input);
+    let input = prepared(&actions, "send-offline").await;
+    let page = actions.page(0, 1).await.unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.through, original.sequence);
+    assert!(page.has_more);
+    let page = actions.page(page.through, 1).await.unwrap();
+    assert_eq!(page.entries[0].command_id, "send-offline");
+    assert_eq!(page.through, input.sequence);
+    assert!(!page.has_more);
+
+    let withdrawn = actions.withdraw("send-offline".into()).await.unwrap();
+    assert!(withdrawn.withdraw_requested);
+    assert!(withdrawn.withdrawal.is_none());
+    assert!(withdrawn.owner.is_none());
+    assert!(withdrawn.relay.is_none());
+    library.close().await.unwrap();
+    library.close().await.unwrap();
+    assert!(actions.snapshot().closed);
+    assert!(actions.snapshot().live.is_none());
+    assert!(library.conversations().is_err());
+    assert!(actions.refresh().is_err());
+
+    let reopened = AsterLibrary::open_mobile(database, WORKSPACE.into(), config)
+        .await
+        .unwrap();
+    let view = reopened.conversations().unwrap();
+    let actions = view.durable_commands().unwrap();
+    let recovered = actions
+        .query("create-offline".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.digest, original.digest);
+    assert_eq!(recovered.conversation_id, original.conversation_id);
+    assert_eq!(recovered.sequence, original.sequence);
+    assert_local(&recovered);
+    let recovered = actions.query("send-offline".into()).await.unwrap().unwrap();
+    assert_eq!(recovered.digest, input.digest);
+    assert!(recovered.withdraw_requested);
+    assert!(recovered.withdrawal.is_none());
+    assert!(recovered.owner.is_none());
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn borrowed_actions_and_conversation_views_close_only_their_observations() {
+    let root = tempfile::tempdir().unwrap();
+    let library = AsterLibrary::open_mobile(
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("mobile.db").display()
+        ),
+        WORKSPACE.into(),
+        configuration(root.path()),
+    )
+    .await
+    .unwrap();
+    let first = library.conversations().unwrap();
+    let sibling = library.conversations().unwrap();
+    let actions = first.durable_commands().unwrap();
+    let other = sibling.durable_commands().unwrap();
+    let mut states = actions.watch();
+    assert!(!states.next().await.unwrap().unwrap().closed);
+    actions.close().await.unwrap();
+    let closed = states.next().await.unwrap().unwrap();
+    assert!(closed.closed && closed.live.is_none());
+    assert!(states.next().await.is_none());
+    let mut after_close = actions.watch();
+    assert!(after_close.next().await.unwrap().unwrap().closed);
+    assert!(after_close.next().await.is_none());
+    assert!(
+        actions
+            .create_task("rejected".into(), "Closed".into(), "project".into(), None)
+            .await
+            .is_err()
+    );
+    assert!(other.query("rejected".into()).await.unwrap().is_none());
+
+    let borrowed = first.durable_commands().unwrap();
+    let mut view_states = borrowed.watch();
+    assert!(!view_states.next().await.unwrap().unwrap().closed);
+    first.close().await.unwrap();
+    assert!(view_states.next().await.unwrap().unwrap().closed);
+    assert!(view_states.next().await.is_none());
+    assert!(borrowed.refresh().is_err());
+    assert!(!other.snapshot().closed);
+    let persisted = other
+        .create_task(
+            "sibling".into(),
+            "Still open".into(),
+            "project".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_local(&persisted);
+    let mut dropped = other.watch();
+    assert!(!dropped.next().await.unwrap().unwrap().closed);
+    drop(other);
+    assert!(dropped.next().await.unwrap().unwrap().closed);
+    assert!(dropped.next().await.is_none());
+    let surviving = sibling.durable_commands().unwrap();
+    assert!(surviving.query("sibling".into()).await.unwrap().is_some());
+    assert!(!surviving.snapshot().closed);
+    library.close().await.unwrap();
+}

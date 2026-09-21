@@ -283,7 +283,12 @@ impl Session {
             .map_err(|_| Failure::Capacity("event bytes"))
     }
 
-    fn emit(&mut self, mut event: Event, bytes: Arc<OwnedSemaphorePermit>) -> Result<(), Failure> {
+    fn emit(
+        &mut self,
+        mut event: Event,
+        bytes: Arc<OwnedSemaphorePermit>,
+        permit: Option<mpsc::OwnedPermit<QueuedEvent>>,
+    ) -> Result<(), Failure> {
         self.next_event_sequence = self
             .next_event_sequence
             .checked_add(1)
@@ -293,12 +298,22 @@ impl Session {
             | Event::ServerRequest { sequence, .. }
             | Event::UnsupportedRequest { sequence, .. } => *sequence = self.next_event_sequence,
         }
-        self.events
-            .try_send(QueuedEvent {
-                event,
-                _bytes: bytes,
-            })
-            .map_err(|_| Failure::Capacity("event queue"))
+        let event = QueuedEvent {
+            event,
+            _bytes: bytes,
+        };
+        if let Some(permit) = permit {
+            // The slot was reserved before reading this frame. Do not retain
+            // the sender returned by send beyond this synchronous handoff.
+            drop(permit.send(event));
+            Ok(())
+        } else {
+            // Starting has no external event consumer yet. Keep its bounded
+            // failure rather than waiting for a consumer spawn cannot return.
+            self.events
+                .try_send(event)
+                .map_err(|_| Failure::Capacity("event queue"))
+        }
     }
 
     fn accept(&mut self, operation: Operation) -> Result<(), Failure> {
@@ -381,7 +396,11 @@ impl Session {
             .map_err(|_| Failure::Capacity("stdin queue"))
     }
 
-    fn frame(&mut self, line: &str) -> Result<(), Failure> {
+    fn frame(
+        &mut self,
+        line: &str,
+        permit: Option<mpsc::OwnedPermit<QueuedEvent>>,
+    ) -> Result<(), Failure> {
         let value: Value =
             serde_json::from_str(line).map_err(|_| Failure::Protocol("invalid JSON"))?;
         let Value::Object(mut object) = value else {
@@ -433,7 +452,7 @@ impl Session {
                 if let Some(id) = id {
                     let id = serde_json::from_value(id)
                         .map_err(|_| Failure::Protocol("invalid server request ID"))?;
-                    self.server_request(id, method, params, line.len())
+                    self.server_request(id, method, params, line.len(), permit)
                 } else {
                     let notification = decode_notification(method, params)?;
                     self.expire_requests(&notification);
@@ -444,6 +463,7 @@ impl Session {
                             notification,
                         },
                         self.event_permit(line.len())?,
+                        permit,
                     )
                 }
             }
@@ -481,6 +501,7 @@ impl Session {
         method: String,
         params: Value,
         size: usize,
+        permit: Option<mpsc::OwnedPermit<QueuedEvent>>,
     ) -> Result<(), Failure> {
         if self.incoming.contains_key(&id) {
             return Err(Failure::Protocol("duplicate pending server request"));
@@ -498,7 +519,7 @@ impl Session {
                     cancelled: Arc::new(AtomicBool::new(false)), revoked: None,
                     await_response: false, _bytes: budget,
                 }).map_err(|_| Failure::Capacity("stdin queue"))?;
-                return self.emit(Event::UnsupportedRequest { generation: self.generation, sequence: 0, id, method, params }, self.event_permit(size)?);
+                return self.emit(Event::UnsupportedRequest { generation: self.generation, sequence: 0, id, method, params }, self.event_permit(size)?, permit);
             }
         }.map_err(|_| Failure::Protocol("invalid server request payload"))?;
         if self.incoming.len() >= MAX_PENDING_REQUESTS {
@@ -536,6 +557,7 @@ impl Session {
                 request,
             },
             bytes,
+            permit,
         )
     }
 }
@@ -690,9 +712,17 @@ pub(crate) fn start(runtime: Runtime) {
         let mut lines = FramedRead::new(stdout, LinesCodec::new_with_max_length(MAX_LINE_BYTES));
         let mut writer_finished = false;
         let mut stderr_finished = false;
+        let mut ready = false;
+        let mut event_permit = None;
+        let mut event_reservation = None;
         loop {
             if signal.is_stopped() {
                 break;
+            }
+            if ready && event_permit.is_none() && event_reservation.is_none() {
+                // Keep this future across select iterations. Its reservation
+                // counts toward the existing channel capacity, not a new queue.
+                event_reservation = Some(Box::pin(session.events.clone().reserve_owned()));
             }
             let deadline = session
                 .pending
@@ -702,8 +732,20 @@ pub(crate) fn start(runtime: Runtime) {
                 .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
             let result = tokio::select! {
                 _ = signal.cancellation.cancelled() => break,
-                line = lines.next() => match line {
-                    Some(Ok(line)) => session.frame(&line),
+                permit = async {
+                    event_reservation.as_mut().expect("active event reservation").await
+                }, if event_reservation.is_some() => {
+                    event_reservation = None;
+                    match permit {
+                        Ok(permit) => { event_permit = Some(permit); Ok(()) },
+                        Err(_) => Err(Failure::Capacity("event queue")),
+                    }
+                },
+                // A notification can precede an RPC response on this same pipe.
+                // Consumers must drain concurrently; only stdout is paused here.
+                // Cancellation, deadlines, writes and reaping remain selectable.
+                line = lines.next(), if !ready || event_permit.is_some() => match line {
+                    Some(Ok(line)) => session.frame(&line, event_permit.take()),
                     Some(Err(LinesCodecError::MaxLineLengthExceeded)) => Err(Failure::Capacity("stdout line")),
                     Some(Err(LinesCodecError::Io(error))) => Err(Failure::Io { stream: "stdout", kind: error.kind() }),
                     None => Err(Failure::StdoutClosed),
@@ -720,6 +762,7 @@ pub(crate) fn start(runtime: Runtime) {
                     Some(WriteResult::Written(key)) => {
                         if let Some(flight) = session.pending.remove(&key.id) {
                             if session.initialized_key.as_ref() == Some(&key.id) {
+                                ready = true;
                                 state.send_replace(Lifecycle::Ready);
                                 session.initialized_key = None;
                             }
@@ -745,6 +788,10 @@ pub(crate) fn start(runtime: Runtime) {
                 break;
             }
         }
+        // Neither a pending reservation nor an unused permit may keep a sender
+        // alive while the owner waits for close before draining admitted events.
+        drop(event_reservation);
+        drop(event_permit);
         signal.close();
         operations.close();
         // Stop and join the writer before classifying calls. This freezes every

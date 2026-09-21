@@ -47,6 +47,7 @@ async fn sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknow
     let database_file = fixture.directory.path().join("database-url");
     write_private(&database_file, database);
     let cloud_config = ServerConfig {
+        execution: None,
         workspace: fixture.config.workspace.clone(),
         database_url_file: database_file,
         endpoint: EndpointConfig {
@@ -61,6 +62,7 @@ async fn sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknow
     let cloud = CloudServer::open(cloud_config.clone()).await.unwrap();
     let origin = format!("http://{}", cloud.address());
     fixture.config.cloud = Some(CloudConfig {
+        publisher_token_file: None,
         origin: origin.clone(),
         node_id: cloud.node_id(),
         trusted_certificate_file: None,

@@ -13,6 +13,8 @@ postgres = ["weft-core/postgres"]
 [target.'cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))'.dependencies]
 aster-client = { path = "../aster-client" }
 aster-core = { path = "../aster-core" }
+aster-codex = { path = "../aster-codex" }
+aster-runtime = { path = "../aster-runtime" }
 weft-core.workspace = true
 weft-storage.workspace = true
 weft-host-logging.workspace = true

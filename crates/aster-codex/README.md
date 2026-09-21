@@ -26,6 +26,7 @@ let pending = codex.thread_start(ThreadStartParams {
     ..Default::default()
 })?;
 let request_key = pending.key.clone();
+// The execution owner polls this result alongside Events::recv().
 let started = pending.result().await?;
 // Persist started.thread.id as Aster-owned before using it in later sessions.
 // Keep draining events concurrently while issuing subsequent calls.
@@ -45,6 +46,8 @@ Steer and interrupt take a `TurnTarget` containing the generation, thread and ex
 
 `Events::recv()` yields notifications and server requests in their stdout order. Every `Event` exposes `generation()` and `sequence()`; the latter starts at one and increases for each delivered event. A canonical source event ID can be formed as `format!("{}:{}", event.generation(), event.sequence())`. Codex has no universal source event ID. This pair identifies an observed transport event, not a durable Codex replay cursor or a per-record sequence. A restarted adapter has a new random generation. The execution owner separately assigns consecutive per-record sequences and reconciles current state using the public read/resume APIs.
 
+Keep consuming events concurrently with pending RPCs. Once Ready, the adapter reserves one of the existing 256 event slots before reading the next stdout frame. A full event queue pauses stdout until the consumer frees a slot; it does not drop, combine or reorder events. Responses share that pipe, so a response behind notifications also waits for event consumption. The execution owner already polls its owned RPC futures and events together. Waiting for an RPC before starting the event consumer can instead exhaust the unchanged RPC deadline.
+
 `protocol::Notification` provides typed thread/turn/item lifecycle, text/reasoning/plan/tool-output deltas, errors and server resolution. Thread/turn/item IDs retain their Codex meanings. `ThreadItem` carries a typed kind, its ID and lossless `fields` for the item payload. `TextDelta.fields` retains indices such as `summaryIndex` and `contentIndex`. Other notifications are delivered intact and never interpreted as successful completion. `ItemCompleted` is the authoritative item snapshot; concatenated deltas can differ from it. A `TurnCompleted` status of `Completed`, `Interrupted` or `Failed` is the corresponding terminal fact. `Error.will_retry`, EOF and an empty output are not successful terminal facts.
 
 The cross-platform conversation reducer should consume normalized domain changes supplied by the execution owner. It should not depend on this native crate. No adapter-to-core normalization dependency is introduced here.
@@ -56,7 +59,8 @@ Calls report `NotSent`, `Rejected` (a remote RPC error), or `OutcomeUnknown`. On
 - Each incoming/outgoing JSON line is at most 4 MiB, excluding its newline. Serialization and line decoding enforce the bound before growing an unbounded line buffer.
 - At most 128 outgoing operations are queued/in flight, and at most 128 server requests await resolution. Each outbound/event byte budget is 16 MiB; the event queue also has a 256-event limit. An incoming approval retains its byte permit until resolution even after its event is consumed.
 - stderr is drained independently in 4 KiB chunks. Only the last 64 KiB is retained, with a count of discarded bytes. Hosts treat it as untrusted private diagnostic data.
-- Local admission over budget returns `NotSent`. Once accepted, stdout/event overflow, a closed event consumer, write failure or timeout terminates the adapter. `wait_closed()`/`lifecycle()` preserve the fatal reason independently of the event queue, so an overflowing queue cannot hide the failure.
+- Local admission over budget returns `NotSent`. After Ready, a full event queue applies backpressure within its original 256 slots, including any reserved slot. Before initialization returns the consumer, event queue overflow still terminates startup. Single-line or aggregate byte overflow, a closed event consumer, write failure or timeout remains fatal. `wait_closed()`/`lifecycle()` preserve the fatal reason independently of the event queue.
+- Event capacity is awaited in the runtime's outer select loop. Operations, writer completion, cancellation, child exit and the original RPC deadlines remain driven while stdout is paused. Reservations and unused permits are released before cleanup; `close()` never requires the consumer to free an event slot. Already admitted events remain available to drain after close. No additional event queue, larger budget or automatic replay is introduced.
 - `close()` is idempotent. It cancels/joins the writer, closes stdin, settles queued/pending calls, waits for the child, kills it if the grace period expires, and waits for reaping. The report includes forced shutdown, exit code, cleanup errors, ambiguous calls and unresolved server tokens. Forced termination targets the owned app-server process; it does not make a stronger promise about OS descendants that escaped its own shutdown. It never signals existing desktop processes.
 - Dropping the last `Codex` handle requests the same supervised shutdown. Keep the Tokio runtime alive and use explicit close for a completed cleanup guarantee; runtime teardown/panic cannot guarantee asynchronous reaping.
 

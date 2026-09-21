@@ -1,4 +1,7 @@
 //! Product conversation bindings. Native execution is supplied by a real client, never embedded.
+mod durable;
+pub use durable::*;
+
 use crate::*;
 use aster_client::execution::ExecutionClient;
 use futures::StreamExt;
@@ -15,10 +18,12 @@ pub struct AsterConversations {
     client: Client,
     execution: Option<ExecutionClient>,
     relay: Option<Client>,
+    runtime: Option<Arc<aster_ui::CommandRuntime>>,
     select_bodies: bool,
     owns_client: bool,
     closing: AtomicBool,
     actions: Mutex<Vec<Weak<AsterConversationActions>>>,
+    durable_actions: Mutex<Vec<Weak<AsterDurableConversationActions>>>,
     closed: OnceLock<tokio::sync::watch::Receiver<Option<Result<(), AsterError>>>>,
 }
 
@@ -29,7 +34,7 @@ impl AsterConversations {
         }
         Ok(())
     }
-    /// S16 can supply routed clients here without adding a process/host dependency to Apple.
+    /// Borrow an existing document and execution connection.
     pub fn from_clients(
         client: Client,
         workspace: String,
@@ -53,10 +58,38 @@ impl AsterConversations {
             client,
             execution,
             relay,
+            runtime: None,
             select_bodies,
             owns_client,
             closing: AtomicBool::new(false),
             actions: Mutex::new(vec![]),
+            durable_actions: Mutex::new(vec![]),
+            closed: OnceLock::new(),
+        }))
+    }
+
+    fn from_runtime(
+        client: Client,
+        workspace: String,
+        runtime: Arc<aster_ui::CommandRuntime>,
+    ) -> Result<Arc<Self>, AsterError> {
+        if runtime.target().workspace_id != workspace {
+            return Err(
+                weft_core::ConnectError::permission_denied("execution workspace mismatch").into(),
+            );
+        }
+        let ui = aster_ui::ConversationUi::new(client.clone(), workspace)?;
+        Ok(Arc::new(Self {
+            ui,
+            client,
+            execution: None,
+            relay: None,
+            runtime: Some(runtime),
+            select_bodies: true,
+            owns_client: false,
+            closing: AtomicBool::new(false),
+            actions: Mutex::new(vec![]),
+            durable_actions: Mutex::new(vec![]),
             closed: OnceLock::new(),
         }))
     }
@@ -66,7 +99,10 @@ impl AsterConversations {
 impl AsterLibrary {
     /// Reuses the existing document replica/IPC connection; no additional SQLite Owner.
     pub fn conversations(&self) -> Result<Arc<AsterConversations>, AsterError> {
-        let (client, workspace) = self.conversation_context();
+        let (client, workspace) = self.conversation_context()?;
+        if let Some(runtime) = self.command_runtime() {
+            return AsterConversations::from_runtime(client, workspace, runtime);
+        }
         let local = client.connection().is_none();
         AsterConversations::from_clients(client, workspace, None, None, local)
     }
@@ -165,6 +201,12 @@ impl AsterConversations {
         if self.closing.load(Ordering::Acquire) {
             return Err(aster_ui::UiError::closed().into());
         }
+        if self.runtime.is_some() {
+            return Err(crate::mobile::failure(
+                "FailedPrecondition",
+                "Use durable commands for a mobile library.",
+            ));
+        }
         let execution = match &self.execution {
             Some(execution) if execution.target().node_id == execution_node => execution.clone(),
             Some(_) => {
@@ -203,6 +245,31 @@ impl AsterConversations {
         }
         Ok(actions)
     }
+
+    /// Borrows the mobile library's fixed execution target, including while offline.
+    pub fn durable_commands(&self) -> Result<Arc<AsterDurableConversationActions>, AsterError> {
+        self.ensure_open()?;
+        let runtime = self.runtime.clone().ok_or_else(|| {
+            crate::mobile::failure(
+                "FailedPrecondition",
+                "Durable commands require a mobile library.",
+            )
+        })?;
+        let mut current = self.durable_actions.lock().unwrap();
+        current.retain(|view| view.strong_count() > 0);
+        if self.closing.load(Ordering::Acquire) {
+            return Err(aster_ui::UiError::closed().into());
+        }
+        if current.len() >= 8 {
+            return Err(weft_core::ConnectError::resource_exhausted(
+                "conversation command views are full",
+            )
+            .into());
+        }
+        let actions = AsterDurableConversationActions::borrow(runtime)?;
+        current.push(Arc::downgrade(&actions));
+        Ok(actions)
+    }
     pub async fn close(&self) -> Result<(), AsterError> {
         let mut result = self.start_close();
         loop {
@@ -233,11 +300,18 @@ impl AsterConversations {
                     .filter_map(|v| v.upgrade())
                     .collect::<Vec<_>>();
                 let ui = self.ui.clone();
+                let durable_actions = std::mem::take(&mut *self.durable_actions.lock().unwrap())
+                    .into_iter()
+                    .filter_map(|view| view.upgrade())
+                    .collect::<Vec<_>>();
                 let client = self.owns_client.then(|| self.client.clone());
                 let (publish, result) = tokio::sync::watch::channel(None);
                 let task = weft_core::spawn(async move {
                     let mut result = Ok(());
                     for action in actions {
+                        result = result.and(action.close().await);
+                    }
+                    for action in durable_actions {
                         result = result.and(action.close().await);
                     }
                     result = result.and(ui.close().await.map_err(Into::into));
@@ -293,6 +367,13 @@ impl AsterTurnReader {
         limit: u32,
     ) -> Result<ChatTurnState, AsterError> {
         Ok(self.inner.page(cursor.map(Into::into), limit).await?.into())
+    }
+    pub async fn page_after_entry(
+        &self,
+        entry_id: String,
+        limit: u32,
+    ) -> Result<ChatTurnState, AsterError> {
+        Ok(self.inner.page_after_entry(entry_id, limit).await?.into())
     }
     pub async fn close(&self) -> Result<(), AsterError> {
         self.inner.close().await.map_err(Into::into)

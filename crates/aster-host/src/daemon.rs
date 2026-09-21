@@ -6,9 +6,14 @@ use crate::{
     scope, unavailable,
 };
 use aster_core::publisher::Publisher;
+use aster_runtime::{execution::ExecutionOwner, execution_service::ExecutionService};
 use futures::StreamExt;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
-use tokio::{net::TcpListener, sync::watch, task::JoinSet};
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, watch},
+    task::JoinSet,
+};
 use weft_core::{
     CancellationToken, ConnectError,
     client::Client,
@@ -60,12 +65,23 @@ impl Daemon {
     }
 
     pub async fn open(config: DaemonConfig) -> Result<Self> {
-        Self::open_inner(
-            config,
-            #[cfg(target_os = "macos")]
-            crate::bonjour::Bonjour::start,
-        )
-        .await
+        // Startup can already own a version probe or initializing app-server.
+        // Its lifetime must not be borrowed from the caller's observation.
+        let (send, receive) = oneshot::channel();
+        tokio::spawn(async move {
+            let result = Self::open_inner(
+                config,
+                #[cfg(target_os = "macos")]
+                crate::bonjour::Bonjour::start,
+            )
+            .await;
+            if let Err(Ok(daemon)) = send.send(result) {
+                let _ = daemon.close().await;
+            }
+        });
+        receive
+            .await
+            .map_err(|_| unavailable("daemon startup worker stopped"))?
     }
 
     async fn open_inner(
@@ -76,6 +92,18 @@ impl Daemon {
         )
             -> Result<crate::bonjour::Bonjour>,
     ) -> Result<Self> {
+        let execution_options = config.execution.as_ref().map(|c| c.options()).transpose()?;
+        let publisher_token = match (&execution_options, &config.cloud) {
+            (Some(_), Some(cloud)) => {
+                let path = cloud.publisher_token_file.as_ref().ok_or_else(|| {
+                    crate::invalid("cloud execution requires publisher_token_file")
+                })?;
+                let token = crate::config::token(path)?;
+                aster_client::execution::facts::validate_publisher_token(&token)?;
+                Some(token)
+            }
+            _ => None,
+        };
         let peer_scope = scope(&config.workspace)?;
         let cloud_record = config
             .cloud
@@ -161,11 +189,34 @@ impl Daemon {
             node_id: owner.identity().into(),
             bonjour_txt: lan.as_ref().map(|_| peer.bonjour_txt()),
         };
+        let execution = match execution_options {
+            Some(options) => {
+                match ExecutionOwner::open(owner.clone(), config.workspace.clone(), options).await {
+                    Ok(execution) => Some(execution),
+                    Err(error) => {
+                        // Adapter startup owns and awaits failed-process cleanup.
+                        let _ = control.close().await;
+                        if let Some(route) = &route {
+                            let _ = route.close().await;
+                        }
+                        let _ = owner.close().await;
+                        return Err(crate::execution::startup(error));
+                    }
+                }
+            }
+            None => None,
+        };
+        let execution_service = execution
+            .as_ref()
+            .map(|execution| ExecutionService::new(execution.handle()));
         #[cfg(target_os = "macos")]
         let mut bonjour = match (&address.lan, &address.bonjour_txt) {
             (Some(lan), Some(txt)) => match start_bonjour(lan.port(), txt.clone()) {
                 Ok(publisher) => Some(publisher),
                 Err(error) => {
+                    if let Some(execution) = &execution {
+                        let _ = execution.close().await;
+                    }
                     let _ = control.close().await;
                     if let Some(route) = &route {
                         let _ = route.close().await;
@@ -178,6 +229,13 @@ impl Daemon {
         };
         #[cfg(target_os = "macos")]
         let announcement = bonjour.as_ref().map(|publisher| publisher.ready.clone());
+        let outbound =
+            match (&execution, &route, publisher_token) {
+                (Some(execution), Some(route), Some(token)) => Some(
+                    crate::outbound::Outbound::start(execution.handle(), route.clone(), token),
+                ),
+                _ => None,
+            };
         // A stop request must not cancel listeners until Bonjour has been
         // withdrawn and its owner joined. The supervisor owns both lifetimes.
         let stop = CancellationToken::new();
@@ -190,7 +248,12 @@ impl Daemon {
             owner: owner.clone(),
             allow_proxy: false,
         });
-        let service = rpc::configured_service(control.register(local));
+        let local = control.register(local);
+        let local = match &execution_service {
+            Some(execution) => execution.clone().register(local),
+            None => local,
+        };
+        let service = rpc::configured_service(local);
         let cancelled = listener_stop.clone();
         listeners.spawn(async move {
             weft_core::server::serve_unix_service(unix, service, cancelled)
@@ -202,6 +265,10 @@ impl Daemon {
                 owner: owner.clone(),
                 allow_proxy: false,
             }));
+            let router = match execution_service {
+                Some(execution) => execution.register(router),
+                None => router,
+            };
             let cancelled = listener_stop.clone();
             listeners.spawn(async move {
                 access
@@ -248,15 +315,47 @@ impl Daemon {
                 }
                 futures::future::pending::<ConnectError>().await
             };
+            let execution_failure = async {
+                let Some(execution) = &execution else {
+                    return futures::future::pending::<ConnectError>().await;
+                };
+                match execution
+                    .wait_closed()
+                    .await
+                    .and_then(crate::execution::closed)
+                {
+                    Err(error) => error,
+                    Ok(()) => unavailable("execution owner stopped unexpectedly"),
+                }
+            };
+            let outbound_failure = async {
+                match &outbound {
+                    Some(outbound) => outbound.failed().await,
+                    None => futures::future::pending().await,
+                }
+            };
             let mut result = tokio::select! { biased;
                 _ = cancellation.cancelled() => Ok(()),
                 result = wait(control.done.clone()) => result.and(Err(unavailable("publisher stopped unexpectedly"))),
                 error = failure => Err(error),
                 error = cloud_failure => Err(error),
                 error = publication_failure => Err(error),
+                error = execution_failure => Err(error),
+                error = outbound_failure => Err(error),
                 result = listeners.join_next() => listener_result(result),
             };
             control.stop();
+            if let Some(outbound) = &outbound {
+                outbound.stop();
+            }
+            // Stop execution admission and own its drain before awaiting Bonjour
+            // or listeners. Execution Watch must finish before listener join;
+            // the shared Owner and route remain alive throughout this cleanup.
+            let execution_close = execution.map(|execution| {
+                tokio::spawn(
+                    async move { execution.close().await.and_then(crate::execution::closed) },
+                )
+            });
             #[cfg(target_os = "macos")]
             if let Some(publisher) = &mut bonjour {
                 let closed = publisher.close().await;
@@ -266,6 +365,18 @@ impl Daemon {
             while let Some(joined) = listeners.join_next().await {
                 let next = listener_result(Some(joined));
                 result = result.and(next);
+            }
+            if let Some(execution_close) = execution_close {
+                let closed = execution_close
+                    .await
+                    .map_err(|_| unavailable("execution cleanup worker stopped"))
+                    .and_then(|result| result);
+                result = result.and(closed);
+            }
+            if let Some(outbound) = &outbound {
+                // Native reap/recover is complete. The still-live route carries
+                // real final facts, then the guard and borrowed client are dropped.
+                result = result.and(outbound.close().await);
             }
             let closed = control.close().await;
             result = result.and(closed);
@@ -314,8 +425,8 @@ impl Daemon {
     }
 
     /// Pull one bounded page over the currently identity-verified cloud lease.
-    /// S10 does not accept execution or ACK a page. S16 supplies the durable
-    /// ExecutionHandle consumer before acknowledging any relay revision.
+    /// This does not deliver to the execution owner or ACK a page. The later
+    /// relay composition must durably accept each revision before acknowledging.
     pub async fn pull_relay_page(&self, after: u64) -> Result<RelayPage> {
         let route = self
             .route

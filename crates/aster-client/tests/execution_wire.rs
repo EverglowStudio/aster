@@ -1,7 +1,49 @@
-use aster_client::execution::{PendingRequest, command::*, wire};
+use aster_client::execution::{
+    PendingRequest, command::*, input_not_ready, is_input_not_ready, wire,
+};
 use aster_codex_protocol::{Generation, RequestId, ServerRequest, ServerRequestToken};
 use std::sync::Arc;
-use weft_core::ErrorCode;
+use weft_core::{ConnectError, ErrorCode};
+
+#[test]
+fn input_not_ready_requires_the_code_and_canonical_empty_detail_not_the_message() {
+    let mut waiting = input_not_ready();
+    assert_eq!(waiting.code, ErrorCode::FailedPrecondition);
+    assert_eq!(waiting.details.len(), 1);
+    assert_eq!(
+        waiting.details[0].type_url,
+        "aster.execution.v1.InputNotReady"
+    );
+    assert_eq!(waiting.details[0].value.as_deref(), Some(""));
+    assert!(waiting.details[0].debug.is_none());
+    waiting.message = Some("A translated diagnostic".into());
+    let encoded = serde_json::to_vec(&waiting).unwrap();
+    let decoded: ConnectError = serde_json::from_slice(&encoded).unwrap();
+    assert!(is_input_not_ready(&decoded));
+    waiting.message = None;
+    assert!(is_input_not_ready(&waiting));
+
+    let lookalike = ConnectError::failed_precondition("execution input is not ready");
+    assert!(!is_input_not_ready(&lookalike));
+    for code in [
+        ErrorCode::Unavailable,
+        ErrorCode::InvalidArgument,
+        ErrorCode::Internal,
+    ] {
+        let mut wrong = waiting.clone();
+        wrong.code = code;
+        assert!(!is_input_not_ready(&wrong));
+    }
+    let mut other_type = waiting.clone();
+    other_type.details[0].type_url = "aster.execution.v1.Empty".into();
+    assert!(!is_input_not_ready(&other_type));
+    // Missing, malformed and nonempty protobuf values are not this marker.
+    for value in [None, Some("!".into()), Some("CAE".into())] {
+        let mut wrong = waiting.clone();
+        wrong.details[0].value = value;
+        assert!(!is_input_not_ready(&wrong));
+    }
+}
 
 #[test]
 fn both_transports_preserve_canonical_payload_bytes_and_reject_tampering() {

@@ -6,6 +6,7 @@ import WeftPeerDiscovery
 /// Native navigation, bounded visible pages and host lifetimes. Business facts come from Rust.
 @MainActor
 final class DocumentModel: ObservableObject {
+    let conversations = ConversationModel()
     @Published private(set) var projects: [LibraryProject] = []
     @Published private(set) var projectCursor: String?
     @Published private(set) var sources: [LibrarySource] = []
@@ -96,6 +97,8 @@ final class DocumentModel: ObservableObject {
             workspaceId: config.workspaceID, configurationPath: config.connectionFile.path)
         #endif
         library = opened
+        do { conversations.open(try opened.conversations()) }
+        catch { conversations.reportOpenFailure(error) }
         isOpen = true
         lifecycle = "Library open"
         readerLifecycle = DocumentReaderLifecycle(operation: { [weak self, weak opened] in
@@ -436,6 +439,7 @@ final class DocumentModel: ObservableObject {
         await readerLifecycle?.stop()
         readerLifecycle = nil
         var failure: Error?
+        if let message = await conversations.close() { failure = LocalConfiguration.failure(message) }
         do { try await closeReader() } catch { failure = error }
         do { try await changesStream?.close() } catch { failure = failure ?? error }
         do { try await connectionStream?.close() } catch { failure = failure ?? error }

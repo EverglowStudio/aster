@@ -1,11 +1,14 @@
 //! Read-only product sessions and a separate, local-only source control capability.
 use crate::{
-    mobile::{MobileRuntime, failure, route_error},
+    mobile::{CloseResult, LibraryClose, MobileRuntime, close_result, failure, route_error},
     *,
 };
 use aster_client::{DaemonClient, DocumentCatalog};
 use futures::{StreamExt, future, stream};
-use std::sync::{Arc, Weak};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use uniffi::async_runtime::BoxStream;
 use weft_core::{
     CancellationToken,
@@ -20,12 +23,25 @@ pub struct AsterLibrary {
     catalog: DocumentCatalog,
     mobile: Option<MobileRuntime>,
     daemon: Option<DaemonClient>,
-    closed: tokio::sync::OnceCell<Result<(), AsterError>>,
+    closing: AtomicBool,
+    closed: Arc<LibraryClose>,
 }
 
 impl AsterLibrary {
-    pub(crate) fn conversation_context(&self) -> (Client, String) {
-        (self.client.clone(), self.catalog.space().workspace_id)
+    pub(crate) fn conversation_context(&self) -> Result<(Client, String), AsterError> {
+        self.ensure_open()?;
+        Ok((self.client.clone(), self.catalog.space().workspace_id))
+    }
+
+    pub(crate) fn command_runtime(&self) -> Option<Arc<aster_ui::CommandRuntime>> {
+        self.mobile.as_ref().map(|mobile| mobile.commands.clone())
+    }
+
+    fn ensure_open(&self) -> Result<(), AsterError> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(aster_ui::UiError::closed().into());
+        }
+        Ok(())
     }
 }
 
@@ -38,11 +54,10 @@ impl AsterLibrary {
         configuration_path: String,
     ) -> Result<Arc<Self>, AsterError> {
         let mobile = MobileRuntime::open(&database_url, &workspace_id, &configuration_path).await?;
-        let client = Client::direct(mobile.owner.clone());
+        let client = mobile.client.clone();
         let catalog = match DocumentCatalog::new(client.clone(), workspace_id) {
             Ok(catalog) => catalog,
             Err(error) => {
-                client.close().await;
                 let _ = mobile.close().await;
                 return Err(error.into());
             }
@@ -50,9 +65,10 @@ impl AsterLibrary {
         Ok(Arc::new(Self {
             client,
             catalog,
+            closed: mobile.closed.clone(),
             mobile: Some(mobile),
             daemon: None,
-            closed: tokio::sync::OnceCell::new(),
+            closing: AtomicBool::new(false),
         }))
     }
 
@@ -214,6 +230,7 @@ impl AsterLibrary {
     }
 
     pub async fn begin_discovery(&self) -> Result<u64, AsterError> {
+        self.ensure_open()?;
         self.mobile
             .as_ref()
             .ok_or_else(|| {
@@ -230,6 +247,7 @@ impl AsterLibrary {
 
     /// Synchronous bounded ingress: the Apple bridge stops when Rust applies backpressure.
     pub fn discovery_event(&self, event: AppleDiscoveryEvent) -> Result<(), AsterError> {
+        self.ensure_open()?;
         let route = &self
             .mobile
             .as_ref()
@@ -272,38 +290,24 @@ impl AsterLibrary {
     }
 
     pub async fn close(&self) -> Result<(), AsterError> {
-        self.closed
-            .get_or_init(|| async {
-                if let Some(daemon) = &self.daemon {
-                    // Unix has no remote cleanup ACK. The product client verifies local draining.
-                    return daemon.close().await.map_err(Into::into);
-                }
-                let drained = self.client.close().await;
-                if let Some(mobile) = &self.mobile {
-                    mobile.close().await?;
-                }
-                if drained {
-                    Ok(())
-                } else {
-                    Err(failure(
-                        "Unavailable",
-                        "Local document subscriptions did not finish closing.",
-                    ))
-                }
-            })
-            .await
-            .clone()
+        close_result(self.start_close()).await
     }
 }
 
 impl Drop for AsterLibrary {
     fn drop(&mut self) {
-        self.client.lifetime().cancel();
+        self.start_close();
     }
 }
 
 impl AsterLibrary {
+    fn start_close(&self) -> CloseResult {
+        self.closing.store(true, Ordering::Release);
+        self.closed.start()
+    }
+
     async fn verify_daemon(&self) -> Result<(), AsterError> {
+        self.ensure_open()?;
         if let Some(daemon) = &self.daemon {
             daemon.describe().await?;
         }
@@ -413,12 +417,18 @@ impl AsterDaemonControl {
         workspace_id: String,
     ) -> Result<Arc<Self>, AsterError> {
         let daemon = DaemonClient::connect_ipc(&socket_path, workspace_id).await?;
+        let closing = daemon.clone();
+        let closed = LibraryClose::new(async move {
+            // Unix has no remote cleanup ACK; this verifies local draining.
+            closing.close().await.map_err(Into::into)
+        });
         let library = Arc::new(AsterLibrary {
             client: daemon.platform_client(),
             catalog: daemon.catalog(),
             mobile: None,
             daemon: Some(daemon),
-            closed: tokio::sync::OnceCell::new(),
+            closing: AtomicBool::new(false),
+            closed,
         });
         Ok(Arc::new(Self { library }))
     }
@@ -544,3 +554,6 @@ impl AsterDaemonControl {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

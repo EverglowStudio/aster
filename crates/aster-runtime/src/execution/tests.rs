@@ -18,6 +18,11 @@ use super::{
 };
 use crate::{command::*, persistence::Repository};
 
+#[path = "tests/batching.rs"]
+mod batching;
+#[path = "tests/terminal.rs"]
+mod terminal;
+
 fn envelope(
     repository: &Repository,
     id: &str,
@@ -145,11 +150,6 @@ async fn completed_rpc_then_tick_ignores_old_turn_notifications_before_next_send
         closed: false,
         failure: None,
     });
-    let handle = ExecutionHandle {
-        operations,
-        repository: repository.clone(),
-        state,
-    };
     let mut worker = Worker::new(
         repository.clone(),
         projects,
@@ -159,6 +159,12 @@ async fn completed_rpc_then_tick_ignores_old_turn_notifications_before_next_send
         state_tx,
         cancellation.clone(),
     );
+    let handle = ExecutionHandle {
+        operations,
+        repository: repository.clone(),
+        state,
+        terminal_observation: worker.terminal_observation.subscribe(),
+    };
 
     worker
         .accept(envelope(

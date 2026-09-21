@@ -1,11 +1,12 @@
 //! Execution metadata shares the existing Weft storage actor and connection.
 //! Body publication is deliberately outside every transaction in this module.
+mod changes;
 mod entities;
 #[cfg(test)]
 mod tests;
 use crate::command::*;
 use aster_codex::{Generation, ServerRequestToken, TurnTarget};
-use aster_core::conversation::SourceEvent;
+use aster_core::conversation::{MAX_EVENT_BATCH, MAX_PUBLICATION_STEPS, SourceEvent, TurnChange};
 use entities::{command as row, request, schema as layout, scope};
 pub(crate) use entities::{outbox, session};
 use futures::future::BoxFuture;
@@ -25,6 +26,10 @@ fn json<T: serde::Serialize>(v: &T) -> Result<String> {
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(v: &str) -> Result<T> {
     serde_json::from_str(v).map_err(|_| schema())
 }
+pub(crate) fn append_only(event: &SourceEvent) -> bool {
+    matches!(event.changes.as_slice(), [TurnChange::AppendText { .. }])
+}
+
 fn key(parts: &[&str]) -> String {
     blake3::hash(
         serde_json::to_string(parts)
@@ -92,6 +97,11 @@ impl Repository {
                             "aster_execution_queue",
                             "aster_execution_command",
                             vec!["scope", "sequence"],
+                        ),
+                        (
+                            "aster_execution_receipt_changes",
+                            "aster_execution_command",
+                            vec!["scope", "revision", "command_id"],
                         ),
                         (
                             "aster_execution_conversation_queue",
@@ -805,84 +815,122 @@ impl Repository {
         event: &SourceEvent,
         terminal: Option<CommandStatus>,
     ) -> Result<()> {
-        let event_json = String::from_utf8(bounded_encode(
-            event,
-            weft_core::items::MAX_ITEM_BODY_PROJECTION_BYTES,
-        )?)
-        .map_err(|_| schema())?;
-        if event.sequence == 0 || event.sequence >= i64::MAX as u64 {
+        self.stage_events(session, std::slice::from_ref(event), terminal)
+            .await
+    }
+
+    pub async fn stage_events(
+        &self,
+        session: &session::Model,
+        events: &[SourceEvent],
+        terminal: Option<CommandStatus>,
+    ) -> Result<()> {
+        if events.is_empty() || events.len() > MAX_EVENT_BATCH.min(MAX_PUBLICATION_STEPS) {
             return Err(capacity());
         }
-        let source = event.source.clone();
-        let source_sequence = event.sequence as i64;
-        let session = session.clone();
+        if events.len() > 1
+            && (terminal.is_some()
+                || !events.iter().all(append_only)
+                || events.windows(2).any(|pair| {
+                    pair[0].source != pair[1].source
+                        || pair[0].sequence.checked_add(1) != Some(pair[1].sequence)
+                }))
+        {
+            return Err(conflict());
+        }
         let item_id = session.assistant_item_id.clone().ok_or_else(schema)?;
-        let id = key(&[&self.scope, &item_id, &event.event_id]);
+        let mut encoded = Vec::with_capacity(events.len());
+        let mut bytes = 0;
+        for event in events {
+            let event_json = String::from_utf8(bounded_encode(
+                event,
+                weft_core::items::MAX_ITEM_BODY_PROJECTION_BYTES,
+            )?)
+            .map_err(|_| schema())?;
+            bytes += event_json.len();
+            if bytes > weft_core::items::MAX_ITEM_BODY_PROJECTION_BYTES
+                || event.sequence == 0
+                || event.sequence >= i64::MAX as u64
+            {
+                return Err(capacity());
+            }
+            encoded.push((
+                key(&[&self.scope, &item_id, &event.event_id]),
+                event.source.clone(),
+                event.sequence as i64,
+                event_json,
+            ));
+        }
+        let session = session.clone();
         self.write(move |tx, s| {
             Box::pin(async move {
-                if let Some(old) = outbox::Entity::find_by_id(&id).one(tx).await.map_err(db)? {
-                    if old.event != event_json
-                        || old.terminal_status != terminal.map(|v| v.name().into())
+                // All identities, sequence advancement, quotas and revisions
+                // commit together. A failing suffix rolls back the whole batch.
+                for (id, source, source_sequence, event_json) in encoded {
+                    if let Some(old) = outbox::Entity::find_by_id(&id).one(tx).await.map_err(db)? {
+                        if old.event != event_json
+                            || old.terminal_status != terminal.map(|v| v.name().into())
+                        {
+                            return Err(conflict());
+                        }
+                        continue;
+                    }
+                    let mut saved = session::Entity::find_by_id(&session.id)
+                        .one(tx)
+                        .await
+                        .map_err(db)?
+                        .ok_or_else(schema)?;
+                    if saved.active_command != session.active_command
+                        || saved.assistant_item_id.as_ref() != Some(&item_id)
+                        || saved.thread_id.as_ref() != Some(&source.thread_id)
+                        || saved.turn_id.as_ref() != Some(&source.turn_id)
+                        || saved.next_source_sequence != source_sequence
                     {
                         return Err(conflict());
                     }
-                    return Ok(());
-                }
-                let mut saved = session::Entity::find_by_id(&session.id)
-                    .one(tx)
-                    .await
-                    .map_err(db)?
-                    .ok_or_else(schema)?;
-                if saved.active_command != session.active_command
-                    || saved.assistant_item_id.as_ref() != Some(&item_id)
-                    || saved.thread_id.as_ref() != Some(&source.thread_id)
-                    || saved.turn_id.as_ref() != Some(&source.turn_id)
-                    || saved.next_source_sequence != source_sequence
-                {
-                    return Err(conflict());
-                }
-                saved.next_source_sequence += 1;
-                save_session(tx, saved).await?;
-                if s.event_count >= MAX_PUBLICATIONS as i64
-                    || s.event_bytes + event_json.len() as i64 > MAX_PUBLICATION_BYTES as i64
-                {
-                    return Err(capacity());
-                }
-                let command_key = key(&[
-                    &s.id,
-                    "command",
-                    session.active_command.as_deref().ok_or_else(schema)?,
-                ]);
-                let mut command = row::Entity::find_by_id(&command_key)
-                    .one(tx)
-                    .await
-                    .map_err(db)?
-                    .ok_or_else(schema)?;
-                let revision = bump(s)?;
-                s.event_count += 1;
-                s.event_bytes += event_json.len() as i64;
-                command.publication_pending = true;
-                command.revision = revision;
-                outbox::Model {
-                    id,
-                    scope: s.id.clone(),
-                    conversation_id: session.conversation_id,
-                    command_key,
-                    item_id,
-                    sequence: revision,
-                    event: event_json,
-                    terminal_status: terminal.map(|v| v.name().into()),
-                }
-                .into_active_model()
-                .insert(tx)
-                .await
-                .map_err(db)?;
-                command
+                    saved.next_source_sequence += 1;
+                    save_session(tx, saved).await?;
+                    if s.event_count >= MAX_PUBLICATIONS as i64
+                        || s.event_bytes + event_json.len() as i64 > MAX_PUBLICATION_BYTES as i64
+                    {
+                        return Err(capacity());
+                    }
+                    let command_key = key(&[
+                        &s.id,
+                        "command",
+                        session.active_command.as_deref().ok_or_else(schema)?,
+                    ]);
+                    let mut command = row::Entity::find_by_id(&command_key)
+                        .one(tx)
+                        .await
+                        .map_err(db)?
+                        .ok_or_else(schema)?;
+                    let revision = bump(s)?;
+                    s.event_count += 1;
+                    s.event_bytes += event_json.len() as i64;
+                    command.publication_pending = true;
+                    command.revision = revision;
+                    outbox::Model {
+                        id,
+                        scope: s.id.clone(),
+                        conversation_id: session.conversation_id.clone(),
+                        command_key,
+                        item_id: item_id.clone(),
+                        sequence: revision,
+                        event: event_json,
+                        terminal_status: terminal.map(|v| v.name().into()),
+                    }
                     .into_active_model()
-                    .reset_all()
-                    .update(tx)
+                    .insert(tx)
                     .await
                     .map_err(db)?;
+                    command
+                        .into_active_model()
+                        .reset_all()
+                        .update(tx)
+                        .await
+                        .map_err(db)?;
+                }
                 Ok(())
             })
         })
@@ -896,7 +944,7 @@ impl Repository {
                     outbox::Entity::find()
                         .filter(outbox::Column::Scope.eq(scope))
                         .order_by_asc(outbox::Column::Sequence)
-                        .limit(1)
+                        .limit(MAX_EVENT_BATCH.min(MAX_PUBLICATION_STEPS) as u64)
                         .all(store.connection())
                         .await
                         .map_err(db)
@@ -905,42 +953,52 @@ impl Repository {
             .await
     }
     pub async fn published(&self, id: &str) -> Result<()> {
-        let id = id.to_owned();
+        self.published_events(&[id.to_owned()]).await
+    }
+
+    pub async fn published_events(&self, ids: &[String]) -> Result<()> {
+        if ids.is_empty() || ids.len() > MAX_EVENT_BATCH.min(MAX_PUBLICATION_STEPS) {
+            return Err(capacity());
+        }
+        let ids = ids.to_vec();
         self.write(move |tx, s| {
             Box::pin(async move {
-                let Some(event) = outbox::Entity::find_by_id(&id).one(tx).await.map_err(db)? else {
-                    return Ok(());
-                };
-                let mut command = row::Entity::find_by_id(event.command_key)
-                    .one(tx)
-                    .await
-                    .map_err(db)?
-                    .ok_or_else(schema)?;
-                outbox::Entity::delete_by_id(&id)
-                    .exec(tx)
-                    .await
-                    .map_err(db)?;
-                s.event_count -= 1;
-                s.event_bytes -= event.event.len() as i64;
-                command.revision = bump(s)?;
-                command.publication_pending = outbox::Entity::find()
-                    .filter(outbox::Column::CommandKey.eq(&command.id))
-                    .one(tx)
-                    .await
-                    .map_err(db)?
-                    .is_some();
-                if let Some(status) = event.terminal_status {
-                    command.status = status;
-                    command.failure = None;
-                    release(s, &mut command);
-                    clear_active(tx, s, &command).await?;
+                for id in ids {
+                    let Some(event) = outbox::Entity::find_by_id(&id).one(tx).await.map_err(db)?
+                    else {
+                        continue;
+                    };
+                    let mut command = row::Entity::find_by_id(event.command_key)
+                        .one(tx)
+                        .await
+                        .map_err(db)?
+                        .ok_or_else(schema)?;
+                    outbox::Entity::delete_by_id(&id)
+                        .exec(tx)
+                        .await
+                        .map_err(db)?;
+                    s.event_count -= 1;
+                    s.event_bytes -= event.event.len() as i64;
+                    command.revision = bump(s)?;
+                    command.publication_pending = outbox::Entity::find()
+                        .filter(outbox::Column::CommandKey.eq(&command.id))
+                        .one(tx)
+                        .await
+                        .map_err(db)?
+                        .is_some();
+                    if let Some(status) = event.terminal_status {
+                        command.status = status;
+                        command.failure = None;
+                        release(s, &mut command);
+                        clear_active(tx, s, &command).await?;
+                    }
+                    command
+                        .into_active_model()
+                        .reset_all()
+                        .update(tx)
+                        .await
+                        .map_err(db)?;
                 }
-                command
-                    .into_active_model()
-                    .reset_all()
-                    .update(tx)
-                    .await
-                    .map_err(db)?;
                 Ok(())
             })
         })

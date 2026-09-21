@@ -80,6 +80,14 @@ def wait_for_gate(name):
         time.sleep(0.005)
 
 
+def event_burst(count, large=False):
+    for index in range(count):
+        delta = str(index) if not large else str(index) + ":" + "b" * (2 * 1024 * 1024)
+        emit({"method": "item/agentMessage/delta", "params": {
+            "threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "delta": delta,
+        }})
+
+
 def backpressured_reply(invalidation):
     prompt(42, "item/tool/requestUserInput", questions=[{
         "id": "color", "header": "Color", "question": "Choose a color",
@@ -129,6 +137,9 @@ if mode == "init-error":
     sys.stderr.write("fixture rejected configuration\n")
     sys.stderr.flush()
     sys.exit(2)
+if mode == "init-flood":
+    # No consumer exists before spawn returns. Startup must still fail boundedly.
+    event_burst(300)
 reply(first, {
     "userAgent": "fixture", "codexHome": os.getcwd(),
     "platformFamily": "unix", "platformOs": "macos",
@@ -153,6 +164,8 @@ while (message := receive()) is not None:
             pass
         else:
             reply(message, {"thread": thread(message["params"]["threadId"])})
+            if mode == "flood":
+                checkpoint("burst-read-replied.json", {"replied": True})
     elif method == "turn/start":
         if mode == "crash":
             sys.exit(19)
@@ -173,10 +186,18 @@ while (message := receive()) is not None:
         elif mode == "close-hang":
             time.sleep(30)
         elif mode == "flood":
-            for index in range(300):
-                emit({"method": "item/agentMessage/delta", "params": {
-                    "threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "delta": str(index),
-                }})
+            event_burst(300)
+            # Both results are behind more than one full event queue. The peer
+            # keeps servicing stdin while the adapter is backpressured on stdout.
+            reply(message, {"turn": turn()})
+            emit({"method": "turn/completed", "params": {
+                "threadId": "thread-1", "turn": turn("completed"),
+            }})
+            checkpoint("burst-written.json", {"events": 301})
+        elif mode == "event-bytes":
+            # Each line fits 4 MiB. Eight retained deltas exceed 16 MiB while
+            # remaining far below the event-count limit.
+            event_burst(8, large=True)
         elif mode == "diagnostics":
             sys.stderr.write("d" * 100000)
             sys.stderr.flush()

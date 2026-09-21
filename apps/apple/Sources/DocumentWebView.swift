@@ -101,10 +101,12 @@ struct DocumentWebView: UIViewRepresentable {
         private var sequence = 0
         private var current: [String: Any]?
         private var fingerprint: DocumentDisplay.Fingerprint?
+        private var conversationFingerprint: ConversationDisplay.Fingerprint?
+        private var pendingSources: Set<String> = []
         private var pending: RendererTransfer?
         private var ordinal = 0
         private var dirty = false
-        private var committed: (session: String, generation: Int, sequence: Int, item: String)?
+        private var committed: (session: String, generation: Int, sequence: Int, sources: Set<String>)?
         private var timeout: Task<Void, Never>?
         private var retryCount = 0
         private var recoveries = 0
@@ -143,10 +145,27 @@ struct DocumentWebView: UIViewRepresentable {
             do {
                 sequence += 1
                 pending = try RendererTransfer(view: current, session: session, generation: generation, sequence: sequence)
+                pendingSources = Set((current["turns"] as? [[String: Any]])?.compactMap { $0["id"] as? String }
+                    ?? [current["id"] as? String ?? ""])
                 ordinal = 0
                 dirty = false
                 retryCount = 0
                 send()
+            } catch { fail(.tooLarge) }
+        }
+
+        func publish(_ display: ConversationDisplay) {
+            guard conversationFingerprint != display.fingerprint else { return }
+            do {
+                let value = display.view
+                _ = try RendererTransfer(view: value, session: session.isEmpty ? "unbound" : session,
+                                         generation: generation, sequence: sequence + 1)
+                let scopeChanged = current?["id"] as? String != display.conversation.itemId
+                current = value
+                conversationFingerprint = display.fingerprint
+                if scopeChanged { resync() }
+                else if pending != nil { dirty = true }
+                else { start() }
             } catch { fail(.tooLarge) }
         }
 
@@ -216,7 +235,7 @@ struct DocumentWebView: UIViewRepresentable {
                 delivery = UUID()
                 if ordinal == pending.chunkCount + 1 {
                     // ACK proves React commit, not that a screen frame has been painted.
-                    committed = (session, generation, sequence, current?["id"] as? String ?? "")
+                    committed = (session, generation, sequence, pendingSources)
                     self.pending = nil
                     recoveries = 0
                     onError(nil)
@@ -231,7 +250,7 @@ struct DocumentWebView: UIViewRepresentable {
                       event["generation"] as? Int == committed.generation,
                       event["sequence"] as? Int == committed.sequence,
                       let action = event["action"] as? [String: Any],
-                      action["sourceId"] as? String == committed.item {
+                      let source = action["sourceId"] as? String, committed.sources.contains(source) {
                 if action["kind"] as? String == "copyCode",
                    let block = action["blockId"] as? String, block.utf8.count <= 256,
                    let text = action["text"] as? String, text.utf8.count <= RendererTransfer.payloadLimit {

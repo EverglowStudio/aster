@@ -25,7 +25,57 @@ pub struct DaemonConfig {
     pub socket: PathBuf,
     pub lan: Option<EndpointConfig>,
     pub cloud: Option<CloudConfig>,
+    #[serde(default)]
+    pub execution: Option<ExecutionConfig>,
     pub logging: LoggingConfig,
+}
+
+/// An explicitly provisioned, isolated Codex profile. Never derives Debug or
+/// falls back to the desktop executable, home, credentials, or working directory.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionConfig {
+    pub executable: PathBuf,
+    pub codex_home: PathBuf,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub config_overrides: Vec<String>,
+    #[serde(default = "request_timeout_ms")]
+    pub request_timeout_ms: u64,
+    #[serde(default = "shutdown_timeout_ms")]
+    pub shutdown_timeout_ms: u64,
+}
+
+fn request_timeout_ms() -> u64 {
+    60_000
+}
+fn shutdown_timeout_ms() -> u64 {
+    3_000
+}
+
+impl ExecutionConfig {
+    pub(crate) fn options(&self) -> Result<aster_codex::Options> {
+        if !self.executable.is_absolute()
+            || !self.executable.is_file()
+            || !self.codex_home.is_absolute()
+            || !self.codex_home.is_dir()
+            || !self.cwd.is_absolute()
+            || !self.cwd.is_dir()
+        {
+            return Err(invalid(
+                "execution requires an explicit executable and existing absolute home/cwd",
+            ));
+        }
+        let mut options = aster_codex::Options::new(self.cwd.clone());
+        options.executable = self.executable.clone();
+        options.codex_home = Some(self.codex_home.clone());
+        options.config_overrides = self.config_overrides.clone();
+        options.request_timeout = std::time::Duration::from_millis(self.request_timeout_ms);
+        options.shutdown_timeout = std::time::Duration::from_millis(self.shutdown_timeout_ms);
+        // The adapter applies its existing timeout/configuration bounds before
+        // spawning even the version probe. It never logs override contents.
+        Ok(options)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -34,7 +84,16 @@ pub struct ServerConfig {
     pub workspace: String,
     pub database_url_file: PathBuf,
     pub endpoint: EndpointConfig,
+    pub execution: Option<CloudExecutionConfig>,
     pub logging: LoggingConfig,
+}
+
+/// A single independently authenticated facts publisher; never a cloud executor.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudExecutionConfig {
+    pub execution_node_id: String,
+    pub publisher_token_file: PathBuf,
 }
 
 #[derive(Clone, Deserialize)]
@@ -118,6 +177,7 @@ pub struct CloudConfig {
     pub node_id: String,
     pub trusted_certificate_file: Option<PathBuf>,
     pub token_file: PathBuf,
+    pub publisher_token_file: Option<PathBuf>,
     /// Requires a numeric HTTP loopback origin; never used for LAN discovery.
     pub ssh_loopback: bool,
 }
@@ -179,7 +239,7 @@ pub(crate) fn read(path: &Path, maximum: usize) -> Result<Vec<u8>> {
 pub(crate) fn text(path: &Path, maximum: usize) -> Result<String> {
     String::from_utf8(read(path, maximum)?).map_err(|_| invalid("configuration must be UTF-8"))
 }
-fn token(path: &Path) -> Result<String> {
+pub(crate) fn token(path: &Path) -> Result<String> {
     Ok(text(path, 514)?.trim_end_matches(['\r', '\n']).into())
 }
 #[cfg(feature = "postgres")]

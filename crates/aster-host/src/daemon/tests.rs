@@ -48,6 +48,7 @@ impl Fixture {
                 },
             }),
             cloud: None,
+            execution: None,
             logging: LoggingConfig {
                 directory: root.join("logs"),
                 filter: "info".into(),

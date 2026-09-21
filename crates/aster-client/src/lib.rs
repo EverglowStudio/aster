@@ -2,6 +2,7 @@
 //! This crate contains no server runtime, PostgreSQL feature, or execution adapter.
 
 pub mod execution;
+pub mod outgoing;
 
 mod catalog;
 mod control;

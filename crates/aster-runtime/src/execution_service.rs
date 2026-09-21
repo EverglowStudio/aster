@@ -3,8 +3,8 @@
 use crate::execution::ExecutionHandle;
 use aster_client::{
     execution::{
-        ExecutionBackend, ExecutionState, MAX_EXECUTION_RESPONSE_BYTES, PendingRequest, command::*,
-        wire,
+        ExecutionBackend, ExecutionObservation, ExecutionState, MAX_EXECUTION_RESPONSE_BYTES,
+        PendingRequest, ReceiptChanges, ReceiptCursor, command::*, wire,
     },
     proto::aster::execution::v1 as pb,
 };
@@ -34,6 +34,16 @@ impl ExecutionBackend for ExecutionHandle {
     }
     fn requests(&self) -> BoxFuture<'_, Result<Vec<PendingRequest>>> {
         Box::pin(self.requests())
+    }
+    fn receipt_changes(
+        &self,
+        after: Option<ReceiptCursor>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<ReceiptChanges>> {
+        Box::pin(self.receipt_changes(after, limit))
+    }
+    fn observation(&self) -> BoxFuture<'_, Result<ExecutionObservation>> {
+        Box::pin(self.observation())
     }
     fn reconcile(&self, conversation_id: String) -> BoxFuture<'_, Result<()>> {
         Box::pin(self.reconcile(conversation_id))
@@ -76,6 +86,8 @@ impl ExecutionService {
             "Requests",
             "Reconcile",
             "Watch",
+            "ReceiptChanges",
+            "Observation",
         ] {
             router = router.with_route_limits(
                 &format!("/aster.execution.v1.ExecutionControl/{name}"),
@@ -188,6 +200,28 @@ impl pb::ExecutionControl for ExecutionService {
                 .collect::<Result<_>>()?,
             ..Default::default()
         }))
+    }
+    async fn receipt_changes(
+        &self,
+        _context: RequestContext,
+        request: ServiceRequest<'_, pb::ChangeReceipts>,
+    ) -> ServiceResult<pb::ReceiptChangesPage> {
+        let request = request.to_owned_message();
+        self.check(request.scope.into_option())?;
+        let after = request.after.into_option().map(wire::cursor).transpose()?;
+        Ok(Response::new(wire::encode_receipt_changes(
+            self.handle.receipt_changes(after, request.limit).await?,
+        )?))
+    }
+    async fn observation(
+        &self,
+        _context: RequestContext,
+        request: ServiceRequest<'_, pb::Scope>,
+    ) -> ServiceResult<pb::ExecutionObservation> {
+        self.check(Some(request.to_owned_message()))?;
+        Ok(Response::new(wire::encode_observation(
+            self.handle.observation().await?,
+        )?))
     }
     async fn reconcile(
         &self,

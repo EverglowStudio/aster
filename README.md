@@ -2,7 +2,7 @@
 
 AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
 
-This repository provides Rust document sessions in `crates/aster-core`, a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md), and a durable execution owner in [`aster-runtime`](crates/aster-runtime/README.md). It is not a complete Aster conversation product. The Apple app consumes standalone typed product FFI bindings for a read-only project/document library, local rendering and bounded reader recovery. Catalyst exposes a separate local source-control capability; phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface.
+This repository provides Rust document sessions in `crates/aster-core`, a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md), and a durable execution owner in [`aster-runtime`](crates/aster-runtime/README.md). The Apple app consumes standalone typed product FFI bindings for the project/document library, conversation output, execution controls and bounded reader recovery. Phones use the configured LAN/cloud route and persistent command queue; Catalyst also exposes local source control over the private Unix socket. Phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface. Supported scenarios and actual validation limits are recorded in the workspace.
 
 ## Selected text publication
 
@@ -24,7 +24,9 @@ The native [`aster-host`](crates/aster-host/README.md) provides an explicitly in
 
 Membership and causal Entries use the child turn's existing `User` or `Assistant` display label as their explicit name. Relations remain identified by typed metadata and canonical Item/Entry UUIDs; names do not determine conversation or turn identity.
 
-The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. Its execution owner persists a bounded command inbox, per-conversation dispatch ownership and each normalized event before publication. Exact replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the event digest until final publication. Reopening classifies uncertain external outcomes and requires explicit reconciliation without blindly resending commands. Close drains owned work and reaps the adapter. Remote host composition and Apple conversation controls remain separate work; the module makes no exactly-once external-effect claim.
+The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. Its execution owner persists a bounded command inbox, per-conversation dispatch ownership and each normalized event before publication. Exact replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the event digest until final publication. Reopening classifies uncertain external outcomes and requires explicit reconciliation without blindly resending commands. Close drains owned work and reaps the adapter. The native host mounts this owner on authenticated transports and publishes owner facts before acknowledging relay delivery; an acknowledgement is not execution success, and external effects are not claimed to be exactly once.
+
+Conversation bodies use format 2, while organization metadata remains version 1. Event identity, sequence and digest proofs are retained in segments of at most 4,096 events; this replaces the former 4,096-event limit for a whole turn. Text, projection, history and transaction budgets remain bounded. Body format 1 is rejected without migration or an automatic retry of its pending commands. Rebuild readers together with the daemon and provision a new library/profile when moving from that format. Streaming entry navigation resolves a stable entry ID in the reader's current projection; the existing opaque cursor API still rejects stale body versions.
 
 ## Document sessions
 
@@ -62,6 +64,14 @@ cargo check --locked --target wasm32-unknown-unknown
 ```
 
 Cargo configuration limits builds to two jobs, disables incremental compilation, and fetches Git dependencies through the Git CLI. Cross-repository validation and build-cache coordination belong to the workspace.
+
+Build the native execution daemon with the release profile for product runs:
+
+```sh
+cargo build --release --locked -p aster-host --bin aster-daemon
+```
+
+The unoptimized development/test profile is a different performance condition. Request and shutdown deadlines remain enforced in both profiles; a release result does not retroactively validate a failed development run. See the [host configuration](crates/aster-host/README.md) for explicit initialization, execution paths and authentication provisioning.
 
 Development conventions, architecture, plans, validation records, and cross-repository scripts are maintained in the workspace [documentation](https://github.com/EverglowStudio/weft-workspace/tree/main/docs) and [contribution instructions](https://github.com/EverglowStudio/weft-workspace/blob/main/AGENTS.md).
 

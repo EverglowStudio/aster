@@ -71,7 +71,7 @@ function block(value: unknown): Block {
   }
   if (kind === "tool") {
     keys(v, ["id", "kind", "text", "title", "state"]);
-    return { ...base, kind, title: label(v.title), state: oneOf(v.state, ["running", "complete", "error"]) };
+    return { ...base, kind, title: label(v.title), state: oneOf(v.state, ["running", "complete", "interrupted", "error"]) };
   }
   keys(v, ["id", "kind", "text"]);
   return { ...base, kind };
@@ -95,7 +95,7 @@ function turn(value: unknown): Turn {
   keys(v, ["id", "role", "label", "timestamp", "state", "body"]);
   return {
     id: id(v.id), role: oneOf(v.role, ["user", "assistant", "system"]), label: label(v.label),
-    timestamp: nullableLabel(v.timestamp), state: oneOf(v.state, ["streaming", "complete", "interrupted", "error"]),
+    timestamp: nullableLabel(v.timestamp), state: oneOf(v.state, ["pending", "streaming", "complete", "interrupted", "error"]),
     body: body(v.body),
   };
 }
@@ -103,7 +103,7 @@ function turn(value: unknown): Turn {
 function windowInfo(value: unknown): TurnWindow {
   const v = record(value);
   keys(v, ["start", "total", "before", "after"]);
-  return { start: integer(v.start), total: integer(v.total), before: nullableId(v.before), after: nullableId(v.after) };
+  return { start: integer(v.start), total: v.total === null ? null : integer(v.total), before: nullableId(v.before), after: nullableId(v.after) };
 }
 
 export function validateView(value: unknown): DisplayView {
@@ -119,8 +119,11 @@ export function validateView(value: unknown): DisplayView {
   unique(turns);
   const window = windowInfo(v.window);
   const end = window.start + turns.length;
-  if (!Number.isSafeInteger(end) || end > window.total || (window.start === 0) !== (window.before === null)
-    || (end === window.total) !== (window.after === null)) invalid();
+  if (!Number.isSafeInteger(end) || (window.start === 0) !== (window.before === null)) invalid();
+  if (window.total === null) {
+    // A native keyset page has no total or reverse cursor. Its controls stay native.
+    if (window.start !== 0 || window.before !== null || window.after !== null) invalid();
+  } else if (end > window.total || (end === window.total) !== (window.after === null)) invalid();
   const blockCount = turns.reduce((total, item) => total + (item.body.state === "ready" ? item.body.blocks.length : 0), 0);
   if (blockCount > LIMITS.blocks) limit();
   return { ...base, kind, window, turns };

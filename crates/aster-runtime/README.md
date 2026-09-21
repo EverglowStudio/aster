@@ -127,8 +127,9 @@ content, paths, answers, diagnostics or credentials.
 | One canonical command | 256 KiB; bounded serialization |
 | Identities per node/workspace | 100,000, including withdrawals |
 | Retained queued payloads | 64 MiB; released at dispatch or terminal rejection |
-| Publication intents | 128 / 64 MiB; SQL materializes one event at a time |
+| Publication intents | 128 / 64 MiB; SQL pages contain at most 32 rows within this existing byte ledger |
 | One SourceEvent | 8 MiB; consecutive sequence assigned in the intent transaction |
+| Private append batch | At most 32 original events / 32 changes and 8 MiB of encoded SourceEvents |
 | Document references per Send | 32 |
 
 Existing S08 body/event limits and S06 4 MiB frames / 16 MiB queues also apply.
@@ -158,6 +159,41 @@ as the saved intent; no unbounded retry loop is introduced.
    Normalization can depend on already observed blocks; the saved normalized
    event is the replay unit. Exact duplicates remain idempotent, changed contents
 conflict, and sequence gaps require the owner to replay missing durable events.
+
+The native worker batches only consecutive notifications that normalize to one
+`AppendText` each, for the same owned source and already existing entry/block
+identities. It retains the original events separately, including every event ID,
+source sequence, digest and receipt. No text deltas are merged into replacement
+events. The committed projection can be reused within this batch because those
+appends do not create or change entry/block structure. First observations, new
+blocks and all other changes use the original ordered publication path.
+
+A batch is staged in one SQL transaction. Each event checks the durable session
+sequence, duplicate identity and shared outbox quotas in that transaction; a
+failing suffix rolls the whole stage back. Body publication still uses the Core
+`publish_events` API and its original 32-step/256-mutation bounds. A separate SQL
+transaction ACKs each original outbox row and releases its budget. Recovery only
+groups adjacent append rows with the same item, command, source and strictly
+consecutive source sequences. Structure and terminal events remain boundaries.
+Replaying a committed batch preserves event receipts; lower-level body command
+boundaries and their command IDs may differ from singleton publication.
+
+The worker polls the existing cancellation-safe `Events::recv` once at a time;
+there is no second raw-event queue. It flushes at the batch count/byte bound, when
+no event is immediately ready, and before handling controls, RPC completions,
+requests, resolution, structural events or scheduling. During live ingestion,
+every bounded batch returns to the owner select loop; startup still settles the
+existing bounded outbox before accepting new work. Accepted appends stay owned until staging
+succeeds, including when a caller drops its observer. Owned finish stops/reaps
+the adapter, flushes those predecessors before control completion and queue
+drain, and retains the original typed failure if cleanup also fails. A failed
+stage is never reported as a successful publication.
+
+This reduces per-delta storage work; it does not guarantee a control response
+through arbitrary stdout backlog. Adapter capacity remains 256 events / 16 MiB,
+frames remain 4 MiB, and the original absolute RPC and write deadlines continue
+to apply while output is backpressured. A written peer response is not an owner
+receipt. A timed-out control remains unknown and is never automatically retried.
 
 Owners that schedule one write per wakeup can call `prepare_events` directly.
 `PreparedEvents::has_more` means the same durable batch must be prepared again

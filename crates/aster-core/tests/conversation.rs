@@ -1,5 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/receipt_segments.rs"]
+mod receipt_segments;
 mod support;
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -757,6 +759,189 @@ async fn unfinished_success_is_rejected_and_interruption_seals_partial_output() 
     f.owner.close().await.unwrap();
 }
 
+fn running_tool_observation(role: EntryRole) -> Entry {
+    Entry {
+        entry_id: format!("observed-{role:?}"),
+        source_item_id: Some("source-tool".into()),
+        role,
+        tool_call_id: Some("source-tool".into()),
+        status: TurnStatus::Running,
+        blocks: vec![Block {
+            block_id: "tool".into(),
+            content: BlockContent::Tool {
+                name: "commandExecution".into(),
+                status: TurnStatus::Running,
+                input: ItemBodyValue::Null,
+                output: "last observed output".into(),
+                result: ItemBodyValue::Null,
+            },
+        }],
+    }
+}
+
+#[tokio::test]
+async fn completed_turn_retains_running_tool_facts_without_allowing_more_events() {
+    let f = Fixture::open("sqlite::memory:").await;
+    let entries = vec![
+        running_tool_observation(EntryRole::Assistant),
+        running_tool_observation(EntryRole::Tool),
+        entry("answer", "final answer", TurnStatus::Completed),
+    ];
+    f.repo
+        .publish_events(
+            &f.key().item_id,
+            &[event(
+                1,
+                entries
+                    .iter()
+                    .cloned()
+                    .map(|entry| TurnChange::UpsertEntry { entry })
+                    .collect(),
+            )],
+        )
+        .await
+        .unwrap();
+    let terminal = event(
+        2,
+        vec![TurnChange::Finish {
+            status: TurnStatus::Completed,
+            error: None,
+        }],
+    );
+    let finished = f
+        .repo
+        .publish_events(&f.key().item_id, std::slice::from_ref(&terminal))
+        .await
+        .unwrap();
+    let body = ready(&finished.snapshot);
+    assert_eq!(body.status, TurnStatus::Completed);
+    assert_eq!(body.entries, entries);
+    assert_eq!(body.next_sequence, 3);
+    assert_eq!(
+        f.repo.read_turn(&f.key().item_id).await.unwrap(),
+        finished.snapshot
+    );
+    let duplicate = f
+        .repo
+        .publish_events(&f.key().item_id, &[terminal])
+        .await
+        .unwrap();
+    assert_eq!(duplicate.publication, Publication::AlreadyApplied);
+    assert_eq!(duplicate.snapshot, finished.snapshot);
+    assert!(matches!(
+        f.repo
+            .publish_events(
+                &f.key().item_id,
+                &[event(
+                    3,
+                    vec![TurnChange::AppendText {
+                        entry_id: entries[1].entry_id.clone(),
+                        block_id: "tool".into(),
+                        text: "late output".into(),
+                    }]
+                )]
+            )
+            .await,
+        Err(ConversationError::Terminal)
+    ));
+    assert_eq!(
+        f.repo.read_turn(&f.key().item_id).await.unwrap(),
+        finished.snapshot
+    );
+    // The entry and its tool block still have separate observed states. The
+    // existing rule forbidding a terminal entry with a running block remains.
+    let mut false_completion = entries[0].clone();
+    false_completion.status = TurnStatus::Completed;
+    assert!(matches!(
+        false_completion.validate(TurnRole::Assistant),
+        Err(ConversationError::Invalid("tool state"))
+    ));
+    let mut invalid = f.client.item_body_get(f.key().clone()).await.unwrap();
+    let Some(ItemBodyValue::Map(root)) = &mut invalid.structured else {
+        panic!("structured turn")
+    };
+    let Some(ItemBodyValue::List(entries)) = root.get_mut("entries") else {
+        panic!("turn entries")
+    };
+    let ItemBodyValue::Map(entry) = &mut entries[0] else {
+        panic!("tool entry")
+    };
+    entry.insert("status".into(), ItemBodyValue::Text("completed".into()));
+    assert!(matches!(
+        project_body(&finished.snapshot.record, &invalid),
+        Err(ConversationError::Invalid("tool state"))
+    ));
+    f.owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn completion_tool_exception_does_not_cover_text_thought_empty_or_mixed_entries() {
+    let tool = running_tool_observation(EntryRole::Assistant);
+    let mut text = entry("text", "unfinished", TurnStatus::Running);
+    text.tool_call_id = Some("claimed-call".into());
+    let mut thought = text.clone();
+    thought.blocks[0].content = BlockContent::Thought {
+        text: "unfinished thought".into(),
+    };
+    let mut empty = tool.clone();
+    empty.blocks.clear();
+    let mut mixed = tool.clone();
+    mixed.blocks.push(text.blocks[0].clone());
+    let mut uncorrelated = text.clone();
+    uncorrelated.tool_call_id = None;
+    let mut terminal_tool = tool.clone();
+    let BlockContent::Tool { status, .. } = &mut terminal_tool.blocks[0].content else {
+        panic!("tool block")
+    };
+    *status = TurnStatus::Completed;
+    for entry in [text, thought, empty, mixed, uncorrelated, terminal_tool] {
+        let f = Fixture::open("sqlite::memory:").await;
+        let prior = f
+            .repo
+            .publish_events(
+                &f.key().item_id,
+                &[event(1, vec![TurnChange::UpsertEntry { entry }])],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            f.repo
+                .publish_events(
+                    &f.key().item_id,
+                    &[event(
+                        2,
+                        vec![TurnChange::Finish {
+                            status: TurnStatus::Completed,
+                            error: None,
+                        }]
+                    )]
+                )
+                .await,
+            Err(ConversationError::Invalid("unfinished entry"))
+        ));
+        assert_eq!(
+            f.repo.read_turn(&f.key().item_id).await.unwrap(),
+            prior.snapshot
+        );
+        let mut invalid = f.client.item_body_get(f.key().clone()).await.unwrap();
+        let Some(ItemBodyValue::Map(root)) = &mut invalid.structured else {
+            panic!("structured turn")
+        };
+        root.insert("status".into(), ItemBodyValue::Text("completed".into()));
+        assert!(matches!(
+            project_body(&prior.snapshot.record, &invalid),
+            Err(ConversationError::Schema)
+        ));
+        f.owner.close().await.unwrap();
+    }
+    let mut missing_identity = tool;
+    missing_identity.tool_call_id = None;
+    assert!(matches!(
+        missing_identity.validate(TurnRole::Assistant),
+        Err(ConversationError::Invalid("tool state"))
+    ));
+}
+
 #[tokio::test]
 async fn entry_cursors_are_versioned_and_unknown_schema_is_never_overwritten() {
     let f = Fixture::open("sqlite::memory:").await;
@@ -1025,7 +1210,11 @@ async fn bounded_terminal_publication_resumes_exact_event_after_reopen() {
         panic!("root map")
     };
     assert_eq!(fields["next_sequence"], ItemBodyValue::Integer(2));
-    assert!(matches!(&fields["events"], ItemBodyValue::Map(events) if events.len() == 1));
+    let ItemBodyValue::Map(segments) = &fields["event_segments"] else {
+        panic!("receipt segments")
+    };
+    assert_eq!(segments.len(), 1);
+    assert!(matches!(&segments["1"], ItemBodyValue::Map(events) if events.len() == 1));
     assert_eq!(
         f.repo
             .entries(&key.item_id, None, 128)

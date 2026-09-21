@@ -1,10 +1,12 @@
 //! Portable conversation views and command observations over real Rust facts.
 mod catalog;
+mod command_runtime;
 mod commands;
 mod turn;
 mod types;
 
 pub use catalog::ConversationUi;
+pub use command_runtime::*;
 pub use commands::*;
 pub use turn::TurnReader;
 pub use types::*;

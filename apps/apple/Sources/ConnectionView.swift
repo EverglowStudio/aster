@@ -11,8 +11,12 @@ struct ConnectionView: View {
                 .font(.subheadline).accessibilityIdentifier("aster.connection.status")
             Text(model.lifecycle).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("aster.lifecycle")
-            if let error = model.connection?.error {
-                Text(error.message).font(.caption).foregroundStyle(.orange)
+            if let connection = model.connection, let error = connection.error {
+                if connection.phase == .connected {
+                    Text("Previous connection attempt: \(error.message)").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(error.message).font(.caption).foregroundStyle(.orange)
+                }
             }
             if let error = model.discoveryError { Text(error).font(.caption).foregroundStyle(.orange) }
             if let error = model.hostError { Text(error).font(.caption).foregroundStyle(.red) }

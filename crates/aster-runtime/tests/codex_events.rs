@@ -171,6 +171,96 @@ async fn actual_adapter_types_preserve_reasoning_parts_tool_results_and_final_re
 }
 
 #[tokio::test]
+async fn finish_only_completion_preserves_running_tool_observations_across_sql_reopen_and_replay() {
+    // Reduced from the real S16 terminal publication: a running command call
+    // and result, a completed final assistant entry, then only Finish(Completed).
+    // No tool completion or interrupt notification is invented for this trace.
+    let temp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}", temp.path().join("terminal.db").display());
+    let owner = Owner::open(&url).await.unwrap();
+    let (repo, record) = start(&owner).await;
+    let tool = json!({
+        "id": "observed-command", "type": "commandExecution", "status": "inProgress",
+        "command": "sleep 180", "cwd": "/synthetic", "commandActions": [], "aggregatedOutput": null
+    });
+    publish(&repo, &record, delivered(1, item_notification(tool, false))).await;
+    publish(
+        &repo,
+        &record,
+        delivered(
+            115,
+            item_notification(
+                json!({"id": "final-answer", "type": "agentMessage", "text": "S16-STEER-OK"}),
+                true,
+            ),
+        ),
+    )
+    .await;
+    let before = repo.read_turn(&record.key.item_id).await.unwrap();
+    let observed = projection(&before).entries.clone();
+    assert_eq!(observed.len(), 3);
+    assert!(observed[..2].iter().all(|entry| {
+        entry.status == TurnStatus::Running
+            && entry.tool_call_id.as_deref() == Some("observed-command")
+            && matches!(
+                &entry.blocks[0].content,
+                BlockContent::Tool {
+                    status: TurnStatus::Running,
+                    result: ItemBodyValue::Null,
+                    ..
+                }
+            )
+    }));
+    assert_eq!(observed[2].status, TurnStatus::Completed);
+    let terminal = normalize_event(
+        &record,
+        projection(&before),
+        3,
+        &delivered(119, turn_notification(vec![], "completed")),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        terminal.changes,
+        vec![TurnChange::Finish {
+            status: TurnStatus::Completed,
+            error: None,
+        }]
+    );
+    let finished = repo
+        .publish_events(&record.key.item_id, std::slice::from_ref(&terminal))
+        .await
+        .unwrap();
+    assert_eq!(projection(&finished.snapshot).status, TurnStatus::Completed);
+    assert_eq!(projection(&finished.snapshot).entries, observed);
+    assert_eq!(projection(&finished.snapshot).next_sequence, 4);
+    owner.close().await.unwrap();
+    drop(repo);
+    drop(owner);
+
+    let owner = Owner::open(&url).await.unwrap();
+    let repo = Conversations::for_owner(owner.clone(), "codex-normalization".into()).unwrap();
+    assert_eq!(
+        repo.read_turn(&record.key.item_id).await.unwrap(),
+        finished.snapshot
+    );
+    let duplicate = repo
+        .publish_events(&record.key.item_id, std::slice::from_ref(&terminal))
+        .await
+        .unwrap();
+    assert_eq!(duplicate.publication, Publication::AlreadyApplied);
+    assert_eq!(duplicate.snapshot, finished.snapshot);
+    let mut late = terminal;
+    late.sequence = 4;
+    late.event_id = "late-terminal".into();
+    assert!(matches!(
+        repo.publish_events(&record.key.item_id, &[late]).await,
+        Err(ConversationError::Terminal)
+    ));
+    owner.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn interruption_keeps_partial_tool_output_and_retry_errors_do_not_finish_turns() {
     let owner = Owner::open("sqlite::memory:").await.unwrap();
     let (repo, record) = start(&owner).await;

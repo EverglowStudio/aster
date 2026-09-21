@@ -115,8 +115,9 @@ fn reduce_events(
     events: &[SourceEvent],
     bounded: bool,
 ) -> ConversationResult<Reduction> {
-    // Four publication/cursor operations, plus space for the current receipt.
-    const CONTENT_LIMIT: usize = MAX_ITEM_BODY_MUTATIONS - 5;
+    // Publication markers and cursors consume four operations. Each event also
+    // reserves its receipt and, at a segment boundary, one segment creation.
+    const PUBLICATION_OPERATIONS: usize = 4;
     let mut result = Reduction::default();
     let mut steps = 0;
     for event in events {
@@ -152,9 +153,10 @@ fn reduce_events(
         if body.projection.status.is_terminal() {
             return Err(ConversationError::Terminal);
         }
-        if body.events.len() >= MAX_SOURCE_EVENTS {
-            return Err(ConversationError::Capacity);
-        }
+        let segment_start = receipt_segment_start(event.sequence);
+        let new_segment = event.sequence == segment_start;
+        let receipt_operations = 1 + usize::from(new_segment);
+        let content_limit = MAX_ITEM_BODY_MUTATIONS - PUBLICATION_OPERATIONS - receipt_operations;
         let mut cursor = body.pending_event.clone().unwrap_or(PendingEvent {
             event_id: event.event_id.clone(),
             receipt: receipt.clone(),
@@ -175,12 +177,12 @@ fn reduce_events(
                 &mut next,
                 &mut group,
             )?;
-            if group.len() > CONTENT_LIMIT {
+            if group.len() > content_limit {
                 return Err(ConversationError::Capacity);
             }
             if bounded
                 && (steps >= MAX_PUBLICATION_STEPS
-                    || result.mutations.len() + group.len() > CONTENT_LIMIT)
+                    || result.mutations.len() + group.len() > content_limit)
             {
                 body.pending_event = Some(cursor);
                 result.has_more = true;
@@ -194,8 +196,20 @@ fn reduce_events(
             }
         }
         if bounded {
+            if result.mutations.len() > content_limit {
+                body.pending_event = Some(cursor);
+                result.has_more = true;
+                return Ok(result);
+            }
+            if new_segment {
+                result.mutations.push(Mutation::MapSet {
+                    path: vec![key("event_segments")],
+                    key: segment_start.to_string(),
+                    value: Value::Map(Default::default()),
+                });
+            }
             result.mutations.push(Mutation::MapSet {
-                path: vec![key("events")],
+                path: vec![key("event_segments"), key(&segment_start.to_string())],
                 key: event.event_id.clone(),
                 value: encode_receipt(&receipt),
             });
@@ -223,12 +237,16 @@ fn reduce_step(
             return Err(ConversationError::Invalid("turn terminal status"));
         }
         if *status == TurnStatus::Completed
-            && projection.entries.iter().any(|e| !e.status.is_terminal())
+            && projection
+                .entries
+                .iter()
+                .any(|entry| !status.permits_entry_observation(entry))
         {
             return Err(ConversationError::Invalid("unfinished entry"));
         }
-        if let Some(index) = (cursor.next_entry..projection.entries.len())
-            .find(|&i| !projection.entries[i].status.is_terminal())
+        if *status != TurnStatus::Completed
+            && let Some(index) = (cursor.next_entry..projection.entries.len())
+                .find(|&i| !projection.entries[i].status.is_terminal())
         {
             let entry = &mut projection.entries[index];
             // Status is an enum field, not user text. Replacing only these scalar
@@ -387,8 +405,13 @@ fn reduce_change(
             if !status.is_terminal() {
                 return Err(ConversationError::Invalid("turn terminal status"));
             }
-            // reduce_step seals unfinished entries in bounded commands first.
-            if projection.entries.iter().any(|e| !e.status.is_terminal()) {
+            // Failed/interrupted turns were sealed in bounded commands. A
+            // completed turn preserves only the identified running tool facts.
+            if projection
+                .entries
+                .iter()
+                .any(|entry| !status.permits_entry_observation(entry))
+            {
                 return Err(ConversationError::Invalid("unfinished entry"));
             }
             mutations.push(Mutation::MapSet {

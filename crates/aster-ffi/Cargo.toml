@@ -30,3 +30,7 @@ serde_json.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 tempfile = "3"
+
+[target.'cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))'.dev-dependencies]
+aster-host = { path = "../aster-host" }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

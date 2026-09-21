@@ -1,6 +1,9 @@
-use crate::{Result, ServerConfig, control::wait, scope, unavailable};
+use crate::{Result, ServerConfig, control::wait, facts::Facts, scope, unavailable};
 use std::{net::SocketAddr, sync::Arc};
-use tokio::{net::TcpListener, sync::watch};
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, watch},
+};
 use weft_core::{CancellationToken, client::Client, peer::PeerService, rpc, service::Owner};
 
 /// A document/relay replica with its own PostgreSQL node identity and storage.
@@ -15,11 +18,41 @@ pub struct CloudServer {
 impl CloudServer {
     pub async fn initialize(config: &ServerConfig) -> Result<()> {
         scope(&config.workspace)?;
-        Owner::migrate(&config.database_url()?).await
+        let database = config.database_url()?;
+        Owner::migrate(&database).await?;
+        if let Some(execution) = &config.execution {
+            let target = Facts::target(&config.workspace, execution)?;
+            let owner = Owner::open(&database).await?;
+            let result = Facts::initialize(owner.clone(), target).await;
+            let closed = owner.close().await;
+            result.and(closed)?;
+        }
+        Ok(())
     }
 
     pub async fn open(config: ServerConfig) -> Result<Self> {
+        let (send, receive) = oneshot::channel();
+        tokio::spawn(async move {
+            if let Err(Ok(server)) = send.send(Self::open_inner(config).await) {
+                let _ = server.close().await;
+            }
+        });
+        receive
+            .await
+            .map_err(|_| unavailable("cloud startup worker stopped"))?
+    }
+    async fn open_inner(config: ServerConfig) -> Result<Self> {
         let scope = scope(&config.workspace)?;
+        let publisher = config
+            .execution
+            .as_ref()
+            .map(|execution| {
+                let target = Facts::target(&config.workspace, execution)?;
+                let token = crate::config::token(&execution.publisher_token_file)?;
+                aster_client::execution::facts::validate_publisher_token(&token)?;
+                Ok::<_, weft_core::ConnectError>((target, token))
+            })
+            .transpose()?;
         let access = config.endpoint.prepare(true)?;
         let database = config.database_url()?;
         let listener = TcpListener::bind(config.endpoint.listen)
@@ -36,10 +69,32 @@ impl CloudServer {
                 return Err(unavailable("cloud node identity unavailable"));
             }
         };
-        let service = rpc::configured_service(peer.register(rpc::router(rpc::Handler::Owner {
+        let facts = match publisher {
+            Some((target, token)) => match Facts::start(
+                owner.clone(),
+                target,
+                token,
+                peer.identity().service_generation,
+            )
+            .await
+            {
+                Ok(facts) => Some(facts),
+                Err(error) => {
+                    let _ = owner.close().await;
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
+        let router = peer.register(rpc::router(rpc::Handler::Owner {
             owner: owner.clone(),
             allow_proxy: false,
-        })));
+        }));
+        let router = match &facts {
+            Some(facts) => facts.register(router),
+            None => router,
+        };
+        let service = rpc::configured_service(router);
         let stop = CancellationToken::new();
         let (finished, done) = watch::channel(None);
         let cancellation = stop.clone();
@@ -63,13 +118,29 @@ impl CloudServer {
                     }
                 }
             };
-            let result = tokio::select! { biased;
-                result = &mut serving => result,
-                error = failure => {
-                    cancellation.cancel(); let _ = serving.await; Err(error)
-                },
-                _ = cancellation.cancelled() => serving.await,
+            let facts_failure = async {
+                match &facts {
+                    Some(facts) => wait(facts.done.clone())
+                        .await
+                        .and(Err(unavailable("execution facts stopped unexpectedly"))),
+                    None => futures::future::pending().await,
+                }
             };
+            let (mut result, served) = tokio::select! { biased;
+                result = &mut serving => (result, true),
+                error = failure => (Err(error), false),
+                error = facts_failure => (error, false),
+                _ = cancellation.cancelled() => (Ok(()), false),
+            };
+            // Close publisher admission and drain accepted facts before joining
+            // streaming responses or closing their shared platform storage.
+            cancellation.cancel();
+            if let Some(facts) = &facts {
+                result = result.and(facts.close().await);
+            }
+            if !served {
+                result = result.and(serving.await);
+            }
             let closed = owned.close().await;
             finished.send_replace(Some(result.and(closed)));
         });

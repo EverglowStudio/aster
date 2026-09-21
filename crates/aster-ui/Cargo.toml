@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+command-runtime-cloud-contracts = ["aster-host/postgres"]
+
 [dependencies]
 aster-core = { path = "../aster-core" }
 aster-client = { path = "../aster-client" }
@@ -19,3 +22,11 @@ tokio = { version = "1", features = ["sync", "macros"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 tempfile = "3"
+
+[target.'cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))'.dev-dependencies]
+aster-codex = { path = "../aster-codex" }
+aster-runtime = { path = "../aster-runtime" }
+aster-host = { path = "../aster-host" }
+weft-storage.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["net"] }

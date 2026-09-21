@@ -1,6 +1,18 @@
 //! Portable execution commands and clients. No process, queue, or database owner.
 pub mod command;
+pub mod facts;
+mod input;
+mod observation;
 pub mod wire;
+
+pub use facts::{
+    ExecutionFactsClient, FactsSignal, FactsSnapshot, OwnerDelivery, OwnerFact, OwnerFactChange,
+    OwnerFactsPage, PublisherEvent, PublisherLease, VolatileResponse,
+};
+pub use input::{input_not_ready, is_input_not_ready};
+pub use observation::{
+    DeliveryAcceptance, ExecutionObservation, MAX_RECEIPT_PAGE_BYTES, ReceiptChanges, ReceiptCursor,
+};
 
 use crate::proto::aster::execution::v1 as pb;
 use aster_codex_protocol::{ServerRequest, ServerRequestToken};
@@ -41,6 +53,12 @@ pub trait ExecutionBackend: Send + Sync {
     fn withdraw(&self, command: RelayCommand) -> BoxFuture<'_, Result<Withdrawal>>;
     fn query(&self, command_id: String) -> BoxFuture<'_, Result<Option<CommandReceipt>>>;
     fn page(&self, after: u64, limit: u32) -> BoxFuture<'_, Result<CommandPage>>;
+    fn receipt_changes(
+        &self,
+        after: Option<ReceiptCursor>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<ReceiptChanges>>;
+    fn observation(&self) -> BoxFuture<'_, Result<ExecutionObservation>>;
     fn requests(&self) -> BoxFuture<'_, Result<Vec<PendingRequest>>>;
     fn reconcile(&self, conversation_id: String) -> BoxFuture<'_, Result<()>>;
     fn changes(&self) -> BoxStream<'static, Result<ExecutionState>>;
@@ -228,6 +246,52 @@ impl ExecutionClient {
             }
         }
     }
+    pub async fn receipt_changes(
+        &self,
+        after: Option<ReceiptCursor>,
+        limit: u32,
+    ) -> Result<ReceiptChanges> {
+        wire::check_receipt_page(after.as_ref(), limit)?;
+        match &self.backend {
+            Backend::Direct(owner) => owner.receipt_changes(after, limit).await,
+            Backend::Connect(client) => {
+                self.call(client, async {
+                    let page = self
+                        .rpc(client)?
+                        .receipt_changes(pb::ChangeReceipts {
+                            scope: Some(wire::scope(&self.target)?).into(),
+                            after: after.clone().map(wire::encode_cursor).into(),
+                            limit,
+                            ..Default::default()
+                        })
+                        .await?
+                        .into_owned();
+                    let page = wire::receipt_changes(page)?;
+                    wire::check_changes(&page, after.as_ref(), limit)?;
+                    Ok(page)
+                })
+                .await
+            }
+        }
+    }
+
+    pub async fn observation(&self) -> Result<ExecutionObservation> {
+        match &self.backend {
+            Backend::Direct(owner) => owner.observation().await,
+            Backend::Connect(client) => {
+                self.call(client, async {
+                    wire::observation(
+                        self.rpc(client)?
+                            .observation(wire::scope(&self.target)?)
+                            .await?
+                            .into_owned(),
+                    )
+                })
+                .await
+            }
+        }
+    }
+
     pub async fn requests(&self) -> Result<Vec<PendingRequest>> {
         match &self.backend {
             Backend::Direct(owner) => owner.requests().await,

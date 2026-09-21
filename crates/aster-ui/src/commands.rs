@@ -45,14 +45,14 @@ pub struct CommandViewState {
 }
 
 /// Owns at most eight started UI calls. Dropped observers never cancel accepted work.
-struct Operations {
+pub(super) struct Operations {
     parent: CancellationToken,
     upstream: CancellationToken,
     gate: Mutex<bool>,
     permits: Arc<Semaphore>,
 }
 impl Operations {
-    fn new(parent: CancellationToken, upstream: CancellationToken) -> Arc<Self> {
+    pub(super) fn new(parent: CancellationToken, upstream: CancellationToken) -> Arc<Self> {
         Arc::new(Self {
             parent,
             upstream,
@@ -60,7 +60,7 @@ impl Operations {
             permits: Arc::new(Semaphore::new(MAX_UI_OPERATIONS)),
         })
     }
-    fn run<T: Send + 'static>(
+    pub(super) fn run<T: Send + 'static>(
         &self,
         operation: impl std::future::Future<Output = Result<T>> + Send + 'static,
     ) -> impl std::future::Future<Output = Result<T>> + '_ {
@@ -98,10 +98,10 @@ impl Operations {
     async fn cancelled(&self) {
         tokio::select! { _ = self.parent.cancelled() => {}, _ = self.upstream.cancelled() => {} }
     }
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         *self.gate.lock().unwrap() = true;
     }
-    async fn close(&self) -> Result<()> {
+    pub(super) async fn close(&self) -> Result<()> {
         self.stop();
         let _drained = self
             .permits
@@ -124,6 +124,13 @@ pub struct ConversationActions {
     closed: OnceLock<watch::Receiver<Option<Result<()>>>>,
 }
 impl ConversationActions {
+    /// Borrow the library-owned mobile queue without changing the S11 Unix API.
+    pub fn borrow_runtime(
+        runtime: Arc<crate::CommandRuntime>,
+    ) -> Result<Arc<crate::RuntimeActions>> {
+        crate::RuntimeActions::new(runtime)
+    }
+
     pub fn new(
         ui: Arc<ConversationUi>,
         execution: ExecutionClient,
@@ -529,7 +536,7 @@ impl ChangesObservation {
     }
 }
 
-fn preparation_write(error: aster_core::conversation::ConversationError) -> UiError {
+pub(super) fn preparation_write(error: aster_core::conversation::ConversationError) -> UiError {
     match error {
         aster_core::conversation::ConversationError::Platform(error) => UiError::write(error),
         error => domain(error),

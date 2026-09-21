@@ -1,5 +1,14 @@
 #![cfg(unix)]
 
+#[path = "support/execution_batching.rs"]
+mod execution_batching;
+#[path = "support/execution_observation.rs"]
+mod execution_observation;
+#[path = "support/execution_receipt_segments.rs"]
+mod execution_receipt_segments;
+#[path = "support/execution_input.rs"]
+mod input_not_ready;
+
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use aster_codex::{
@@ -337,6 +346,128 @@ async fn lan_and_relay_duplicates_dispatch_once_and_terminal_events_win_delayed_
         CommandStatus::Completed
     );
     fixture.owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn bounded_event_burst_publishes_every_delta_and_reopens_without_dispatch() {
+    let fixture = Fixture::new("event-burst").await;
+    let execution = fixture.open().await;
+    let handle = execution.handle();
+    let conversation = fixture.conversation("event-burst").await;
+    fixture.task(&handle, &conversation.item_id, "create").await;
+    let envelope = fixture
+        .send(&handle, &conversation.item_id, "burst", "quick")
+        .await;
+    let done = wait_status(&handle, "burst", CommandStatus::Completed).await;
+    assert_eq!(done.command_id, envelope.identity.command_id);
+    assert_eq!(done.digest, envelope.identity.digest);
+    assert!(done.failure.is_none());
+    assert!(!done.publication_pending);
+    assert_eq!(handle.accept(envelope.clone()).await.unwrap(), done);
+
+    let turns = fixture
+        .conversations
+        .turns(&conversation.item_id, String::new(), 16)
+        .await
+        .unwrap();
+    let assistants: Vec<_> = turns
+        .entries
+        .iter()
+        .filter(|turn| turn.record.role == TurnRole::Assistant)
+        .collect();
+    assert_eq!(assistants.len(), 1);
+    let item_id = assistants[0].record.key.item_id.clone();
+    let snapshot = fixture.conversations.read_turn(&item_id).await.unwrap();
+    let TurnContent::Ready(body) = &snapshot.content else {
+        panic!("ready burst transcript");
+    };
+    assert_eq!(body.status, TurnStatus::Completed);
+    assert!(body.error.is_none());
+    // Item start, every delta, item completion and turn completion must each
+    // survive normalization/publication. The final snapshot cannot hide loss.
+    assert_eq!(body.next_sequence, 300 + 4);
+    assert_eq!(body.entries.len(), 1);
+    assert_eq!(body.entries[0].status, TurnStatus::Completed);
+    assert_eq!(body.entries[0].blocks.len(), 1);
+    assert_eq!(
+        body.entries[0].blocks[0].content,
+        BlockContent::Text {
+            text: (0..300).map(|index| format!("{index:03};")).collect(),
+        }
+    );
+    let source = snapshot.record.source.as_ref().unwrap();
+    assert_eq!(Some(&source.thread_id), done.thread_id.as_ref());
+    assert_eq!(Some(&source.turn_id), done.turn_id.as_ref());
+    assert!(done.generation.is_some());
+    assert_no_pending_publication(&fixture.owner).await;
+
+    let close = execution.close().await.unwrap();
+    assert!(close.failure.is_none() && close.recovery_failure.is_none());
+    assert!(close.adapter.failure.is_none() && close.adapter.cleanup_failure.is_none());
+    assert!(close.adapter.reaped && !close.adapter.forced);
+    assert!(close.adapter.unresolved.is_empty());
+    assert_eq!(fixture.count("thread/start"), 1);
+    assert_eq!(fixture.count("turn/start"), 1);
+
+    let reopened = fixture.open().await;
+    let next = reopened.handle();
+    assert_eq!(next.query("burst").await.unwrap().unwrap(), done);
+    assert_eq!(next.accept(envelope).await.unwrap(), done);
+    assert_eq!(
+        fixture.conversations.read_turn(&item_id).await.unwrap(),
+        snapshot
+    );
+    assert_no_pending_publication(&fixture.owner).await;
+    let close = reopened.close().await.unwrap();
+    assert!(close.failure.is_none() && close.recovery_failure.is_none());
+    assert!(close.adapter.failure.is_none() && close.adapter.cleanup_failure.is_none());
+    assert!(close.adapter.reaped && !close.adapter.forced);
+    assert!(close.adapter.unresolved.is_empty());
+    assert_eq!(fixture.count("thread/start"), 1);
+    assert_eq!(fixture.count("turn/start"), 1);
+    assert_eq!(fixture.count("thread/resume"), 0);
+    assert_eq!(fixture.count("thread/read"), 0);
+    fixture.owner.close().await.unwrap();
+}
+
+async fn assert_no_pending_publication(owner: &Owner) {
+    use sea_orm::{
+        ConnectionTrait,
+        sea_query::{Alias, Query},
+    };
+
+    // Verify committed SQL, not just the public receipt or an in-memory watch.
+    owner
+        .storage(|store| {
+            Box::pin(async move {
+                let columns = ["event_count", "event_bytes", "pending_bytes"];
+                let query = Query::select()
+                    .columns(columns.map(Alias::new))
+                    .from(Alias::new("aster_execution_scope"))
+                    .to_owned();
+                let rows = store.connection().query_all(&query).await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(
+                    columns.map(|name| rows[0].try_get::<i64>("", name).unwrap()),
+                    [0; 3]
+                );
+                let query = Query::select()
+                    .column(Alias::new("id"))
+                    .from(Alias::new("aster_execution_outbox"))
+                    .to_owned();
+                assert!(
+                    store
+                        .connection()
+                        .query_all(&query)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -714,6 +845,14 @@ async fn missing_project_and_body_prefix_survive_reopen_without_dispatch() {
     .unwrap();
     wait_status(&handle, "send", CommandStatus::WaitingForInput).await;
     assert_eq!(fixture.count("turn/start"), 0);
+    assert!(
+        target_client
+            .item_body_get(key.clone())
+            .await
+            .unwrap()
+            .state
+            .selected
+    );
     let page = source
         .item_body_page(PageItemBody {
             key: key.clone(),
@@ -758,6 +897,14 @@ async fn missing_project_and_body_prefix_survive_reopen_without_dispatch() {
         CommandStatus::WaitingForInput
     );
     assert_eq!(fixture.count("turn/start"), 0);
+    assert!(
+        target_client
+            .item_body_get(key.clone())
+            .await
+            .unwrap()
+            .state
+            .selected
+    );
     target_client
         .item_body_import_many(ImportItemBody {
             key,

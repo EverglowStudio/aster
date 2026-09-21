@@ -140,6 +140,27 @@ pub(super) fn encode_receipt(receipt: &EventReceipt) -> Value {
     ])
 }
 
+/// Receipts have nonzero sequences, checked before decoding or reducing them.
+pub(super) fn receipt_segment_start(sequence: u64) -> u64 {
+    ((sequence - 1) / MAX_RECEIPT_SEGMENT_EVENTS as u64) * MAX_RECEIPT_SEGMENT_EVENTS as u64 + 1
+}
+
+fn encode_segments(events: &BTreeMap<String, EventReceipt>) -> Value {
+    let mut segments = BTreeMap::<String, BTreeMap<String, Value>>::new();
+    for (id, receipt) in events {
+        segments
+            .entry(receipt_segment_start(receipt.sequence).to_string())
+            .or_default()
+            .insert(id.clone(), encode_receipt(receipt));
+    }
+    Value::Map(
+        segments
+            .into_iter()
+            .map(|(start, receipts)| (start, Value::Map(receipts)))
+            .collect(),
+    )
+}
+
 pub(super) fn encode_pending(pending: &Option<PendingEvent>) -> Value {
     pending.as_ref().map_or(Value::Null, |pending| {
         map([
@@ -159,7 +180,7 @@ impl Body {
             ("pending_event", encode_pending(&self.pending_event)),
             (
                 "schema_version",
-                Value::Integer(CONVERSATION_SCHEMA_VERSION.into()),
+                Value::Integer(CONVERSATION_BODY_SCHEMA_VERSION.into()),
             ),
             (
                 "record_digest",
@@ -179,15 +200,7 @@ impl Body {
                 "entries",
                 Value::List(self.projection.entries.iter().map(encode_entry).collect()),
             ),
-            (
-                "events",
-                Value::Map(
-                    self.events
-                        .iter()
-                        .map(|(k, v)| (k.clone(), encode_receipt(v)))
-                        .collect(),
-                ),
-            ),
+            ("event_segments", encode_segments(&self.events)),
         ])
     }
 }
@@ -377,34 +390,63 @@ pub(super) fn decode_body(
     if !publication_ready(tree)? {
         return Ok(None);
     }
+    // The entire decoded tree shares one budget. Segments are a storage layout,
+    // not independently loaded pages or separately granted capacity.
+    tree.validate().map_err(structure_error)?;
     let fields = Fields::new(tree, 10)?;
-    if fields.integer("schema_version")? != u64::from(CONVERSATION_SCHEMA_VERSION)
+    if fields.integer("schema_version")? != u64::from(CONVERSATION_BODY_SCHEMA_VERSION)
         || fields.text("record_digest")? != digest(record)?
     {
         return Err(ConversationError::Schema);
     }
     let next_sequence = fields.integer("next_sequence")?;
-    let Value::Map(receipts) = fields.get("events")? else {
+    let Value::Map(segments) = fields.get("event_segments")? else {
         return Err(ConversationError::Schema);
     };
-    if receipts.len() > MAX_SOURCE_EVENTS || next_sequence != receipts.len() as u64 + 1 {
+    let event_count = next_sequence
+        .checked_sub(1)
+        .ok_or(ConversationError::Schema)?;
+    if segments.len() as u64 != event_count.div_ceil(MAX_RECEIPT_SEGMENT_EVENTS as u64) {
         return Err(ConversationError::Schema);
     }
     let mut events = BTreeMap::new();
     let mut sequences = BTreeSet::new();
-    for (event_id, value) in receipts {
-        id(event_id)?;
-        let fields = Fields::new(value, 2)?;
-        let sequence = fields.integer("sequence")?;
-        let digest = fields.text("digest")?.to_owned();
-        if sequence == 0
-            || sequence >= next_sequence
-            || !sequences.insert(sequence)
-            || !is_digest(&digest)
+    for (segment, value) in segments {
+        let start: u64 = segment.parse().map_err(|_| ConversationError::Schema)?;
+        if start == 0
+            || start >= next_sequence
+            || start != receipt_segment_start(start)
+            || *segment != start.to_string()
         {
             return Err(ConversationError::Schema);
         }
-        events.insert(event_id.clone(), EventReceipt { sequence, digest });
+        let Value::Map(receipts) = value else {
+            return Err(ConversationError::Schema);
+        };
+        // Every earlier segment is full; only the final segment may be partial.
+        let expected = (next_sequence - start).min(MAX_RECEIPT_SEGMENT_EVENTS as u64);
+        if receipts.len() as u64 != expected {
+            return Err(ConversationError::Schema);
+        }
+        for (event_id, value) in receipts {
+            id(event_id)?;
+            let fields = Fields::new(value, 2)?;
+            let sequence = fields.integer("sequence")?;
+            let digest = fields.text("digest")?.to_owned();
+            if sequence < start
+                || sequence >= start + expected
+                || !sequences.insert(sequence)
+                || !is_digest(&digest)
+                || events
+                    .insert(event_id.clone(), EventReceipt { sequence, digest })
+                    .is_some()
+            {
+                return Err(ConversationError::Schema);
+            }
+        }
+    }
+    if events.len() as u64 != event_count {
+        return Err(ConversationError::Schema);
     }
     let entries = fields.list("entries")?;
     if entries.len() > MAX_TURN_ENTRIES {
@@ -454,7 +496,10 @@ pub(super) fn decode_body(
         }
     };
     if !is_digest(&initial_digest)
-        || (status.is_terminal() && entries.iter().any(|e| !e.status.is_terminal()))
+        || (status.is_terminal()
+            && entries
+                .iter()
+                .any(|entry| !status.permits_entry_observation(entry)))
         || (record.role == TurnRole::User
             && (status != TurnStatus::Completed || !events.is_empty()))
     {
@@ -505,10 +550,10 @@ fn publication_ready(tree: &Value) -> ConversationResult<bool> {
             | ("record_digest" | "initial_digest" | "status", Value::Text(_))
             | ("error", Value::Text(_) | Value::Null)
             | ("entries", Value::List(_))
-            | ("events", Value::Map(_))
+            | ("event_segments", Value::Map(_))
             | ("pending_event", Value::Map(_) | Value::Null) => true,
             ("schema_version", Value::Integer(version)) => {
-                *version == i64::from(CONVERSATION_SCHEMA_VERSION)
+                *version == i64::from(CONVERSATION_BODY_SCHEMA_VERSION)
             }
             ("next_sequence", Value::Integer(sequence)) => *sequence > 0,
             _ => false,

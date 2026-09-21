@@ -28,6 +28,7 @@ impl Fixture {
             socket: directory.path().join("ipc.sock"),
             lan: None,
             cloud: None,
+            execution: None,
             logging: LoggingConfig {
                 directory: directory.path().join("logs"),
                 filter: "info".into(),

@@ -4,7 +4,7 @@ import { CodeBlock, SafeMarkdown } from "./Markdown.tsx";
 import type { Block, Body, ConversationView, DisplayAction, Turn } from "./protocol.ts";
 import { useScrollRetention } from "./scroll.ts";
 
-const STATE_LABELS = { streaming: "Writing", complete: "Complete", interrupted: "Stopped", error: "Needs attention" };
+const STATE_LABELS = { pending: "Body pending", streaming: "Writing", complete: "Complete", interrupted: "Stopped", error: "Needs attention" };
 
 function AsterMark() {
   return <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2v20M3.34 7l17.32 10M3.34 17 20.66 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>;
@@ -21,7 +21,7 @@ const ContentBlock = memo(function ContentBlock({ block, sourceId, onAction }: {
             <summary>
               <span className={`state-dot ${block.state}`} aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{block.title}</span>
-              <span className="tool-state">{block.state === "running" ? "Running" : block.state === "error" ? "Failed" : "Done"}</span>
+              <span className="tool-state">{block.state === "running" ? "Running" : block.state === "error" ? "Failed" : block.state === "interrupted" ? "Stopped" : "Done"}</span>
               <span className="tool-chevron" aria-hidden="true">›</span>
             </summary>
             <pre tabIndex={0}>{block.text || "No output."}</pre>
@@ -102,7 +102,9 @@ export function Renderer({ store }: { store: RendererStore }) {
                     {view.turns.length ? <div className="turn-list">{view.turns.map((turn) => <TurnContent key={turn.id} turn={turn} onAction={onAction} />)}</div>
                       : <p className="empty-state">No messages yet.</p>}
                     <WindowButton view={view} direction="after" onAction={onAction} />
-                    {view.turns.length ? <p className="window-caption">{view.window.start + 1}–{view.window.start + view.turns.length} of {view.window.total} messages</p> : null}
+                    {view.turns.length ? <p className="window-caption">{view.window.total === null
+                      ? `${view.turns.length} messages in this window · use native controls for more`
+                      : `${view.window.start + 1}–${view.window.start + view.turns.length} of ${view.window.total} messages`}</p> : null}
                   </>
                 )}
               </>

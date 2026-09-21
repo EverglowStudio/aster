@@ -12,9 +12,15 @@ service ExecutionControl {
   rpc Requests(Scope) returns (RequestsPage);
   rpc Reconcile(Conversation) returns (Empty);
   rpc Watch(Scope) returns (stream State);
+  rpc ReceiptChanges(ChangeReceipts) returns (ReceiptChangesPage);
+  rpc Observation(Scope) returns (ExecutionObservation);
 }
 message Scope { string workspace = 1; string node = 2; }
 message Empty {}
+// Canonical empty FailedPrecondition detail: the input is not ready and this
+// attempt did not create an execution receipt. Retry the original envelope;
+// this is not permission to ACK a relay delivery or replace its target.
+message InputNotReady {}
 message Identity {
   Scope scope = 1;
   string command_id = 2;
@@ -65,3 +71,76 @@ message PendingRequest {
   bool responding = 4;
 }
 message RequestsPage { repeated PendingRequest entries = 1; }
+
+// Current receipt rows ordered by (revision, command_id), not an event journal.
+message ReceiptCursor { uint64 revision = 1; string command_id = 2; }
+message ChangeReceipts { Scope scope = 1; ReceiptCursor after = 2; uint32 limit = 3; }
+message ReceiptChangesPage { repeated Receipt entries = 1; ReceiptCursor through = 2; bool has_more = 3; }
+message ExecutionObservation {
+  uint64 incarnation_revision = 1;
+  string generation = 2;
+  State state = 3;
+  repeated PendingRequest requests = 4;
+}
+
+// Cloud projection only. Reader authentication does not grant publishing rights.
+// Publisher, SourceCursor, Publish, PublishObservation and CompleteResponse require
+// x-aster-execution-publisher. The host pins the execution scope and node.
+service ExecutionFacts {
+  rpc Query(QueryCommand) returns (OptionalOwnerFact);
+  rpc FactsChanges(PageCommands) returns (OwnerFactsPage);
+  rpc Snapshot(Scope) returns (FactsSnapshot);
+  rpc Watch(Scope) returns (stream FactsSignal);
+  // Reader-authenticated, volatile only. Never enqueue the answer in durable relay.
+  // Success is the original owner receipt after its normal fact publication.
+  rpc Respond(SubmitCommand) returns (Receipt);
+  // Holding this stream holds the volatile publisher guard. Leases also expire
+  // after 30 seconds without SourceCursor; an expired lease cannot be renewed.
+  rpc Publisher(OpenPublisher) returns (stream PublisherEvent);
+  // Small authenticated renewal, independent of potentially large live content.
+  rpc SourceCursor(PublisherSession) returns (.aster.execution.v1.SourceCursor);
+  rpc Publish(PublishFacts) returns (.aster.execution.v1.SourceCursor);
+  rpc PublishObservation(PublishLive) returns (Empty);
+  // Completes only an outstanding delivery in this exact active publisher lease.
+  rpc CompleteResponse(ResponseCompletion) returns (Empty);
+}
+message OwnerFact { Receipt receipt = 1; Withdrawal withdrawal = 2; }
+message OptionalOwnerFact { OwnerFact fact = 1; }
+message OwnerFactChange { uint64 revision = 1; OwnerFact fact = 2; }
+message OwnerFactsPage { repeated OwnerFactChange entries = 1; uint64 through = 2; bool has_more = 3; }
+message FactsSnapshot { uint64 revision = 1; ReceiptCursor source_cursor = 2; ExecutionObservation live = 3; }
+message FactsSignal { uint64 revision = 1; uint64 live_revision = 2; }
+message OpenPublisher { Scope scope = 1; uint64 incarnation_revision = 2; string generation = 3; }
+message PublisherLease {
+  string token = 1;
+  uint64 incarnation_revision = 2;
+  string generation = 3;
+  ReceiptCursor source_cursor = 4;
+}
+message PublisherSession { Scope scope = 1; PublisherLease lease = 2; }
+// The first event is Lease; subsequent events are one-shot volatile answers.
+// At most four answers (each canonical payload <=256 KiB) may be outstanding.
+// Disconnect, expiration, replacement and close discard pending answers. No replay.
+message PublisherEvent {
+  oneof event { PublisherLease lease = 1; VolatileResponse response = 2; }
+}
+message VolatileResponse { uint64 delivery_id = 1; SubmitCommand envelope = 2; }
+message ResponseCompletion {
+  PublisherSession session = 1;
+  uint64 delivery_id = 2;
+  // Error codes only: arbitrary diagnostics/details may contain an answer.
+  oneof result { Receipt receipt = 3; string error_code = 4; }
+}
+message SourceCursor { ReceiptCursor cursor = 1; }
+message OwnerDelivery {
+  Identity identity = 1;
+  uint64 relay_revision = 2;
+  oneof result { Receipt command = 3; Withdrawal withdrawal = 4; }
+}
+message PublishFacts {
+  PublisherSession session = 1;
+  ReceiptCursor after = 2;
+  ReceiptChangesPage page = 3;
+  repeated OwnerDelivery deliveries = 4;
+}
+message PublishLive { PublisherSession session = 1; ExecutionObservation observation = 2; }

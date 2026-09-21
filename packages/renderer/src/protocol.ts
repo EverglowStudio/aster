@@ -21,7 +21,7 @@ export interface Appearance {
 export type Block =
   | { id: string; kind: "markdown" | "text"; text: string }
   | { id: string; kind: "code"; text: string; language: string }
-  | { id: string; kind: "tool"; text: string; title: string; state: "running" | "complete" | "error" };
+  | { id: string; kind: "tool"; text: string; title: string; state: "running" | "complete" | "interrupted" | "error" };
 
 export type Body =
   | { state: "ready"; blocks: readonly Block[] }
@@ -32,13 +32,13 @@ export interface Turn {
   role: "user" | "assistant" | "system";
   label: string;
   timestamp: string | null;
-  state: "streaming" | "complete" | "interrupted" | "error";
+  state: "pending" | "streaming" | "complete" | "interrupted" | "error";
   body: Body;
 }
 
 export interface TurnWindow {
   start: number;
-  total: number;
+  total: number | null;
   before: string | null;
   after: string | null;
 }

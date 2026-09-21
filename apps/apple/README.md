@@ -1,5 +1,9 @@
 # Aster Apple document product
 
+The independent [conversation consumer source and central contracts](Contracts/README.md)
+are prepared for S14 integration. Their presence is not an Apple runtime or remote
+Codex acceptance result; the document product below retains its S13 behavior.
+
 The Tuist app uses native project/document navigation, connection status and Mac source controls. Documents are read only on both reading surfaces. The iPhone owns a private Rust SQLite replica; Catalyst reads the daemon over Rust Connect Unix IPC. The local S12 renderer supplies Markdown, plain text, selection and code-copy display in WKWebView. No TypeScript business state, document editor, Codex controls or sample documents are included.
 
 ## Native toolbar controls

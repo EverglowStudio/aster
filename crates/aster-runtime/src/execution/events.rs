@@ -1,5 +1,8 @@
 use aster_codex::{Event, protocol::*};
-use aster_core::conversation::{SourceEvent, SourceTurn, TurnContent, TurnRecord};
+use aster_core::conversation::{
+    MAX_EVENT_BATCH, MAX_PUBLICATION_STEPS, SourceEvent, SourceTurn, TurnChange, TurnContent,
+    TurnProjection, TurnRecord,
+};
 use weft_core::ConnectError;
 
 use super::{
@@ -9,11 +12,102 @@ use super::{
 use crate::{
     codex_events::normalize_event,
     command::*,
-    persistence::{decode, receipt, session},
+    persistence::{append_only, decode, receipt, session},
 };
+
+/// Only normalized appends are retained here, never raw adapter notifications.
+/// Entry/block structure stays unchanged throughout this bounded batch, so the
+/// original normalizer can use one committed projection without losing deltas.
+pub(super) struct AppendBatch {
+    session: session::Model,
+    record: TurnRecord,
+    current: TurnProjection,
+    events: Vec<SourceEvent>,
+    bytes: usize,
+}
+
+impl AppendBatch {
+    fn accepts(&self, event: &Event) -> bool {
+        let Event::Notification { notification, .. } = event else {
+            return false;
+        };
+        matches!(
+            notification,
+            Notification::AgentMessageDelta(_)
+                | Notification::ReasoningTextDelta(_)
+                | Notification::ReasoningSummaryDelta(_)
+                | Notification::PlanDelta(_)
+                | Notification::CommandOutputDelta(_)
+                | Notification::FileChangeOutputDelta(_)
+        ) && event_source(notification)
+            == self
+                .record
+                .source
+                .as_ref()
+                .map(|source| (source.thread_id.as_str(), source.turn_id.as_str()))
+    }
+
+    fn push(&mut self, source: SourceEvent) -> Result<bool> {
+        let [
+            TurnChange::AppendText {
+                entry_id, block_id, ..
+            },
+        ] = source.changes.as_slice()
+        else {
+            return Ok(false);
+        };
+        if !self.current.entries.iter().any(|entry| {
+            entry.entry_id == *entry_id
+                && entry.blocks.iter().any(|block| block.block_id == *block_id)
+        }) {
+            return Ok(false);
+        }
+        let bytes =
+            bounded_encode(&source, weft_core::items::MAX_ITEM_BODY_PROJECTION_BYTES)?.len();
+        if self.full() || self.bytes + bytes > weft_core::items::MAX_ITEM_BODY_PROJECTION_BYTES {
+            return Ok(false);
+        }
+        self.bytes += bytes;
+        self.events.push(source);
+        Ok(true)
+    }
+
+    fn full(&self) -> bool {
+        self.events.len() >= MAX_EVENT_BATCH.min(MAX_PUBLICATION_STEPS)
+    }
+}
 
 impl Worker {
     pub async fn event(&mut self, event: Event) -> Result<()> {
+        if let Some(batch) = &mut self.append_batch {
+            let appended = if event.generation() == self.codex.generation() && batch.accepts(&event)
+            {
+                let sequence = batch
+                    .current
+                    .next_sequence
+                    .checked_add(batch.events.len() as u64)
+                    .ok_or_else(capacity)?;
+                normalize_event(&batch.record, &batch.current, sequence, &event)
+                    .map_err(conversation_error)
+                    .and_then(|source| source.map_or(Ok(false), |source| batch.push(source)))
+            } else {
+                Ok(false)
+            };
+            match appended {
+                Ok(true) => {
+                    if batch.full() {
+                        self.flush_appends().await?;
+                    }
+                    return Ok(());
+                }
+                Ok(false) => self.flush_appends().await?,
+                Err(error) => {
+                    // Keep accepted predecessors owned by finish, together with
+                    // the original typed failure from this notification.
+                    return Err(error);
+                }
+            }
+        }
         if event.generation() != self.codex.generation() {
             return Ok(());
         }
@@ -215,7 +309,8 @@ impl Worker {
         event: &Event,
         readback: bool,
     ) -> Result<()> {
-        // No newer event is normalized until every older saved intent is ACKed.
+        self.flush_appends().await?;
+        // A new batch starts only after every older saved intent is ACKed.
         // This also handles a crash after the body transaction committed but
         // before deletion of its outbox row.
         self.publish_pending().await?;
@@ -243,26 +338,88 @@ impl Worker {
         let terminal = terminal_status(event);
         let mut session = session.clone();
         session.assistant_item_id = Some(record.key.item_id.clone());
+        if !readback && append_only(&source) {
+            let mut batch = AppendBatch {
+                session,
+                record: record.clone(),
+                current,
+                events: Vec::new(),
+                bytes: 0,
+            };
+            if batch.accepts(event) && batch.push(source.clone())? {
+                self.append_batch = Some(batch);
+                return Ok(());
+            }
+            session = batch.session;
+        }
         self.repository
             .stage_event(&session, &source, terminal)
             .await?;
         self.publish_pending().await
     }
 
+    pub(super) async fn flush_appends(&mut self) -> Result<()> {
+        if let Some(batch) = &self.append_batch {
+            // Retain the exact normalized events until the stage transaction
+            // succeeds. On failure, owned finish retries these same identities;
+            // once staged, the existing durable outbox owns every replay.
+            self.repository
+                .stage_events(&batch.session, &batch.events, None)
+                .await?;
+            self.append_batch = None;
+            self.publish_pending().await?;
+        }
+        Ok(())
+    }
+
     pub async fn publish_pending(&mut self) -> Result<()> {
-        // At most one bounded event body is materialized by each SQL read.
-        // MutateItemBody owns a separate transaction from stage_event/published.
+        // SQL pages retain the original outbox count/byte limits. Only adjacent
+        // appends for the same source share a bounded body publication and ACK.
         for _ in 0..MAX_PUBLICATIONS {
-            let Some(intent) = self.repository.publications().await?.into_iter().next() else {
+            let intents = self.repository.publications().await?;
+            let Some(intent) = intents.first() else {
                 return Ok(());
             };
             let source: SourceEvent = decode(&intent.event)?;
+            let mut sources = vec![source];
+            let mut ids = vec![intent.id.clone()];
+            let mut bytes = intent.event.len();
+            if intent.terminal_status.is_none() && append_only(&sources[0]) {
+                for next in intents.iter().skip(1) {
+                    if next.item_id != intent.item_id
+                        || next.command_key != intent.command_key
+                        || next.conversation_id != intent.conversation_id
+                        || next.terminal_status.is_some()
+                        || sources.len() >= MAX_EVENT_BATCH.min(MAX_PUBLICATION_STEPS)
+                        || bytes + next.event.len()
+                            > weft_core::items::MAX_ITEM_BODY_PROJECTION_BYTES
+                    {
+                        break;
+                    }
+                    let next_source: SourceEvent = decode(&next.event)?;
+                    let previous = sources.last().ok_or_else(schema)?;
+                    if !append_only(&next_source)
+                        || next_source.source != previous.source
+                        || previous.sequence.checked_add(1) != Some(next_source.sequence)
+                    {
+                        break;
+                    }
+                    bytes += next.event.len();
+                    sources.push(next_source);
+                    ids.push(next.id.clone());
+                }
+            }
             self.conversations
-                .publish_events(&intent.item_id, std::slice::from_ref(&source))
+                .publish_events(&intent.item_id, &sources)
                 .await
                 .map_err(conversation_error)?;
-            self.repository.published(&intent.id).await?;
+            if ids.len() == 1 {
+                self.repository.published(&ids[0]).await?;
+            } else {
+                self.repository.published_events(&ids).await?;
+            }
             if intent.terminal_status.is_some() {
+                let source = &sources[0];
                 let tokens: Vec<_> = self
                     .requests
                     .iter()

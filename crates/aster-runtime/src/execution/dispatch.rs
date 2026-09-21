@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
+use aster_client::execution::input_not_ready;
 use aster_codex::{CallError, Outcome, TurnTarget, protocol::*};
 use aster_core::conversation::{
     BlockContent, Conversation, ConversationError, TurnContent, TurnRole, TurnStatus as BodyStatus,
 };
 use tokio::sync::oneshot;
-use weft_core::{ConnectError, ErrorCode};
+use weft_core::{ConnectError, ErrorCode, items::SelectItemBody};
 
 use super::{
     MAX_ACTIVE_CONVERSATIONS,
@@ -81,7 +82,8 @@ impl Worker {
         let input = if let Some(input) = envelope.payload.command.input() {
             match self.input(&envelope.payload.conversation_id, input).await? {
                 Input::Ready(text) => Some(text),
-                _ => {
+                Input::Wait => return Err(input_not_ready()),
+                Input::Invalid => {
                     return self
                         .repository
                         .reject(envelope, CommandFailure::InvalidInput)
@@ -407,6 +409,25 @@ impl Worker {
             || snapshot.record.input_digest.as_ref() != Some(&reference.text_digest)
         {
             return Ok(Input::Invalid);
+        }
+        if !snapshot.state.selected {
+            // Organization can arrive before this immutable user body. Select
+            // only the validated input key so the existing body sync can fetch
+            // it; readiness still requires the exact version and digest below.
+            match self
+                .repository
+                .owner
+                .item_body_select(SelectItemBody {
+                    key: snapshot.record.key.clone(),
+                    selected: true,
+                })
+                .await
+            {
+                Ok(_) => {}
+                Err(error) if storage_failure(&error) => return Err(error),
+                Err(error) if error.code == ErrorCode::NotFound => return Ok(Input::Wait),
+                Err(_) => return Ok(Input::Invalid),
+            }
         }
         let body = match snapshot.content {
             TurnContent::Ready(body) => body,

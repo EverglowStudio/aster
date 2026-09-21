@@ -24,6 +24,18 @@ not historical bodies. Stable Item/entry/block IDs survive page and text updates
 without changing the current page. The active window stays at its entry offset
 across append-only source updates.
 
+For live Next navigation, pass the displayed page's last stable entry ID to
+`page_after_entry(entry_id, limit)`. The same bounded request queue resolves its
+successor against the reader's current complete projection in one actor step;
+it does not require the captured body's version. Repeating an anchor selects the
+same successor window, and later deltas/appends retain that window's offset.
+`NotFound` (missing anchor) and `OutOfRange` (no successor) leave the page unchanged.
+Loading/`Preparing` returns `FailedPrecondition`, unavailable bodies return
+`Unavailable`, and closed readers retain the existing closed error. First remains
+`page(None, limit)`; explicit cursor requests retain their strict version check.
+Apple captures the original reader and its generation with the entry ID, discarding
+requests and results from a replaced reader without forwarding them to its replacement.
+
 `Unavailable(NotLoaded/AwaitingInitialization)` is separate from `Preparing` and
 a ready page. S08 still validates the complete body: a Weft `Ready`/zero-pending
 raw prefix is not necessarily a completed Aster publication. Unsupported schemas

@@ -1,4 +1,4 @@
-//! Native document hosts. The Apple-facing client lives in `aster-client`.
+//! Native document and execution hosts. Apple consumes `aster-client` only.
 #![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 
 #[cfg(target_os = "macos")]
@@ -7,13 +7,18 @@ pub mod cli;
 mod config;
 mod control;
 mod daemon;
+mod execution;
+#[cfg(any(feature = "postgres", test))]
+mod facts;
 mod lease;
+mod outbound;
 mod registration;
 #[cfg(feature = "postgres")]
 mod server;
 
 pub use config::{
-    CloudConfig, DaemonConfig, EndpointConfig, LoggingConfig, NetworkAccess, ServerConfig,
+    CloudConfig, CloudExecutionConfig, DaemonConfig, EndpointConfig, ExecutionConfig,
+    LoggingConfig, NetworkAccess, ServerConfig,
 };
 pub use daemon::{Daemon, DaemonAddress};
 #[cfg(feature = "postgres")]

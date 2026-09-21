@@ -1,4 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
+#[path = "support/entry_navigation.rs"]
+mod entry_navigation;
 #[path = "../../aster-core/tests/support/mod.rs"]
 mod support;
 use aster_core::conversation::*;
@@ -183,7 +185,9 @@ async fn late_input_body_and_ready_raw_prefix_stay_unavailable_or_preparing_in_t
         )
     })
     .await;
+    entry_navigation::assert_anchor_error(&reader, "unavailable-anchor", "Unavailable").await;
     reader.close().await.unwrap();
+    entry_navigation::assert_anchor_error(&reader, "unavailable-anchor", "Closed").await;
 
     // Selection creates an uninitialized Store row before the new reader starts.
     let reader = ui
@@ -209,6 +213,7 @@ async fn late_input_body_and_ready_raw_prefix_stay_unavailable_or_preparing_in_t
     })
     .await;
     assert_eq!(awaiting.body.as_ref(), Some(&selected.state));
+    entry_navigation::assert_anchor_error(&reader, "unavailable-anchor", "Unavailable").await;
     let page = source
         .item_body_page(PageItemBody {
             key: input.turn.snapshot.record.key.clone(),
@@ -234,6 +239,12 @@ async fn late_input_body_and_ready_raw_prefix_stay_unavailable_or_preparing_in_t
         if index == 0 {
             eprintln!("late body: waiting for Preparing after the first raw batch");
             let state = next(&reader, |v| v.content == BodyContent::Preparing).await;
+            entry_navigation::assert_anchor_error(
+                &reader,
+                "preparing-anchor",
+                "FailedPrecondition",
+            )
+            .await;
             assert_eq!(
                 state.body.unwrap().availability,
                 ItemBodyAvailability::Ready

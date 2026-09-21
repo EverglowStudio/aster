@@ -1,4 +1,7 @@
 //! Typed conversation projections. Bodies never cross the binding as JSON strings.
+mod durable;
+pub use durable::*;
+
 use crate::{DocumentErrorInfo, DocumentIdentity, DocumentPeerVersion, DocumentPhase};
 use aster_client::execution::command;
 use aster_core::conversation as core;

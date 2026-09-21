@@ -11,8 +11,13 @@ use weft_core::{
     items::{ItemBodySnapshot, SelectItemBody},
 };
 
+enum PageTarget {
+    Cursor(Option<EntryCursor>),
+    AfterEntry(String),
+}
+
 struct PageRequest {
-    cursor: Option<EntryCursor>,
+    target: PageTarget,
     limit: u32,
     reply: oneshot::Sender<Result<TurnViewState>>,
 }
@@ -103,6 +108,15 @@ impl TurnReader {
     }
     /// Cursors bind the exact body version. A stale request leaves the visible page unchanged.
     pub async fn page(&self, cursor: Option<EntryCursor>, limit: u32) -> Result<TurnViewState> {
+        self.request_page(PageTarget::Cursor(cursor), limit).await
+    }
+    /// Finds the displayed page's last entry in this reader's current complete projection.
+    /// Missing anchors and anchors without a successor leave the visible page unchanged.
+    pub async fn page_after_entry(&self, entry_id: String, limit: u32) -> Result<TurnViewState> {
+        self.request_page(PageTarget::AfterEntry(entry_id), limit)
+            .await
+    }
+    async fn request_page(&self, target: PageTarget, limit: u32) -> Result<TurnViewState> {
         page_limit(limit)?;
         if self.stop.is_cancelled() {
             return Err(UiError::closed());
@@ -110,7 +124,7 @@ impl TurnReader {
         let (reply, receive) = oneshot::channel();
         self.pages
             .try_send(PageRequest {
-                cursor,
+                target,
                 limit,
                 reply,
             })
@@ -156,7 +170,13 @@ impl Actor {
                 _ = self.view_stop.cancelled() => break,
                 _ = self.parent.cancelled() => break,
                 request = self.pages.recv() => match request {
-                    Some(request) => { let value = self.page(request.cursor, request.limit); let _ = request.reply.send(value); },
+                    Some(request) => {
+                        let value = match request.target {
+                            PageTarget::Cursor(cursor) => self.page(cursor, request.limit),
+                            PageTarget::AfterEntry(entry_id) => self.page_after_entry(&entry_id, request.limit),
+                        };
+                        let _ = request.reply.send(value);
+                    },
                     None => break,
                 },
                 update = source.next() => match update {
@@ -255,6 +275,37 @@ impl Actor {
             return Err(UiError::new(
                 "StaleCursor",
                 "turn page is no longer available",
+            ));
+        }
+        self.start = start;
+        self.limit = limit;
+        self.project_page();
+        self.emit();
+        Ok(self.state.clone())
+    }
+    fn page_after_entry(&mut self, entry_id: &str, limit: u32) -> Result<TurnViewState> {
+        let content = self
+            .content
+            .as_ref()
+            .ok_or_else(|| match &self.state.content {
+                BodyContent::Unavailable(_) => {
+                    UiError::new("Unavailable", "turn body is unavailable")
+                }
+                _ => UiError::new(
+                    "FailedPrecondition",
+                    "turn body is not ready for entry navigation",
+                ),
+            })?;
+        let anchor = content
+            .entries
+            .iter()
+            .position(|entry| entry.entry_id == entry_id)
+            .ok_or_else(|| UiError::new("NotFound", "turn entry anchor was not found"))?;
+        let start = anchor + 1;
+        if start >= content.entries.len() {
+            return Err(UiError::new(
+                "OutOfRange",
+                "turn entry anchor has no successor",
             ));
         }
         self.start = start;

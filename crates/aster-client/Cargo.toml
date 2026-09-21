@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 aster-codex-protocol = { path = "../aster-codex-protocol" }
 weft-core.workspace = true
+weft-storage.workspace = true
+blake3.workspace = true
 connectrpc.workspace = true
 buffa.workspace = true
 futures.workspace = true
@@ -22,4 +24,6 @@ tokio = { version = "1", features = ["sync"] }
 connectrpc-build.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+tempfile = "3"
+aster-core = { path = "../aster-core" }
