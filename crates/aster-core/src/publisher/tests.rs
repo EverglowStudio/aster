@@ -11,6 +11,9 @@ use std::{
 };
 use weft_core::items::{GetItem, ItemBodyAvailability, ListItems};
 
+#[path = "source_change_tests.rs"]
+mod source_changes;
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -702,6 +705,7 @@ async fn restart_pending_rename(kind: SelectionKind, metadata_committed: bool) {
         f.publisher.repository.pending(&row.id).await.unwrap(),
         Some(pending)
     );
+    let mut changes = f.publisher.repository.source_changes();
     assert!(
         f.publisher
             .repository
@@ -711,6 +715,16 @@ async fn restart_pending_rename(kind: SelectionKind, metadata_committed: bool) {
             .is_none()
     );
     f.sync().await;
+    assert!(
+        changes.has_changed().unwrap(),
+        "recovered rename must notify"
+    );
+    changes.borrow_and_update();
+    f.sync().await;
+    assert!(
+        !changes.has_changed().unwrap(),
+        "completed rename replay is quiet"
+    );
     let sources = f.sources().await;
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].source_id, original.source_id);
@@ -1010,7 +1024,18 @@ async fn publisher_replays_a_committed_body_after_lost_completion_without_duplic
     f.publisher = Publisher::open(f.owner.clone(), "publisher-tests".into())
         .await
         .unwrap();
+    let mut changes = f.publisher.repository.source_changes();
     f.sync().await;
+    assert!(
+        changes.has_changed().unwrap(),
+        "recovered content commit must notify"
+    );
+    changes.borrow_and_update();
+    f.sync().await;
+    assert!(
+        !changes.has_changed().unwrap(),
+        "completed content replay is quiet"
+    );
     let duplicate = f.owner.item_body_edit(request).await.unwrap();
     assert!(duplicate.receipt.duplicate);
     assert_eq!(duplicate.receipt.batch_id, committed.receipt.batch_id);

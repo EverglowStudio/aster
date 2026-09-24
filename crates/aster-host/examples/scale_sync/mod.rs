@@ -259,7 +259,13 @@ async fn scenario(
     )?;
     report.event("nodes", json!({"daemon_sqlite": daemon_id, "cloud_postgres": cloud_id, "consumer_sqlite": consumer_id, "tls_authenticated": true}))?;
     start_consumer_route(hosts, settings).await?;
-    proof::wait_organization(&hosts.consumer()?.client, &organization).await?;
+    proof::wait_organization(
+        &hosts.consumer()?.client,
+        &organization,
+        report,
+        "consumer_sqlite",
+    )
+    .await?;
     proof::verify_catalog(&hosts.consumer()?.client, &project, &organization, &frozen).await?;
     proof::selected_window(&hosts.consumer()?.client, &space, &[]).await?;
     for page in frozen.chunks(MAX_ITEM_BODY_HEADS as usize) {
@@ -302,8 +308,16 @@ async fn scenario(
         let activity = api(consumer
             .owner
             .item_body_activity(proofs.iter().map(|proof| proof.body.key.clone()).collect()))?;
-        for proof in proofs {
-            proof::wait_body(&consumer.client, proof).await?;
+        for (index, proof) in proofs.iter().enumerate() {
+            proof::wait_body(
+                &consumer.client,
+                proof,
+                report,
+                "consumer_sqlite",
+                window * WINDOW + index + 1,
+                frozen.len(),
+            )
+            .await?;
         }
         report.event("consumer_window_headers_ready", json!({"window": window, "documents": proofs.len(), "wall_ms": window_started.elapsed().as_secs_f64() * 1000.0, "selected": proof::selected_window(&consumer.client, &space, proofs).await?, "current_route": consumer.route_snapshot()?}))?;
         for (document, proof) in documents.iter().zip(proofs) {
@@ -393,9 +407,23 @@ async fn scenario(
     )?;
     let transfer = Instant::now();
     start_consumer_route(hosts, settings).await?;
-    proof::wait_organization(&hosts.consumer()?.client, &organization).await?;
-    for proof in &frozen[..backlog] {
-        proof::wait_body(&hosts.consumer()?.client, proof).await?;
+    proof::wait_organization(
+        &hosts.consumer()?.client,
+        &organization,
+        report,
+        "consumer_sqlite",
+    )
+    .await?;
+    for (index, proof) in frozen[..backlog].iter().enumerate() {
+        proof::wait_body(
+            &hosts.consumer()?.client,
+            proof,
+            report,
+            "consumer_sqlite",
+            index + 1,
+            backlog,
+        )
+        .await?;
     }
     report.timing("offline_backlog_route_connect_to_headers_ready", transfer)?;
     proof::verify_catalog(&hosts.consumer()?.client, &project, &organization, &frozen).await?;
@@ -533,7 +561,13 @@ async fn scenario(
         "final_consumer_identity_changed",
     )?;
     start_consumer_route(hosts, settings).await?;
-    proof::wait_organization(&hosts.consumer()?.client, &organization).await?;
+    proof::wait_organization(
+        &hosts.consumer()?.client,
+        &organization,
+        report,
+        "consumer_sqlite",
+    )
+    .await?;
     proof::verify_catalog(&hosts.consumer()?.client, &project, &organization, &frozen).await?;
     report.event("final_current", json!({"selected": proof::selected_window(&hosts.consumer()?.client, &space, &frozen[..backlog]).await?, "route": hosts.consumer()?.route_snapshot()?, "completed_lifecycle_cycles": CYCLES, "operation_counters": weft_core::diagnostics::snapshot()}))?;
     Ok(())

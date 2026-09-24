@@ -30,6 +30,7 @@ pub(crate) struct Control {
     workspace: String,
     node_id: String,
     owner: Arc<Owner>,
+    source_changes: watch::Receiver<()>,
     sender: mpsc::Sender<Command>,
     stop: CancellationToken,
     pub done: watch::Receiver<Option<Result<()>>>,
@@ -39,6 +40,7 @@ impl Control {
     pub async fn start(owner: Arc<Owner>, workspace: String) -> Result<Self> {
         let registrations = Registrations::open(owner.clone(), workspace.clone()).await?;
         let mut publisher = Publisher::open(owner.clone(), workspace.clone()).await?;
+        let source_changes = publisher.repository().source_changes();
         let (sender, mut receiver) = mpsc::channel(CONTROL_CAPACITY);
         let (finished, done) = watch::channel(None);
         let stop = CancellationToken::new();
@@ -77,6 +79,7 @@ impl Control {
             workspace,
             node_id: owner.identity().into(),
             owner,
+            source_changes,
             sender,
             stop,
             done,
@@ -140,6 +143,75 @@ impl Control {
             .await
             .map_err(|_| unavailable("source controller stopped"))?
     }
+
+    fn source_stream(&self) -> connectrpc::ServiceStream<wire::SourceChange> {
+        enum Wake {
+            Finished,
+            Advance,
+            Owner,
+        }
+        let mut changes = self.source_changes.clone();
+        let mut owner_changes = self.owner.changes();
+        let done = self.done.clone();
+        Box::pin(async_stream::try_stream! {
+            let mut revision = 0u64;
+            loop {
+                let completed = { done.borrow().clone() };
+                if let Some(result) = completed {
+                    result?;
+                    break;
+                }
+                let current = { owner_changes.borrow_and_update().clone() };
+                current?;
+                changes.borrow_and_update();
+                yield wire::SourceChange { revision, ..Default::default() };
+                loop {
+                    let wake = tokio::select! { biased;
+                        result = wait(done.clone()) => result.map(|()| Wake::Finished),
+                        changed = changes.changed() => {
+                            if changed.is_err() {
+                                // Publisher drop precedes the stored close result.
+                                wait(done.clone()).await.map(|()| Wake::Finished)
+                            } else {
+                                Ok(Wake::Advance)
+                            }
+                        },
+                        result = owner_change(&mut owner_changes) => result.map(|()| Wake::Owner),
+                    };
+                    match wake? {
+                        Wake::Finished => return,
+                        Wake::Advance => break,
+                        Wake::Owner => {},
+                    }
+                }
+                // Coalesce semantic commits without accumulating source rows.
+                // Generic Owner writes are only observed for typed failures.
+                let delay = tokio::time::sleep(std::time::Duration::from_millis(100));
+                tokio::pin!(delay);
+                loop {
+                    let wake = tokio::select! { biased;
+                        result = wait(done.clone()) => result.map(|()| Wake::Finished),
+                        _ = &mut delay => Ok(Wake::Advance),
+                        result = owner_change(&mut owner_changes) => result.map(|()| Wake::Owner),
+                    };
+                    match wake? {
+                        Wake::Finished => return,
+                        Wake::Advance => break,
+                        Wake::Owner => {},
+                    }
+                }
+                revision = revision.checked_add(1).ok_or_else(|| ConnectError::resource_exhausted("source subscription revision exhausted"))?;
+            }
+        })
+    }
+}
+
+async fn owner_change(changes: &mut watch::Receiver<Result<()>>) -> Result<()> {
+    changes
+        .changed()
+        .await
+        .map_err(|_| unavailable("source owner state stream stopped"))?;
+    changes.borrow_and_update().clone()
 }
 
 pub(crate) async fn wait(mut done: watch::Receiver<Option<Result<()>>>) -> Result<()> {
@@ -362,34 +434,14 @@ impl wire::SourceControl for Control {
         request: ServiceRequest<'_, wire::Scope>,
     ) -> ServiceResult<connectrpc::ServiceStream<wire::SourceChange>> {
         self.check(&ctx, &request.to_owned_message().workspace)?;
-        let mut changes = self.owner.changes();
-        let stop = self.stop.clone();
-        Ok(Response::new(Box::pin(async_stream::try_stream! {
-            let mut revision = 0u64;
-            loop {
-                let current = { changes.borrow_and_update().clone() };
-                current?;
-                yield wire::SourceChange { revision, ..Default::default() };
-                let changed = tokio::select! { biased;
-                    _ = stop.cancelled() => break,
-                    changed = changes.changed() => changed.map_err(|_| unavailable("source state stream stopped")),
-                };
-                changed?;
-                // Coalesce storage wakeups rather than accumulating source rows.
-                tokio::select! { biased;
-                    _ = stop.cancelled() => break,
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
-                }
-                revision = revision.checked_add(1).ok_or_else(|| ConnectError::resource_exhausted("source subscription revision exhausted"))?;
-            }
-        })
-            as connectrpc::ServiceStream<wire::SourceChange>))
+        Ok(Response::new(self.source_stream()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt;
     use tokio::sync::Notify;
 
     #[tokio::test]
@@ -399,6 +451,8 @@ mod tests {
         let control = Control::start(owner.clone(), "cancel-contract".into())
             .await
             .unwrap();
+        let mut changes = control.source_changes.clone();
+        changes.borrow_and_update();
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let write_owner = owner.clone();
@@ -437,6 +491,10 @@ mod tests {
         blocker.await.unwrap();
         control.close().await.unwrap();
         control.close().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
         let repo =
             aster_core::publisher::ProjectRepository::open(owner.clone(), "cancel-contract".into())
                 .await
@@ -485,6 +543,8 @@ mod tests {
         let control = Control::start(owner.clone(), "failure-contract".into())
             .await
             .unwrap();
+        let mut changes = control.source_stream();
+        assert_eq!(changes.next().await.unwrap().unwrap().revision, 0);
         owner.close().await.unwrap();
         let failure = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -498,5 +558,14 @@ mod tests {
         assert_eq!(first_close.code, failure.code);
         assert_eq!(first_close.to_string(), failure.to_string());
         assert_eq!(second_close.to_string(), failure.to_string());
+        let stream_failure =
+            tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+        assert_eq!(stream_failure.code, failure.code);
+        assert_eq!(stream_failure.to_string(), failure.to_string());
+        assert!(changes.next().await.is_none());
     }
 }

@@ -10,18 +10,18 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-weft-storage = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d" }
-weft-host-logging = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d" }
-connectrpc = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d", default-features = false, features = ["json"] }
-connectrpc-build = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d" }
+weft-storage = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76" }
+weft-host-logging = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76" }
+connectrpc = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76", default-features = false, features = ["json"] }
+connectrpc-build = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76" }
 buffa = { version = "0.9.2", default-features = false, features = ["std", "fast-utf8", "json"] }
-weft-core = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d" }
-weft-ui = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d" }
+weft-core = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76" }
+weft-ui = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76" }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 blake3 = "1"
-uniffi = { git = "https://github.com/EverglowStudio/weft.git", rev = "41b89feaa5a25210f28bd6b370872f059426ab0d", default-features = false, features = ["macro-scaffolding", "async-runtime", "default-async-runtime-tokio", "wasm-unstable-single-threaded"] }
+uniffi = { git = "https://github.com/EverglowStudio/weft.git", rev = "dace03e4e59ccea32b6cddd70f4a2be65576aa76", default-features = false, features = ["macro-scaffolding", "async-runtime", "default-async-runtime-tokio", "wasm-unstable-single-threaded"] }
 
 [profile.dev]
 debug = 0

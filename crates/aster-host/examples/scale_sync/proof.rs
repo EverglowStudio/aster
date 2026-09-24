@@ -1,7 +1,7 @@
 use super::{Failure, Result, WINDOW, api, ensure, input::Document, report::Report, timed};
 use aster_client::{DocumentCatalog, ProjectRef, SourceDTO, SourceStatus};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -20,6 +20,116 @@ pub struct Frozen {
     pub item: Item,
     pub body: ItemBodyState,
     pub raw: Vec<RawProof>,
+}
+
+// Only observes DTOs returned by the existing wait calls. No task, subscription,
+// extra RPC, or retained body/version-vector payload belongs to this observer.
+struct WaitDiagnostic<'a> {
+    report: &'a mut Report,
+    context: Value,
+    started: Instant,
+    calls_started: u64,
+    calls_completed: u64,
+    dtos_completed: u64,
+    last_dto_ms: Option<f64>,
+    last_dto: Option<Value>,
+    emitted_dto: Option<Value>,
+    emitted_at: Option<Instant>,
+    report_error: Option<Failure>,
+    finished: bool,
+}
+
+impl<'a> WaitDiagnostic<'a> {
+    fn new(report: &'a mut Report, context: Value) -> Self {
+        let mut diagnostic = Self {
+            report,
+            context,
+            started: Instant::now(),
+            calls_started: 0,
+            calls_completed: 0,
+            dtos_completed: 0,
+            last_dto_ms: None,
+            last_dto: None,
+            emitted_dto: None,
+            emitted_at: None,
+            report_error: None,
+            finished: false,
+        };
+        diagnostic.emit("entered", None);
+        diagnostic
+    }
+
+    fn observe(&mut self, dto: Value) {
+        self.dtos_completed += 1;
+        self.last_dto_ms = Some(self.started.elapsed().as_secs_f64() * 1000.0);
+        self.last_dto = Some(dto);
+    }
+
+    fn progress(&mut self) {
+        // First incomplete DTO immediately; subsequent changed DTOs at most once
+        // per second. Entry and terminal records are outside this progress limit.
+        if self.last_dto != self.emitted_dto
+            && self
+                .emitted_at
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            self.emit("progress", None);
+            self.emitted_dto = self.last_dto.clone();
+            self.emitted_at = Some(Instant::now());
+        }
+    }
+
+    fn emit(&mut self, outcome: &str, error_code: Option<&str>) {
+        if self.report_error.is_none() {
+            self.report_error = self
+                .report
+                .event(
+                    "wait_diagnostic",
+                    json!({
+                        "context": self.context,
+                        "outcome": outcome,
+                        "wait_elapsed_ms": self.started.elapsed().as_secs_f64() * 1000.0,
+                        "calls_started": self.calls_started,
+                        "calls_completed": self.calls_completed,
+                        "dtos_completed": self.dtos_completed,
+                        "call_in_flight": self.calls_started > self.calls_completed,
+                        "last_dto_elapsed_ms": self.last_dto_ms,
+                        "last_dto": self.last_dto,
+                        "error_code": error_code,
+                    }),
+                )
+                .err();
+            if let Some(error) = &self.report_error {
+                eprintln!("scale_sync diagnostic report failed: {}", error.code);
+            }
+        }
+    }
+
+    fn finish<T>(mut self, result: Result<T>) -> Result<T> {
+        self.finished = true;
+        self.emit(
+            if result.is_ok() {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            result.as_ref().err().map(|error| error.code.as_str()),
+        );
+        // A timeout or business error always wins over diagnostic I/O failure.
+        match result {
+            Err(error) => Err(error),
+            Ok(value) => self.report_error.take().map_or(Ok(value), Err),
+        }
+    }
+}
+
+impl Drop for WaitDiagnostic<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            // Outer SIGINT/SIGTERM cancellation drops the wait before cleanup.
+            self.emit("cancelled", None);
+        }
+    }
 }
 
 pub fn key(space: &ItemSpaceKey, item_id: &str) -> ItemBodyKey {
@@ -161,10 +271,37 @@ pub async fn freeze(
 pub async fn wait_organization(
     client: &Client,
     expected: &ItemSpaceState,
+    report: &mut Report,
+    node: &str,
 ) -> Result<ItemSpaceState> {
-    timed(40, async {
+    let mut diagnostic = WaitDiagnostic::new(
+        report,
+        json!({"wait": "organization", "node": node,
+            "expected_item_count": expected.item_count,
+            "expected_edge_count": expected.edge_count,
+            "expected_version_elements": expected.applied_version.len()}),
+    );
+    let (mut max_head, mut max_change_head, mut max_item_count, mut max_edge_count) =
+        (0_u64, 0_u64, 0_u64, 0_u64);
+    let result = timed(40, async {
         loop {
-            let state = api(client.item_state(expected.key.clone()).await)?;
+            diagnostic.calls_started += 1;
+            let received = client.item_state(expected.key.clone()).await;
+            diagnostic.calls_completed += 1;
+            let state = api(received)?;
+            max_head = max_head.max(state.head);
+            max_change_head = max_change_head.max(state.change_head);
+            max_item_count = max_item_count.max(state.item_count);
+            max_edge_count = max_edge_count.max(state.edge_count);
+            diagnostic.observe(json!({
+                "head": state.head, "change_head": state.change_head,
+                "item_count": state.item_count, "edge_count": state.edge_count,
+                "pending": state.pending,
+                "version_elements": state.applied_version.len(),
+                "version_equal": state.applied_version == expected.applied_version,
+                "max_head": max_head, "max_change_head": max_change_head,
+                "max_item_count": max_item_count, "max_edge_count": max_edge_count,
+            }));
             if state.applied_version == expected.applied_version && state.pending == 0 {
                 ensure(
                     state.item_count == expected.item_count
@@ -173,10 +310,12 @@ pub async fn wait_organization(
                 )?;
                 return Ok(state);
             }
+            diagnostic.progress();
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-    .await
+    .await;
+    diagnostic.finish(result)
 }
 
 pub async fn verify_catalog(
@@ -232,20 +371,45 @@ pub async fn verify_catalog(
     )
 }
 
-pub async fn wait_body(client: &Client, frozen: &Frozen) -> Result<ItemBodyState> {
-    timed(40, async {
+pub async fn wait_body(
+    client: &Client,
+    frozen: &Frozen,
+    report: &mut Report,
+    node: &str,
+    ordinal: usize,
+    total: usize,
+) -> Result<ItemBodyState> {
+    let mut diagnostic = WaitDiagnostic::new(
+        report,
+        json!({"wait": "body", "node": node, "ordinal": ordinal, "total": total,
+            "expected_version_elements": frozen.body.applied_version.len()}),
+    );
+    let mut max_head = 0_u64;
+    let result = timed(40, async {
         loop {
-            let state = api(client.item_body_state(frozen.body.key.clone()).await)?;
+            diagnostic.calls_started += 1;
+            let received = client.item_body_state(frozen.body.key.clone()).await;
+            diagnostic.calls_completed += 1;
+            let state = api(received)?;
+            max_head = max_head.max(state.head);
+            diagnostic.observe(json!({
+                "availability": state.availability, "selected": state.selected,
+                "pending": state.pending, "head": state.head, "max_head": max_head,
+                "version_elements": state.applied_version.len(),
+                "version_equal": state.applied_version == frozen.body.applied_version,
+            }));
             if state.availability == ItemBodyAvailability::Ready
                 && state.pending == 0
                 && state.applied_version == frozen.body.applied_version
             {
                 return Ok(state);
             }
+            diagnostic.progress();
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-    .await
+    .await;
+    diagnostic.finish(result)
 }
 
 pub async fn verify_body(
@@ -489,9 +653,17 @@ pub async fn cloud_transfer(
         "cloud_document_proof_count_mismatch",
     )?;
     let started = Instant::now();
-    let remote_state = wait_organization(client, state).await?;
-    for proof in frozen {
-        wait_body(client, proof).await?;
+    let remote_state = wait_organization(client, state, report, "cloud_postgres").await?;
+    for (index, proof) in frozen.iter().enumerate() {
+        wait_body(
+            client,
+            proof,
+            report,
+            "cloud_postgres",
+            index + 1,
+            frozen.len(),
+        )
+        .await?;
     }
     report.timing("cloud_catchup_headers_ready", started)?;
     report.event(

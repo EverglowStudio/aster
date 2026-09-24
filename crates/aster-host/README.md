@@ -250,6 +250,30 @@ installation, commit or push is part of this source handoff.
 
 The control actor admits at most 16 waiting operations and drives bounded Publisher batches. Disconnecting a client drops its reply but does not cancel an accepted mutation. A registration first persists an immutable command/payload digest and canonical root in the same Owner database. Its subsequent Item operations commit separately; a retry with the same command resumes the intent and returns the saved project receipt, while a changed payload conflicts. The root remains node-local. The command identity capacity is 100,000. Selections have S07's bound of 256; pages have a 128-row limit. Control Connect messages have a 3 MiB bound, including a worst-case escaped selection page.
 
+`WatchSources` starts every subscription with revision 0 and coalesces committed
+source, selection and project changes over 100 ms. It consumes the Publisher's
+`ProjectRepository::source_changes() -> tokio::sync::watch::Receiver<()>`; this
+process-local signal is shared by repository clones, not independent repository
+instances or other hosts. The daemon owns one Publisher for its workspace.
+The signal is sent inside the existing Owner operation after SQL commit, so a
+dropped request observer cannot discard an already committed invalidation.
+New reservations, selection ownership, Item mappings, content, paths and source
+statuses notify, including first-publication failures with no Document Item.
+Scan epochs, fingerprints, dirty flags and pending intents do not themselves
+invalidate source pages. Generic successful Owner writes do not advance the
+source revision; Owner errors and the Publisher's stored close failure still
+terminate the stream with a typed error. Reconnecting gets a fresh initial
+notification. The signal is bounded and is not a durable receipt or schema.
+
+The source contracts include a real periodic SQLite scan over two files and a
+Unix subscription that must remain quiet while their persisted scan epochs
+advance. That contract waits for the production 30-second reconcile interval;
+its subsequent content edit must invalidate the same observer. Other contracts
+cover no-Item failures/recovery, selection transfer, rename/content replay,
+cancellation after SQL commit and owned close. These source changes still need
+central execution and Apple pagination/1 MiB acceptance; source inspection alone
+does not establish those results.
+
 Shutdown stops new source admission, withdraws and joins the macOS Bonjour publisher, then cancels and drains listeners, accepted operations and file workers. It closes the route (including borrowed relay calls), then closes Owner and releases the owned socket/locks. Close is cancellation-safe because a supervisor owns cleanup and stores its result. Repeated close returns the same first observed failure. Drop requests shutdown; keep the runtime alive and await close for a completion guarantee. Peer loss is a reconnecting route state; a stopped storage/publisher/route worker is a host failure. P07 owns the subscriber, bounded persistent logging and explicit drain; the binaries observe logging failure, stop business producers, then close the logger. Library users own logging themselves.
 
 ## macOS Bonjour lifecycle

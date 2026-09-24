@@ -1,5 +1,7 @@
 #![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 mod common;
+#[path = "support/source_changes.rs"]
+mod source_changes;
 use aster_client::{DaemonClient, SelectionKind, SourceProblem, SourceStatus};
 use aster_host::{Daemon, EndpointConfig, NetworkAccess};
 use common::*;

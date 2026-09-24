@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use tokio::sync::watch;
 use weft_core::{
     ConnectError,
     items::{ApplyItems, ItemBodyKey, ItemKind, ItemMutation, ItemRef, ItemSpaceKey},
@@ -31,6 +32,26 @@ pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
     serde_json::from_str(value).map_err(|_| invalid_schema())
 }
 
+#[derive(Clone)]
+struct SourceChanges {
+    sender: watch::Sender<()>,
+    #[cfg(test)]
+    committed: Option<Arc<tests::CommitGate>>,
+}
+
+impl SourceChanges {
+    // Call inside the owned storage operation, after commit. Dropping the
+    // requesting future must not skip notification of an already committed change.
+    async fn notify(&self) {
+        #[cfg(test)]
+        if let Some(gate) = &self.committed {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        self.sender.send_replace(());
+    }
+}
+
 /// Node-local project paths and source mappings share the Weft owner and pool.
 /// Only ProjectRef and Document Item metadata are replicated to readers.
 #[derive(Clone)]
@@ -38,6 +59,7 @@ pub struct ProjectRepository {
     pub(super) owner: Arc<Owner>,
     pub(super) workspace: String,
     pub(super) node: String,
+    source_changes: SourceChanges,
 }
 
 impl ProjectRepository {
@@ -112,7 +134,20 @@ impl ProjectRepository {
             node: owner.identity().into(),
             owner,
             workspace,
+            source_changes: SourceChanges {
+                sender: watch::channel(()).0,
+                #[cfg(test)]
+                committed: None,
+            },
         })
+    }
+
+    /// Coalesced, process-local invalidations from this repository and its clones.
+    /// Hosts emit an initial snapshot and retain Owner/Publisher failure handling.
+    /// Successful source/project/selection commits notify; scan bookkeeping does not.
+    /// This is not a durable revision or a subscription to other repository instances.
+    pub fn source_changes(&self) -> watch::Receiver<()> {
+        self.source_changes.sender.subscribe()
     }
 
     pub(super) fn space(&self) -> ItemSpaceKey {
@@ -142,6 +177,7 @@ impl ProjectRepository {
             .to_owned();
         let workspace = self.workspace.clone();
         let node = self.node.clone();
+        let changes = self.source_changes.clone();
         let row = self
             .owner
             .storage_write(move |store| {
@@ -154,6 +190,7 @@ impl ProjectRepository {
                         .one(&tx)
                         .await
                         .map_err(database)?;
+                    let changed = existing.is_none();
                     let row = match existing {
                         Some(row) => row,
                         None => project::ActiveModel {
@@ -169,6 +206,9 @@ impl ProjectRepository {
                         .map_err(database)?,
                     };
                     tx.commit().await.map_err(database)?;
+                    if changed {
+                        changes.notify().await;
+                    }
                     Ok(row)
                 })
             })
@@ -212,12 +252,15 @@ impl ProjectRepository {
             );
             let mut saved = row.clone().into_active_model();
             saved.item_id = Set(row.item_id.clone());
+            let changes = self.source_changes.clone();
             self.owner
                 .storage_write(move |store| {
                     Box::pin(async move {
                         let tx = store.connection().begin().await.map_err(database)?;
                         saved.update(&tx).await.map_err(database)?;
-                        tx.commit().await.map_err(database)
+                        tx.commit().await.map_err(database)?;
+                        changes.notify().await;
+                        Ok(())
                     })
                 })
                 .await?;
@@ -303,6 +346,7 @@ impl ProjectRepository {
         let path = path.to_owned();
         let workspace = self.workspace.clone();
         let node = self.node.clone();
+        let changes = self.source_changes.clone();
         let row = self
             .owner
             .storage_write(move |store| {
@@ -344,6 +388,7 @@ impl ProjectRepository {
                     {
                         return Err(ConnectError::resource_exhausted("too many selected paths"));
                     }
+                    let changed = existing.as_ref().is_none_or(|row| !row.selected);
                     let row = match existing {
                         Some(row) => {
                             if row.directory != (kind == SelectionKind::Directory) {
@@ -371,6 +416,9 @@ impl ProjectRepository {
                         .map_err(database)?,
                     };
                     tx.commit().await.map_err(database)?;
+                    if changed {
+                        changes.notify().await;
+                    }
                     Ok(row)
                 })
             })
@@ -382,6 +430,7 @@ impl ProjectRepository {
         let id = id.to_owned();
         let workspace = self.workspace.clone();
         let node = self.node.clone();
+        let changes = self.source_changes.clone();
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
@@ -393,11 +442,16 @@ impl ProjectRepository {
                         .await
                         .map_err(database)?
                         .ok_or_else(|| ConnectError::not_found("source selection was not found"))?;
+                    let changed = row.selected != selected;
                     let mut row = row.into_active_model();
                     row.selected = Set(selected);
                     row.dirty = Set(true);
                     row.update(&tx).await.map_err(database)?;
-                    tx.commit().await.map_err(database)
+                    tx.commit().await.map_err(database)?;
+                    if changed {
+                        changes.notify().await;
+                    }
+                    Ok(())
                 })
             })
             .await
@@ -511,6 +565,7 @@ impl ProjectRepository {
         let path = path.to_owned();
         let workspace = self.workspace.clone();
         let node = self.node.clone();
+        let changes = self.source_changes.clone();
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
@@ -521,6 +576,9 @@ impl ProjectRepository {
                         .one(&tx)
                         .await
                         .map_err(database)?;
+                    let changed = row
+                        .as_ref()
+                        .is_none_or(|row| row.selection_id != selection.id);
                     let row = match row {
                         Some(row) => {
                             let mut row = row.into_active_model();
@@ -546,6 +604,9 @@ impl ProjectRepository {
                         .map_err(database)?,
                     };
                     tx.commit().await.map_err(database)?;
+                    if changed {
+                        changes.notify().await;
+                    }
                     Ok(row)
                 })
             })
@@ -814,14 +875,25 @@ impl ProjectRepository {
         row: &source::Model,
         item_id: String,
     ) -> Result<source::Model> {
-        let mut row = row.clone().into_active_model();
-        row.item_id = Set(Some(item_id));
+        let id = row.id.clone();
+        let changes = self.source_changes.clone();
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
                     let tx = store.connection().begin().await.map_err(database)?;
+                    let row = source::Entity::find_by_id(id)
+                        .one(&tx)
+                        .await
+                        .map_err(database)?
+                        .ok_or_else(invalid_schema)?;
+                    let changed = row.item_id.as_ref() != Some(&item_id);
+                    let mut row = row.into_active_model();
+                    row.item_id = Set(Some(item_id));
                     let row = row.update(&tx).await.map_err(database)?;
                     tx.commit().await.map_err(database)?;
+                    if changed {
+                        changes.notify().await;
+                    }
                     Ok(row)
                 })
             })
@@ -900,21 +972,33 @@ impl ProjectRepository {
         item_id: Option<String>,
         epoch: &str,
     ) -> Result<()> {
-        let old_path = row.path.clone();
-        let selection_id = row.selection_id.clone();
-        let mut row = row.clone().into_active_model();
-        row.path = Set(pending.path.clone());
-        row.item_id = Set(item_id);
-        row.status = Set(pending.status);
-        row.seen = Set(epoch.into());
-        if pending.text.is_some() {
-            row.fingerprint = Set(pending.fingerprint);
-            row.content_hash = Set(pending.content_hash);
-        }
+        let id = row.id.clone();
+        let epoch = epoch.to_owned();
+        let changes = self.source_changes.clone();
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
                     let tx = store.connection().begin().await.map_err(database)?;
+                    let row = source::Entity::find_by_id(id)
+                        .one(&tx)
+                        .await
+                        .map_err(database)?
+                        .ok_or_else(invalid_schema)?;
+                    let changed = row.path != pending.path
+                        || row.item_id != item_id
+                        || row.status != pending.status
+                        || (pending.text.is_some() && row.content_hash != pending.content_hash);
+                    let old_path = row.path.clone();
+                    let selection_id = row.selection_id.clone();
+                    let mut row = row.into_active_model();
+                    row.path = Set(pending.path.clone());
+                    row.item_id = Set(item_id);
+                    row.status = Set(pending.status);
+                    row.seen = Set(epoch);
+                    if pending.text.is_some() {
+                        row.fingerprint = Set(pending.fingerprint);
+                        row.content_hash = Set(pending.content_hash);
+                    }
                     row.update(&tx).await.map_err(database)?;
                     if old_path != pending.path {
                         let s = selection::Entity::find_by_id(selection_id)
@@ -932,7 +1016,11 @@ impl ProjectRepository {
                         .exec(&tx)
                         .await
                         .map_err(database)?;
-                    tx.commit().await.map_err(database)
+                    tx.commit().await.map_err(database)?;
+                    if changed {
+                        changes.notify().await;
+                    }
+                    Ok(())
                 })
             })
             .await
@@ -1008,3 +1096,7 @@ fn selection_view(row: selection::Model) -> Selection {
         selected: row.selected,
     }
 }
+
+#[cfg(test)]
+#[path = "repository_tests.rs"]
+mod tests;
