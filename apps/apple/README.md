@@ -80,6 +80,11 @@ Only a main-frame message from the expected file URL and current WKWebView/sessi
 
 ## Central validation commands
 
+The Apple artifact command builds Rust libraries in release mode, matching the
+Xcode Release app. The generator executable's own debug profile does not select
+the generated libraries' profile; the artifact invocation explicitly passes
+`--release`. XCTest's Debug app configuration uses this same generated package.
+
 The implementation worker did not compile, execute tests, install tools/apps, generate targets, commit or push. The coordinator first integrates S10 `aster-client`, its root members/dependencies, `weft-storage.workspace`, and one complete published Weft revision that includes S04. Keep all Weft/Connect/UniFFI packages at that same actual revision. Resolve/update the lockfile centrally. The Apple graph must not depend on `aster-host`, PostgreSQL or the Codex adapter.
 
 Run from the integrated Aster root, serially with the other worksets. Reuse the coordinator's existing `CARGO_TARGET_DIR`; all build orchestration enforces two jobs and incremental off. Existing Bun 1.4.0 dependencies must already be installed; the renderer command does not install them.
