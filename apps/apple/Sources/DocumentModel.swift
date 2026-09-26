@@ -57,6 +57,10 @@ final class DocumentModel: ObservableObject {
     #endif
 
     var canManageSources: Bool { control != nil && isOpen && !transitioning }
+    var canManageCurrentProject: Bool {
+        guard canManageSources, let control, let project else { return false }
+        return control.canManageProject(project: project)
+    }
 
     func setActive(_ active: Bool) {
         wantsOpen = active
@@ -198,11 +202,17 @@ final class DocumentModel: ObservableObject {
                         let updated = try await library.source(itemId: source.itemId)
                         if selectedSource?.itemId == updated.itemId { selectedSource = updated }
                     }
-                    if let control {
+                    if let control, let project, control.canManageProject(project: project) {
                         let values = try await control.selections()
                         guard generation == epoch, isOpen else { return }
-                        selections = values
-                        if let project { try await loadLocalSources(projectID: project.projectId, after: "", control: control, epoch: epoch) }
+                        if self.project?.itemId == project.itemId {
+                            selections = values.filter { $0.projectId == project.projectId }
+                            try await loadLocalSources(projectID: project.projectId, after: "", control: control, epoch: epoch)
+                        }
+                    } else {
+                        selections = []
+                        localSources = []
+                        localCursor = nil
                     }
                 } catch {
                     if !Task.isCancelled && generation == epoch { hostError = Self.describe(error) }
@@ -232,6 +242,7 @@ final class DocumentModel: ObservableObject {
         project = value
         sources = []
         sourceCursor = nil
+        selections = []
         localSources = []
         localCursor = nil
         selectDocument(nil)
@@ -257,7 +268,7 @@ final class DocumentModel: ObservableObject {
     }
 
     func nextLocalSources() {
-        guard let project, let after = localCursor, querying == nil, let control else { return }
+        guard canManageCurrentProject, let project, let after = localCursor, querying == nil, let control else { return }
         let epoch = generation
         loading = true
         querying = Task {
@@ -268,8 +279,9 @@ final class DocumentModel: ObservableObject {
     }
 
     private func loadLocalSources(projectID: String, after: String, control: AsterDaemonControl, epoch: UUID) async throws {
+        guard let project, project.projectId == projectID, control.canManageProject(project: project) else { return }
         let page = try await control.localSources(projectId: projectID, after: after, limit: 64)
-        guard generation == epoch, isOpen, project?.projectId == projectID else { return }
+        guard generation == epoch, isOpen, self.project?.projectId == projectID else { return }
         localSources = page.entries
         localCursor = page.nextCursor
     }
@@ -399,7 +411,8 @@ final class DocumentModel: ObservableObject {
     #endif
 
     func deselect(_ selection: LibrarySelection) {
-        guard sourceCommand == nil, let control, canManageSources else { return }
+        guard sourceCommand == nil, let control, canManageCurrentProject,
+              selection.projectId == project?.projectId else { return }
         changingSources = true
         sourceCommand = Task {
             defer { changingSources = false; sourceCommand = nil }

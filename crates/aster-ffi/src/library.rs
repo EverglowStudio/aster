@@ -192,6 +192,11 @@ impl AsterLibrary {
             aster_core::ItemDocumentSession::open_selected(self.client.clone(), workspace, item_id)
                 .await?
         } else {
+            self.daemon
+                .as_ref()
+                .ok_or_else(|| failure("FailedPrecondition", "The daemon reader is unavailable."))?
+                .select_body(item_id.clone())
+                .await?;
             aster_core::ItemDocumentSession::open(self.client.clone(), workspace, item_id).await?
         };
         Ok(Arc::new(AsterDocumentReader {
@@ -435,6 +440,19 @@ impl AsterDaemonControl {
 
     pub fn library(&self) -> Arc<AsterLibrary> {
         self.library.clone()
+    }
+
+    /// Read-only project capability; source mutations still validate local ownership in the daemon.
+    pub fn can_manage_project(&self, project: LibraryProject) -> bool {
+        !self.library.closing.load(Ordering::Acquire)
+            && self.library.daemon.as_ref().is_some_and(|daemon| {
+                daemon.can_manage_project(&aster_client::ProjectRef {
+                    project_id: project.project_id,
+                    execution_node_id: project.execution_node_id,
+                    title: project.title,
+                    item_id: project.item_id,
+                })
+            })
     }
 
     pub async fn register_project(

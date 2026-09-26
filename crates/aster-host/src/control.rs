@@ -4,7 +4,11 @@ use aster_core::publisher::{Publisher, SelectionKind, SourceStatus};
 use connectrpc::{RequestContext, Response, ServiceRequest, ServiceResult};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, oneshot, watch};
-use weft_core::{CancellationToken, ConnectError, service::Owner};
+use weft_core::{
+    CancellationToken, ConnectError,
+    items::{GetItem, ItemBodyKey, ItemSpaceKey, SelectItemBody},
+    service::Owner,
+};
 
 pub(crate) const CONTROL_CAPACITY: usize = 16;
 
@@ -18,6 +22,7 @@ enum Command {
         oneshot::Sender<Result<wire::Selection>>,
     ),
     Deselect(String, oneshot::Sender<Result<wire::Empty>>),
+    SelectBody(String, oneshot::Sender<Result<wire::Empty>>),
     Selections(oneshot::Sender<Result<wire::SelectionsResponse>>),
     Sources(
         wire::SourcesRequest,
@@ -45,13 +50,18 @@ impl Control {
         let (finished, done) = watch::channel(None);
         let stop = CancellationToken::new();
         let cancellation = stop.clone();
+        let command_owner = owner.clone();
+        let command_space = ItemSpaceKey {
+            app_id: "aster".into(),
+            workspace_id: workspace.clone(),
+        };
         tokio::spawn(async move {
             let mut result = Ok(());
             loop {
                 tokio::select! {
                     _ = cancellation.cancelled() => break,
                     command = receiver.recv() => match command {
-                        Some(command) => execute(command, &mut publisher, &registrations).await,
+                        Some(command) => execute(command, &mut publisher, &registrations, &command_owner, &command_space).await,
                         None => break,
                     },
                     batch = publisher.next_batch() => {
@@ -65,7 +75,14 @@ impl Control {
             receiver.close();
             while let Some(command) = receiver.recv().await {
                 if result.is_ok() {
-                    execute(command, &mut publisher, &registrations).await;
+                    execute(
+                        command,
+                        &mut publisher,
+                        &registrations,
+                        &command_owner,
+                        &command_space,
+                    )
+                    .await;
                 } else {
                     reject(command);
                 }
@@ -103,6 +120,7 @@ impl Control {
             "Selections",
             "Sources",
             "WatchSources",
+            "SelectBody",
         ] {
             router = router.with_route_limits(
                 &format!("/aster.documents.v1.SourceControl/{name}"),
@@ -225,7 +243,13 @@ pub(crate) async fn wait(mut done: watch::Receiver<Option<Result<()>>>) -> Resul
     }
 }
 
-async fn execute(command: Command, publisher: &mut Publisher, registrations: &Registrations) {
+async fn execute(
+    command: Command,
+    publisher: &mut Publisher,
+    registrations: &Registrations,
+    owner: &Owner,
+    space: &ItemSpaceKey,
+) {
     match command {
         Command::Register(request, reply) => {
             let result = registrations
@@ -269,6 +293,31 @@ async fn execute(command: Command, publisher: &mut Publisher, registrations: &Re
                     .await
                     .map(|()| wire::Empty::default()),
             );
+        }
+        Command::SelectBody(item_id, reply) => {
+            let result = async {
+                let item = owner
+                    .item_get(GetItem {
+                        space: space.clone(),
+                        item_id,
+                    })
+                    .await?;
+                let source = aster_client::source_from_item(&item)?.ok_or_else(|| {
+                    ConnectError::not_found("The published document is unavailable.")
+                })?;
+                owner
+                    .item_body_select(SelectItemBody {
+                        key: ItemBodyKey {
+                            space: space.clone(),
+                            item_id: source.item_id,
+                        },
+                        selected: true,
+                    })
+                    .await?;
+                Ok(wire::Empty::default())
+            }
+            .await;
+            let _ = reply.send(result);
         }
         Command::Selections(reply) => {
             let _ = reply.send(publisher.repository().selections().await.map(|entries| {
@@ -340,7 +389,7 @@ fn reject(command: Command) {
         Command::Select(_, reply) => {
             let _ = reply.send(Err(error));
         }
-        Command::Deselect(_, reply) => {
+        Command::Deselect(_, reply) | Command::SelectBody(_, reply) => {
             let _ = reply.send(Err(error));
         }
         Command::Selections(reply) => {
@@ -409,6 +458,17 @@ impl wire::SourceControl for Control {
             .await
             .map(Response::new)
     }
+    async fn select_body(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, wire::SelectBodyRequest>,
+    ) -> ServiceResult<wire::Empty> {
+        let request = request.to_owned_message();
+        self.check(&ctx, &request.workspace)?;
+        self.request(|reply| Command::SelectBody(request.item_id, reply))
+            .await
+            .map(Response::new)
+    }
     async fn selections(
         &self,
         ctx: RequestContext,
@@ -443,6 +503,115 @@ mod tests {
     use super::*;
     use futures::StreamExt;
     use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn admitted_body_selection_survives_dropped_reply_and_close_drains_it() {
+        use weft_core::items::{ApplyItems, ItemKind, ItemMutation};
+        let owner = Owner::open("sqlite::memory:").await.unwrap();
+        let mut control = None;
+        let first: Result<ItemBodyKey> = async {
+            let space = ItemSpaceKey {
+                app_id: "aster".into(),
+                workspace_id: "body-close".into(),
+            };
+            // Stored metadata exercises the same SourceDTO projection as the real Publisher contract.
+            let mut created = owner
+                .item_apply(ApplyItems {
+                    space: space.clone(),
+                    command_id: "published-metadata".into(),
+                    expected_version: None,
+                    mutations: vec![ItemMutation::Create {
+                        temp_id: "published".into(),
+                        kind: ItemKind::Document,
+                        title: "Queued reader".into(),
+                        file: None,
+                        properties: [
+                            ("asterType".into(), serde_json::json!("publishedDocument")),
+                            ("sourceId".into(), serde_json::json!("source")),
+                            ("projectId".into(), serde_json::json!("remote-project")),
+                            ("sourceNodeId".into(), serde_json::json!("remote-node")),
+                            ("sourcePath".into(), serde_json::json!("queued.md")),
+                            ("sourceStatus".into(), serde_json::json!("Ready")),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    }],
+                })
+                .await?;
+            let item_id = created
+                .created_items
+                .remove("published")
+                .ok_or_else(|| unavailable("missing publication identity"))?;
+            let key = ItemBodyKey {
+                space,
+                item_id: item_id.clone(),
+            };
+            if owner.item_body_get(key.clone()).await?.state.selected {
+                return Err(unavailable("body was already selected"));
+            }
+            control = Some(Control::start(owner.clone(), "body-close".into()).await?);
+            let active = control
+                .as_ref()
+                .ok_or_else(|| unavailable("missing controller"))?;
+            let (reply, receive) = oneshot::channel();
+            // No yield between admission, observer disappearance and stop: close must drain this queued work.
+            active
+                .sender
+                .try_send(Command::SelectBody(item_id, reply))
+                .map_err(|_| unavailable("body selection was not admitted"))?;
+            drop(receive);
+            active.stop();
+            Ok(key)
+        }
+        .await;
+        let mut cleanup = Vec::new();
+        if let Some(control) = control {
+            let closing = control.close();
+            tokio::pin!(closing);
+            let result = match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                &mut closing,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    cleanup.push("control close exceeded 10s".to_owned());
+                    closing.await
+                }
+            };
+            if let Err(error) = result {
+                cleanup.push(error.to_string());
+            }
+        }
+        let observed = match first {
+            Ok(key) => owner.item_body_get(key).await.and_then(|body| {
+                if body.state.selected {
+                    Ok(())
+                } else {
+                    Err(unavailable("admitted selection was lost"))
+                }
+            }),
+            Err(error) => Err(error),
+        };
+        let closing = owner.close();
+        tokio::pin!(closing);
+        let result =
+            match tokio::time::timeout(std::time::Duration::from_secs(10), &mut closing).await {
+                Ok(result) => result,
+                Err(_) => {
+                    cleanup.push("owner close exceeded 10s".to_owned());
+                    closing.await
+                }
+            };
+        if let Err(error) = result {
+            cleanup.push(error.to_string());
+        }
+        assert!(
+            observed.is_ok() && cleanup.is_empty(),
+            "first_error={observed:?}; cleanup={cleanup:?}"
+        );
+    }
 
     #[tokio::test]
     async fn admitted_registration_survives_dropped_reply_and_close_drains_it() {

@@ -11,6 +11,8 @@ service SourceControl {
   rpc Selections(Scope) returns (SelectionsResponse);
   rpc Sources(SourcesRequest) returns (SourcesResponse);
   rpc WatchSources(Scope) returns (stream SourceChange);
+  // Select a published document for this daemon's reader; never creates or writes a body.
+  rpc SelectBody(SelectBodyRequest) returns (Empty);
 }
 message Scope { string workspace = 1; }
 message DaemonInfo { string workspace = 1; string node_id = 2; }
@@ -36,6 +38,7 @@ message SelectRequest {
   bool directory = 4;
 }
 message DeselectRequest { string workspace = 1; string selection_id = 2; }
+message SelectBodyRequest { string workspace = 1; string item_id = 2; }
 message Selection {
   string id = 1;
   string project_id = 2;

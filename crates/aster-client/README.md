@@ -14,6 +14,31 @@
 
 Private IPC control methods are `register_project(command_id, title, root)`, `select(project_id, relative_path, kind)`, `deselect(selection_id)`, `selections()` and `local_sources(project_id, after, limit)`. A project registration selects no files. Register retries must preserve the command ID and exact payload. Selecting/deselecting uses Publisher's persistent selection identity. Source metadata never exposes the absolute root. `local_sources` includes failures before a Document exists; these are absent from the replicated catalog. `source_changes()` emits coalesced `SourceChange { revision }` invalidations, initially zero for each subscription. It is not a durable receipt or a publication-success signal.
 
+`select_body(item_id).await` selects an existing published document on this daemon's
+local Owner through the private `SourceControl.SelectBody` RPC. The request contains
+only workspace and Item ID. The daemon validates the stored `SourceDTO` before
+persisting selection through its bounded owned control queue; disconnecting the
+caller does not abandon admitted work. It never creates or writes document text,
+registers a filesystem source, or acknowledges that synchronization has completed.
+Selection persists after reader close, matching mobile `open_selected` semantics.
+The generic Item router still rejects body selection and forwarding; this capability
+is absent on LAN/cloud listeners. Catalyst's product `open_document` selects through
+this private operation before opening its existing observation session.
+
+`can_manage_project(&ProjectRef)` compares the project's execution node with the
+original IPC handshake node and is false after client close. The FFI exposes the
+same read-only capability as `AsterDaemonControl.can_manage_project(LibraryProject)`.
+It is a presentation hint, not authorization: local source RPCs still enforce
+ownership. A replicated project remains readable without local roots. Apple loads
+local source statuses and publication controls only for the current local project;
+registering a new local project remains available independently of that selection.
+
+The `aster-ffi` `daemon_reader` contract uses a real local TLS Publisher peer, a
+fresh independent SQLite daemon, private UDS and product FFI. The original sync
+workers deliver the complete body; the test also checks rejection without selection
+changes, retained versions and offline reopen after closing both hosts. This local
+contract is not deployed PostgreSQL/cloud or rendered Apple UI evidence.
+
 Streams are single subscriptions and report real transport errors. The product library owns bounded retry/re-subscription and must probe `describe()` before reopening an IPC watch. Neither this client nor the transport layer retries product mutations. Apple security-scoped bookmarks stay in the Apple host; this protocol neither transfers them nor claims to transfer sandbox authorization. The daemon verifies its own filesystem access and returns an explicit failure if unavailable.
 
 The source-control router is only mounted on a private Unix socket in a same-user `0700` directory, with socket mode `0600`. It accepts no forwarding headers. LAN/cloud routers expose the existing authenticated Weft Item/peer/relay services and contain no source-control registration. Mobile product objects expose read-only document operations even though trusted Rust host composition can use the complete Weft Client.

@@ -67,6 +67,27 @@ impl DaemonClient {
     pub fn info(&self) -> DaemonInfo {
         self.0.info.clone()
     }
+    /// A display capability from the original IPC handshake, not a mutation authorization.
+    pub fn can_manage_project(&self, project: &ProjectRef) -> bool {
+        !self.0.client.lifetime().is_cancelled() && project.execution_node_id == self.0.info.node_id
+    }
+
+    /// Persist reader selection on the daemon after it validates the published SourceDTO.
+    /// This does not register a source, create a body, or acknowledge body synchronization.
+    pub async fn select_body(&self, item_id: String) -> Result<()> {
+        let rpc = self.rpc()?;
+        self.call(async {
+            rpc.select_body(wire::SelectBodyRequest {
+                workspace: self.0.info.workspace.clone(),
+                item_id,
+                ..Default::default()
+            })
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Probe the current daemon without changing the library's original node
     /// identity. Reusing a socket path for another database requires reopening
     /// the product library, never an automatic mutation replay.
