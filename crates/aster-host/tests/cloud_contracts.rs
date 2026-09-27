@@ -60,6 +60,8 @@ async fn sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknow
     };
     CloudServer::initialize(&cloud_config).await.unwrap();
     let cloud = CloudServer::open(cloud_config.clone()).await.unwrap();
+    let cloud_body = cloud.body_sync_queue_observer();
+    let cloud_window = cloud_body.begin_window().unwrap();
     let origin = format!("http://{}", cloud.address());
     fixture.config.cloud = Some(CloudConfig {
         publisher_token_file: None,
@@ -73,6 +75,8 @@ async fn sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknow
     assert!(text.len() >= 1024 * 1024);
     fs::write(fixture.root.join("large.md"), &text).unwrap();
     let (daemon, ipc) = fixture.start().await;
+    let daemon_body = daemon.body_sync_queue_observer();
+    let daemon_window = daemon_body.begin_window().unwrap();
     let mut states = daemon.cloud_states().unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
         while states.next().await.unwrap().phase != RoutePhase::Connected {}
@@ -172,6 +176,21 @@ async fn sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknow
     }
     ipc.close().await.unwrap();
     daemon.close().await.unwrap();
+    // The existing host chain awaits its real RouteSession before closing Owner.
+    let daemon_final = daemon_body.snapshot();
+    assert_eq!(
+        daemon_final.lifecycle,
+        weft_core::BodySyncQueueLifecycle::Drained
+    );
+    assert_eq!(daemon_final.resident.total(), 0);
+    assert!(daemon_final.queued_high_water > 0);
+    assert!(daemon_final.total_high_water >= daemon_final.queued_high_water);
+    assert_eq!(
+        daemon_window.snapshot().state,
+        weft_core::BodySyncWindowState::OwnerDrained
+    );
+    drop(daemon);
+    assert_eq!(daemon_body.snapshot(), daemon_final);
     assert_eq!(
         remote
             .item_body_get(key.clone())
@@ -184,6 +203,19 @@ async fn sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknow
     );
     remote.close().await;
     cloud.close().await.unwrap();
+    let cloud_final = cloud_body.snapshot();
+    assert_eq!(
+        cloud_final.lifecycle,
+        weft_core::BodySyncQueueLifecycle::Drained
+    );
+    assert_eq!(cloud_final.resident.total(), 0);
+    assert_eq!(cloud_final.total_high_water, 0); // Inbound requests are not schedulers.
+    assert_eq!(
+        cloud_window.snapshot().state,
+        weft_core::BodySyncWindowState::OwnerDrained
+    );
+    drop(cloud);
+    assert_eq!(cloud_body.snapshot(), cloud_final);
 
     let cloud = CloudServer::open(cloud_config).await.unwrap();
     let remote =

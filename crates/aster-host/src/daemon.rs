@@ -421,6 +421,10 @@ impl Daemon {
     pub fn platform_client(&self) -> Client {
         Client::direct(self.owner.clone())
     }
+    /// Observe the private Owner's body queues without retaining the host or tasks.
+    pub fn body_sync_queue_observer(&self) -> weft_core::BodySyncQueueObserver {
+        self.owner.body_sync_queue_observer()
+    }
     /// Returns the existing Control worker's Publisher queue observer. This is
     /// local observation only; retaining it does not retain the daemon or Owner.
     pub fn publisher_queue_observer(&self) -> PublisherQueueObserver {

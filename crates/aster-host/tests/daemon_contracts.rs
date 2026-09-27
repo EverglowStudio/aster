@@ -18,6 +18,8 @@ async fn ipc_publisher_persists_identity_and_last_good_body_across_restart() {
     let fixture = Fixture::new();
     fs::write(fixture.root.join("read me.md"), "你好 from the real source").unwrap();
     let (daemon, client) = fixture.start().await;
+    let body_observer = daemon.body_sync_queue_observer();
+    let body_window = body_observer.begin_window().unwrap();
     let project = client
         .register_project(
             "register".into(),
@@ -91,6 +93,19 @@ async fn ipc_publisher_persists_identity_and_last_good_body_across_restart() {
     let socket = daemon.address().socket;
     daemon.close().await.unwrap();
     assert!(!socket.exists());
+    let final_body = body_observer.snapshot();
+    assert_eq!(
+        final_body.lifecycle,
+        weft_core::BodySyncQueueLifecycle::Drained
+    );
+    assert_eq!(final_body.resident.total(), 0);
+    assert_eq!(final_body.total_high_water, 0); // Local Publisher work is not body sync.
+    assert_eq!(
+        body_window.snapshot().state,
+        weft_core::BodySyncWindowState::OwnerDrained
+    );
+    drop(daemon);
+    assert_eq!(body_observer.snapshot(), final_body);
     let daemon = Daemon::open(fixture.config.clone()).await.unwrap();
     let client = fixture.connect(&daemon).await;
     assert_eq!(

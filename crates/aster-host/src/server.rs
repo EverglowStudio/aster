@@ -161,6 +161,10 @@ impl CloudServer {
     pub fn platform_client(&self) -> Client {
         Client::direct(self.owner.clone())
     }
+    /// Observe the private Owner's body queues; a passive server can remain empty.
+    pub fn body_sync_queue_observer(&self) -> weft_core::BodySyncQueueObserver {
+        self.owner.body_sync_queue_observer()
+    }
     pub async fn wait_stopped(&self) -> Result<()> {
         wait(self.done.clone()).await
     }
