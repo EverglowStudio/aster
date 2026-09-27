@@ -238,6 +238,11 @@ async fn daemon_rejects_implicit_initialization_wrong_scope_and_source_escape() 
 async fn dropping_close_future_keeps_owned_shutdown_and_watch_cleanup_running() {
     let fixture = Fixture::new();
     let (daemon, client) = fixture.start().await;
+    let queue = daemon.publisher_queue_observer();
+    let retained = daemon.publisher_queue_observer();
+    assert!(!queue.snapshot().closed);
+    let window = queue.start_window().unwrap();
+    assert!(retained.start_window().is_none());
     let mut changes = client.source_changes();
     changes.next().await.unwrap().unwrap();
     let mut close = Box::pin(daemon.close());
@@ -251,6 +256,18 @@ async fn dropping_close_future_keeps_owned_shutdown_and_watch_cleanup_running() 
     client.close().await.unwrap();
     assert!(changes.next().await.is_none());
     daemon.close().await.unwrap();
+    let closed = queue.snapshot();
+    assert!(closed.closed);
+    assert_eq!(closed.resident, 0);
+    assert_eq!(closed.enqueued, closed.dequeued + closed.discarded_on_close);
+    drop(daemon);
+    assert_eq!(retained.snapshot(), closed);
+    assert_eq!(window.finish().current, closed);
+    // A live observer of the old instance cannot retain its database/socket.
+    let reopened = Daemon::open(fixture.config.clone()).await.unwrap();
+    assert!(!reopened.publisher_queue_observer().snapshot().closed);
+    assert_eq!(retained.snapshot(), closed);
+    reopened.close().await.unwrap();
 }
 
 #[tokio::test]

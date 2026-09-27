@@ -2,6 +2,17 @@
 
 `aster-daemon` owns one explicitly initialized local SQLite database, a private Unix listener, S07 Publisher and the source-control actor. Optional LAN TLS exposes Weft Item/body replication and the S04 peer identity from the same listener incarnation. On macOS the daemon publishes the actual bound port and `DaemonAddress::bonjour_txt` through system DNS-SD before `open` succeeds. Linux retains its existing listener and TXT behavior without a publisher. This crate does not launch a Bonjour browser. An explicitly configured execution capability additionally owns one S09 Codex app-server and mounts its existing execution service on Unix and authenticated LAN.
 
+`Daemon::publisher_queue_observer()` synchronously clones the observation handle
+from that same Control worker's Publisher. It reports actual resident hints,
+lifetime high-water, successful enqueue/dequeue counts, close discards, Full
+rejections and queue closure, with one optional observation window. See the
+[core contract](../aster-core/README.md) for exact counting/window semantics.
+Dequeue is not publication success. Retaining this handle or its window does not
+retain the daemon, channel, watcher or Owner; final counts remain readable after
+owned shutdown and drop. This adds no RPC, command, worker or separate Publisher.
+The cancelled-close daemon contract retains the handle through shutdown and
+reopens the same database/socket while the old observation remains readable.
+
 `aster-server` (feature `postgres`) owns an independently initialized PostgreSQL database. It serves authenticated document/body replication, peer identity and the existing opaque relay. It has no local-file source control, Publisher or execution adapter. A desktop initiates its outbound cloud connection. The daemon reserves its `aster-cloud` pairing before opening the Owner, then starts S04's identity-verified single-peer route with both organization/body sync. It never runs discovery for the cloud endpoint. S04 calls this direct configured route `Lan`; the expected route node here is the cloud replica, while relay commands explicitly target the daemon's independent execution node. Removing cloud configuration also reserves the old pairing so it cannot silently restart fixed-address sync.
 
 `Daemon::pull_relay_page(after)` remains a bounded read-only pull through the current verified lease. When both execution and cloud publishing are configured, the separate owned outbound worker performs real owner delivery and publishes durable facts before acknowledging the exact relay revision. An unconfigured/disconnected relay fails explicitly; an ACK never means that execution succeeded.

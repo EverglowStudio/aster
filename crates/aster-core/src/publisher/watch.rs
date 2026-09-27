@@ -1,9 +1,10 @@
-use super::types::*;
+use super::{queue::PublisherQueueObserver, types::*};
 use notify::{
     Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{ModifyKind, RenameMode},
 };
 use std::{
+    future::poll_fn,
     path::PathBuf,
     sync::{
         Arc,
@@ -22,7 +23,8 @@ pub(super) enum Hint {
 pub(super) struct Watch {
     watcher: Option<RecommendedWatcher>,
     tx: mpsc::Sender<Hint>,
-    pub rx: mpsc::Receiver<Hint>,
+    rx: mpsc::Receiver<Hint>,
+    queue: PublisherQueueObserver,
     overflow: Arc<AtomicBool>,
     pub unavailable: bool,
     interests: Vec<(PathBuf, SelectionKind)>,
@@ -36,6 +38,7 @@ impl Watch {
             watcher: None,
             tx,
             rx,
+            queue: PublisherQueueObserver::new(),
             overflow,
             unavailable: false,
             interests: Vec::new(),
@@ -47,10 +50,11 @@ impl Watch {
         self.unavailable = false;
         self.interests = paths.to_vec();
         let tx = self.tx.clone();
+        let queue = self.queue.clone();
         let overflow = self.overflow.clone();
         let interests = self.interests.clone();
         let watcher = RecommendedWatcher::new(
-            move |event| send(&tx, &overflow, &interests, event),
+            move |event| send(&tx, &queue, &overflow, &interests, event),
             Config::default().with_follow_symlinks(false),
         );
         let mut watcher = match watcher {
@@ -87,19 +91,43 @@ impl Watch {
     }
 
     pub fn hint(&self, event: notify::Result<Event>) {
-        send(&self.tx, &self.overflow, &self.interests, event);
+        send(
+            &self.tx,
+            &self.queue,
+            &self.overflow,
+            &self.interests,
+            event,
+        );
+    }
+    pub fn queue_observer(&self) -> PublisherQueueObserver {
+        self.queue.clone()
+    }
+    pub async fn recv(&mut self) -> Option<Hint> {
+        poll_fn(|cx| self.queue.poll_recv(&mut self.rx, cx)).await
+    }
+    pub fn try_recv(&mut self) -> std::result::Result<Hint, mpsc::error::TryRecvError> {
+        self.queue.try_recv(&mut self.rx)
     }
     pub fn take_overflow(&self) -> bool {
         self.overflow.swap(false, Ordering::AcqRel)
     }
     pub fn close(&mut self) {
+        // Notify can join a callback that is sending a hint. Never hold the
+        // accounting lock while dropping the watcher.
         self.watcher.take();
-        self.rx.close();
+        self.queue.close(&mut self.rx);
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
 fn send(
     tx: &mpsc::Sender<Hint>,
+    queue: &PublisherQueueObserver,
     overflow: &AtomicBool,
     interests: &[(PathBuf, SelectionKind)],
     event: notify::Result<Event>,
@@ -131,7 +159,7 @@ fn send(
         Ok(_) => Hint::Changed,
         Err(_) => Hint::Unavailable,
     };
-    if tx.try_send(hint).is_err() {
+    if queue.try_send(tx, hint).is_err() {
         overflow.store(true, Ordering::Release);
     }
 }
@@ -164,3 +192,7 @@ fn relevant(event: &Event, interests: &[(PathBuf, SelectionKind)]) -> bool {
         })
     })
 }
+
+#[cfg(test)]
+#[path = "watch_tests.rs"]
+mod tests;

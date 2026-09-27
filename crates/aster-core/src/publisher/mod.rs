@@ -9,10 +9,15 @@
 
 mod entities;
 mod filesystem;
+mod queue;
 mod repository;
 mod types;
 mod watch;
 
+pub use queue::{
+    PublisherQueueObserver, PublisherQueueSnapshot, PublisherQueueWindow,
+    PublisherQueueWindowSnapshot,
+};
 pub use repository::ProjectRepository;
 pub use types::*;
 
@@ -105,6 +110,12 @@ impl Publisher {
         &self.repository
     }
 
+    /// Observes only this Publisher's bounded notify hint queue. The handle
+    /// remains readable after close/drop and does not keep the Publisher alive.
+    pub fn queue_observer(&self) -> PublisherQueueObserver {
+        self.watch.queue_observer()
+    }
+
     /// Host file pickers call this only after the user explicitly chooses a path.
     /// A project by itself grants no publication scope.
     pub async fn select(
@@ -175,7 +186,7 @@ impl Publisher {
             let lifetime = self.repository.owner.lifetime();
             tokio::select! {
                 _ = lifetime.cancelled() => return Err(ConnectError::failed_precondition("publisher owner is closed")),
-                hint = self.watch.rx.recv() => {
+                hint = self.watch.recv() => {
                     if let Some(hint) = hint { self.accept_hint(hint); }
                     tokio::time::sleep(DEBOUNCE).await;
                 },
@@ -194,7 +205,7 @@ impl Publisher {
         }
         let mut report = BatchReport::default();
         for _ in 0..EVENT_CAPACITY {
-            match self.watch.rx.try_recv() {
+            match self.watch.try_recv() {
                 Ok(hint) => self.accept_hint(hint),
                 Err(_) => break,
             }

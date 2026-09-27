@@ -1,6 +1,6 @@
 use crate::{Result, registration::Registrations, unavailable};
 use aster_client::{MAX_CONTROL_BYTES, proto::aster::documents::v1 as wire};
-use aster_core::publisher::{Publisher, SelectionKind, SourceStatus};
+use aster_core::publisher::{Publisher, PublisherQueueObserver, SelectionKind, SourceStatus};
 use connectrpc::{RequestContext, Response, ServiceRequest, ServiceResult};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -36,6 +36,7 @@ pub(crate) struct Control {
     node_id: String,
     owner: Arc<Owner>,
     source_changes: watch::Receiver<()>,
+    publisher_queue: PublisherQueueObserver,
     sender: mpsc::Sender<Command>,
     stop: CancellationToken,
     pub done: watch::Receiver<Option<Result<()>>>,
@@ -46,6 +47,7 @@ impl Control {
         let registrations = Registrations::open(owner.clone(), workspace.clone()).await?;
         let mut publisher = Publisher::open(owner.clone(), workspace.clone()).await?;
         let source_changes = publisher.repository().source_changes();
+        let publisher_queue = publisher.queue_observer();
         let (sender, mut receiver) = mpsc::channel(CONTROL_CAPACITY);
         let (finished, done) = watch::channel(None);
         let stop = CancellationToken::new();
@@ -97,6 +99,7 @@ impl Control {
             node_id: owner.identity().into(),
             owner,
             source_changes,
+            publisher_queue,
             sender,
             stop,
             done,
@@ -105,6 +108,9 @@ impl Control {
 
     pub fn stop(&self) {
         self.stop.cancel();
+    }
+    pub fn publisher_queue_observer(&self) -> PublisherQueueObserver {
+        self.publisher_queue.clone()
     }
     pub async fn close(&self) -> Result<()> {
         self.stop();

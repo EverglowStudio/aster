@@ -1,5 +1,34 @@
 # Aster Core
 
+`publisher::Publisher::queue_observer()` returns a cloneable, local
+`PublisherQueueObserver` for its existing 128-slot notify hint queue. Each
+successful enqueue and receive updates the counts under the same short mutex
+as the queue operation. `resident` and `lifetime_high_water` are actual hint
+counts; rejected sends never increase them. `overflowed` counts only Full
+rejections, while the original overflow/reconcile behavior is unchanged.
+The conservation relation is `enqueued = dequeued + discarded_on_close + resident`.
+`dequeued` means handed to the Publisher, not processed, persisted or published.
+Close/drop releases queued hints as `discarded_on_close`, then leaves `closed`
+and the final counts readable. Notify is dropped outside the accounting lock.
+
+`start_window()` installs at most one `PublisherQueueWindow` across all clones,
+returning `None` while a window is installed. Its fixed-size snapshot includes
+`start`, `current` and `high_water`; the peak includes the resident count at
+installation and excludes earlier preparation peaks. Snapshot reads do not reset
+anything. `finish()` returns the final snapshot and releases the slot; dropping
+a window releases the slot too. Neither action changes publication, the lifetime
+peak or queue admission. Windows remain readable through queue closure, and may
+also be installed on the closed, static state. Observers retain only counts and
+one optional window, never a channel, watcher, Owner or task. No history, path
+labels, logging, RPC or background polling is added. Async receive still waits
+on Tokio's original queue waker without holding the mutex across an await.
+
+Direct queue contracts in `src/publisher/watch_tests.rs` cover actual admission,
+overflow, both receive paths, cancellation, preparation/window separation,
+concurrent production/consumption, and real notify close/drop with surviving
+observers. Publisher contracts additionally retain an observer through native
+notification/close and verify drop releases queued hints and Owner references.
+
 Conversation organization metadata remains version 1. Conversation bodies use
 version 2, independently of Weft's unchanged Item and body storage schemas.
 Version 1 conversation bodies are rejected with `ConversationError::Schema`.

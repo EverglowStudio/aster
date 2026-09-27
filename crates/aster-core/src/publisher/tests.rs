@@ -241,7 +241,7 @@ async fn cancelled_deselection_discards_stale_work(scan_worker: bool) {
         .await
         .unwrap();
     f.publisher.watch.close();
-    while f.publisher.watch.rx.try_recv().is_ok() {}
+    while f.publisher.watch.try_recv().is_ok() {}
     fs::write(f.root.join("a.md"), "must not publish after deselection").unwrap();
     let observed = filesystem::read_text(&f.root, "a.md", None);
     let Observation::Text {
@@ -391,15 +391,15 @@ async fn publisher_unselected_parent_events_do_not_wake_scans() {
     fs::create_dir(f.root.join("selected")).unwrap();
     f.select("selected", SelectionKind::Directory).await;
     f.sync().await;
-    while f.publisher.watch.rx.try_recv().is_ok() {}
+    while f.publisher.watch.try_recv().is_ok() {}
     f.publisher.hint(Ok(
         Event::new(EventKind::Modify(ModifyKind::Any)).add_path(f.root.join("unselected.md"))
     ));
-    assert!(f.publisher.watch.rx.try_recv().is_err());
+    assert!(f.publisher.watch.try_recv().is_err());
     f.publisher.hint(Ok(
         Event::new(EventKind::Modify(ModifyKind::Any)).add_path(f.root.join("selected/a.md"))
     ));
-    assert!(f.publisher.watch.rx.try_recv().is_ok());
+    assert!(f.publisher.watch.try_recv().is_ok());
     f.close().await;
 }
 
@@ -1059,6 +1059,7 @@ async fn publisher_replays_a_committed_body_after_lost_completion_without_duplic
 #[tokio::test]
 async fn publisher_notify_wakeup_and_close_leave_the_owner_usable() {
     let mut f = Fixture::new().await;
+    let queue = f.publisher.queue_observer();
     fs::write(f.root.join("a.md"), "before").unwrap();
     f.select("a.md", SelectionKind::File).await;
     f.sync().await;
@@ -1075,9 +1076,47 @@ async fn publisher_notify_wakeup_and_close_leave_the_owner_usable() {
     })
     .await
     .expect("native notify did not wake publication");
+    assert!(queue.snapshot().dequeued > 0);
+    let window = queue.start_window().unwrap();
     f.publisher.close().await.unwrap();
     f.publisher.close().await.unwrap();
+    let closed = queue.snapshot();
+    assert!(closed.closed);
+    assert_eq!(closed.resident, 0);
+    assert_eq!(closed.enqueued, closed.dequeued + closed.discarded_on_close);
+    assert_eq!(window.finish().current, closed);
     assert!(f.publisher.reconcile_batch().await.is_err());
     assert_eq!(f.body(&source).await, "notify change");
     f.owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn publisher_drop_releases_queued_hints_without_observer_retaining_owner() {
+    let owner = Owner::open("sqlite::memory:").await.unwrap();
+    let publisher = Publisher::open(owner.clone(), "queue-drop".into())
+        .await
+        .unwrap();
+    let owner_refs = Arc::strong_count(&owner);
+    let queue = publisher.queue_observer();
+    let retained = queue.clone();
+    let window = queue.start_window().unwrap();
+    assert_eq!(Arc::strong_count(&owner), owner_refs);
+    for _ in 0..3 {
+        publisher.hint(Ok(Event::new(EventKind::Any)));
+    }
+    assert_eq!(queue.snapshot().resident, 3);
+    drop(publisher);
+    let closed = retained.snapshot();
+    assert!(closed.closed);
+    assert_eq!(closed.resident, 0);
+    assert_eq!(closed.enqueued, 3);
+    assert_eq!(closed.dequeued, 0);
+    assert_eq!(closed.discarded_on_close, 3);
+    assert_eq!(Arc::strong_count(&owner), owner_refs - 1);
+    owner.close().await.unwrap();
+    let weak_owner = Arc::downgrade(&owner);
+    drop(owner);
+    assert!(weak_owner.upgrade().is_none());
+    assert_eq!(window.finish().current, closed);
+    assert_eq!(retained.snapshot(), queue.snapshot());
 }

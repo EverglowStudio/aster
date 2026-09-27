@@ -5,7 +5,7 @@ use crate::{
     registration::Registrations,
     scope, unavailable,
 };
-use aster_core::publisher::Publisher;
+use aster_core::publisher::{Publisher, PublisherQueueObserver};
 use aster_runtime::{execution::ExecutionOwner, execution_service::ExecutionService};
 use futures::StreamExt;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -43,6 +43,7 @@ pub struct Daemon {
     address: DaemonAddress,
     stop: CancellationToken,
     done: watch::Receiver<Option<Result<()>>>,
+    publisher_queue: PublisherQueueObserver,
 }
 
 impl Daemon {
@@ -281,6 +282,7 @@ impl Daemon {
         let cancellation = stop.clone();
         let owned = owner.clone();
         let sync = route.clone();
+        let publisher_queue = control.publisher_queue_observer();
         tokio::spawn(async move {
             let mut changes = owned.changes();
             let failure = async {
@@ -399,6 +401,7 @@ impl Daemon {
             address,
             stop,
             done,
+            publisher_queue,
         };
         #[cfg(target_os = "macos")]
         if let Some(announcement) = announcement
@@ -417,6 +420,11 @@ impl Daemon {
     }
     pub fn platform_client(&self) -> Client {
         Client::direct(self.owner.clone())
+    }
+    /// Returns the existing Control worker's Publisher queue observer. This is
+    /// local observation only; retaining it does not retain the daemon or Owner.
+    pub fn publisher_queue_observer(&self) -> PublisherQueueObserver {
+        self.publisher_queue.clone()
     }
     pub fn cloud_states(
         &self,
