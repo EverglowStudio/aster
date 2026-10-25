@@ -208,7 +208,7 @@ impl CloudConfig {
     }
 
     pub(crate) fn route(&self, scope: PeerScope) -> Result<weft_core::peer::RouteConfig> {
-        // The daemon has a single explicitly paired outbound peer. S04 verifies
+        // The daemon has a single explicitly paired outbound peer. `weft-core` route verification verifies
         // its identity and owns both sync domains; no Bonjour browser runs here.
         let config = weft_core::peer::RouteConfig {
             scope,

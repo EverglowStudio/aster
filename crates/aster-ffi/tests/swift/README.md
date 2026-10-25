@@ -3,21 +3,21 @@
 `Sources/ConversationSmoke` imports the official generated `AsterFfiApple` package.
 It contains no handwritten binding declarations or alternate business RPC. The
 native fixture mounts the production Weft router and `ExecutionService` around a
-real SQLite S09 owner, while reusing S09's synthetic protocol subprocess. This is
+real SQLite execution owner owner, while reusing execution owner's synthetic protocol subprocess. This is
 an ABI/typed-consumer contract, not an installed-model or Apple UI/IME test.
 
 The consumer creates a task, sends immutable input, repeats the same command,
 reads one-entry metadata pages and a typed assistant entry/body, then closes
 streams, readers and actions. The runner signals the fixture to drain/reap before
 its temporary database/project are removed. Failure exits nonzero and leaves
-only synthetic evidence. Existing S13 product files are not changed.
+only synthetic evidence. Existing Apple document app product files are not changed.
 
-No generation/build/run has been performed in the S11 worktree. After central
-root/lock integration, an Apple Silicon Mac can execute these sequential commands
-from the integrated Aster repository. Keep the centrally selected shared target
-and cached dependency source. The `sources(True)` call resolves and checks the
-actual fixed Weft/UniFFI runtime, macros, generator and host source; no second fork
-checkout or manually selected generator revision is used.
+An Apple Silicon Mac can execute these sequential commands from the Aster
+repository root with the fixed dependencies already available. Reuse
+`CARGO_TARGET_DIR` when sharing a cache. The `sources(True)` call resolves and
+checks the actual fixed Weft/UniFFI runtime, macros, generator and host source;
+no second fork checkout or manually selected generator revision is used.
+The literal `ASTER_S11_BINDINGS` name is consumed by the checked-in Swift package.
 
 ```sh
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
@@ -53,11 +53,11 @@ The existing formal mobile/Catalyst generation path remains:
 python3 tools/apple.py --offline bindings
 ```
 
-It validates generated slices and source guards. S14 will consume these exported
-conversation types in Apple controls. `AsterLibrary::conversations()` borrows the
+It validates generated slices and source guards. Apple conversation controls
+consume these exported types. `AsterLibrary::conversations()` borrows the
 document replica/IPC client. `AsterConversations::connect_daemon` requires an
 actually registered execution service and rejects a document-only endpoint.
 Rust hosts can inject direct/routed `ExecutionClient` and relay clients using
-`AsterConversations::from_clients`; S16 owns that host assembly and endpoint auth.
+`AsterConversations::from_clients`; host execution integration owns that host assembly and endpoint auth.
 Apple normal dependencies contain no `aster-runtime`, `aster-host`, native Codex
 adapter or PostgreSQL feature. The fixture's dev-only native graph is separate.

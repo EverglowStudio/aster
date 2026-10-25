@@ -163,7 +163,7 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
         connected.route.generation
     );
 
-    // Keep S11's actual Unix PreparedCommand path in use while the mobile view observes it.
+    // Keep the typed conversation API's actual Unix PreparedCommand path in use while the mobile view observes it.
     let unix =
         AsterConversations::connect_daemon(socket, WORKSPACE.into(), address.node_id.clone())
             .await

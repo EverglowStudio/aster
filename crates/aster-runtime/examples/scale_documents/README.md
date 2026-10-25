@@ -141,42 +141,45 @@ in-driver CPU/RSS, PG, Apple rendering, multi-endpoint sync and OS-cold cache.
 Configured capacities are not measured queue peaks. Short lifecycle results
 cannot establish long-term absence of leaks.
 
-## Central execution
+## Build and run
 
-Build once after integration into Aster using the existing shared target cache,
-two jobs and `CARGO_INCREMENTAL=0`. Do not compile while sampling. For example,
-from the workspace root after the central owner confirms the queue is idle:
+Run from the Aster repository root. Supply the fixed `aster-10000` corpus
+separately as `ASTER_SCALE_INPUT`; it is not included in this repository. Build
+once, then run the release binary without concurrent compilation or sampling.
 
 ```sh
-CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/weft-demo/target" \
-  cargo build --manifest-path aster/Cargo.toml --locked --release \
-  -p aster-runtime --example scale_documents
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+: "${ASTER_SCALE_INPUT:?select the fixed aster-10000 corpus}"
+mkdir -p .artifacts
+cargo build --locked --release -p aster-runtime --example scale_documents
 
-weft-demo/target/release/examples/scale_documents run \
-  --input-root .artifacts/product-fixtures/aster-10000 \
-  --output .artifacts/s17-documents-small-01 --documents 3 --cycles 20
+"$CARGO_TARGET_DIR/release/examples/scale_documents" run \
+  --input-root "$ASTER_SCALE_INPUT" \
+  --output .artifacts/documents-small-01 --documents 3 --cycles 20
 
-weft-demo/target/release/examples/scale_documents prepare \
-  --input-root .artifacts/product-fixtures/aster-10000 \
-  --output .artifacts/s17-documents-1000-01 --documents 1000
+"$CARGO_TARGET_DIR/release/examples/scale_documents" prepare \
+  --input-root "$ASTER_SCALE_INPUT" \
+  --output .artifacts/documents-1000-01 --documents 1000
 
-python3 tools/perf_process.py --timeout 7200 \
-  --report .artifacts/s17-documents-1000-01.process.json -- \
-  weft-demo/target/release/examples/scale_documents measure \
-  --output .artifacts/s17-documents-1000-01 --cycles 20 \
-  > .artifacts/s17-documents-1000-01.ndjson \
-  2> .artifacts/s17-documents-1000-01.stderr.ndjson
+"$CARGO_TARGET_DIR/release/examples/scale_documents" measure \
+  --output .artifacts/documents-1000-01 --cycles 20 \
+  > .artifacts/documents-1000-01.ndjson \
+  2> .artifacts/documents-1000-01.stderr.ndjson
 ```
 
-Repeat preparation and measurement for new suffixes `02` and `03`; do not reuse
-`01`. Capture prepare output separately. Use the release artifact with the
-default stack; do not tune `RUST_MIN_STACK`. A process reopen leaves OS caches
-intact. Three isolated samples support descriptive statistics, not reliable
-tail latency or an invented speedup over an unavailable baseline.
+For process CPU/RSS, wrap only the built `measure` invocation with an external
+sampler. No process sampler is shipped here. Record its clock, sample interval,
+child-process scope and timeout independently of the driver's operation windows.
+Do not describe internal elapsed times as process CPU or memory measurements.
 
-The central runner records the real source revision/dirty state, each source
-hash, lockfile hash, tool versions, input manifest hash, binary hash, argv,
-timestamps and raw exit status. A changed source/lock/binary invalidates that
-sample. Preserve failed evidence and use a fresh directory for a later attempt.
-`tools/perf_process.py` measures whole-process CPU/max RSS and 100 ms single-PID
-RSS samples; retain its limitations on children, short peaks and total memory.
+Repeat preparation and measurement with fresh output suffixes; never reuse a
+measured directory. Capture prepare output separately and retain failed reports.
+Use the default stack; do not tune `RUST_MIN_STACK`. Process reopen leaves OS
+caches intact. Three independent samples support descriptive statistics, not
+reliable tail latency or an invented speedup over an unavailable baseline.
+
+Record source revision/dirty state, source/lock/input/binary hashes, tool versions,
+argv, timestamps and exit status with each sample. A changed input invalidates
+comparisons that assume identical inputs. A successful corpus preparation is not
+a successful publication or product run.

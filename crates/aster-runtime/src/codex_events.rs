@@ -4,7 +4,7 @@
 //! per-record sequence is independent of the adapter's generation-wide sequence.
 //! Requests, retry diagnostics, and process failure remain execution-owner facts;
 //! only turn/completed fixes a transcript's terminal state. This module is the
-//! S09 composition boundary; the cross-platform core knows only SourceEvent.
+//! `aster-runtime` composition boundary; the cross-platform core knows only SourceEvent.
 
 use aster_codex::{
     Event,
@@ -18,8 +18,8 @@ use weft_core::items::{ItemBodyValue as Value, ItemError};
 
 const TURN_PLAN_ENTRY: &str = "codex.turn.plan";
 
-/// Normalize the real S06 event type. `record_sequence` is durably assigned by
-/// S09; never pass the adapter's global delivery sequence as the record sequence.
+/// Normalize the real `aster-codex` event type. `record_sequence` is durably assigned by
+/// `aster-runtime`; never pass the adapter's global delivery sequence as the record sequence.
 /// Replaying the same generation/delivery pair must reuse the original result.
 /// Persist the returned typed SourceEvent with its sequence before publishing it
 /// through Conversations::publish_events. After a crash or ambiguous write, load

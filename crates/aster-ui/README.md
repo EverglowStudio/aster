@@ -1,6 +1,6 @@
 # Aster conversation UI
 
-Portable Rust views over the existing S08 conversation records and S09 execution
+Portable Rust views over the existing conversation record conversation records and execution owner execution
 facts. There is no native adapter, host, PostgreSQL feature, renderer, scheduler
 or second persistent command queue in this crate. Apple can use this crate and
 `aster-client` without linking `aster-runtime`.
@@ -37,7 +37,7 @@ Apple captures the original reader and its generation with the entry ID, discard
 requests and results from a replaced reader without forwarding them to its replacement.
 
 `Unavailable(NotLoaded/AwaitingInitialization)` is separate from `Preparing` and
-a ready page. S08 still validates the complete body: a Weft `Ready`/zero-pending
+a ready page. Conversation record still validates the complete body: a Weft `Ready`/zero-pending
 raw prefix is not necessarily a completed Aster publication. Unsupported schemas
 close the reader with a typed error. Read-only observations reconnect with capped
 backoff; the body reader stops after six consecutive unsuccessful attempts and
@@ -61,14 +61,14 @@ These methods return an immutable `PreparedCommand`, without dispatching it.
 `submit()` and `submit_relay()` transport the same command ID, target and digest.
 `prepared(envelope)` also accepts an existing canonical envelope for explicit
 retry after a route change. UI preparation and observer state are in memory;
-the persistent inbox/outbox and all scheduling belong to S09. There is no claim
+the persistent inbox/outbox and all scheduling belong to execution owner. There is no claim
 that a command was queued until a real receipt has arrived. Retrying interrupted
 preparation must use the same IDs and inputs; no automatic mutation retry occurs.
 
-`CommandViewState.owner` is the durable S09 receipt; `relay` is a separate
+`CommandViewState.owner` is the durable execution owner receipt; `relay` is a separate
 transport receipt. `WaitingForInput`, `WaitingForProject`, `AwaitingResolution`,
 terminal status, generation, source turn and publication-pending facts come from
-S09. `OutcomeUnknown` never triggers an external RPC retry. `reconcile` is an
+execution owner. `OutcomeUnknown` never triggers an external RPC retry. `reconcile` is an
 explicit user operation on an already owned conversation.
 
 `withdraw_relay()` shows `AwaitingOwner`, even when the relay returned a tombstone.
@@ -82,23 +82,23 @@ those calls. It neither owns nor closes the execution owner.
 | Resource | Bound |
 | --- | --- |
 | Metadata/body entry page | 1–64 entries |
-| Active turn readers per view | 8; each body remains under S02/S08 limits |
+| Active turn readers per view | 8; each body remains under document body/conversation record limits |
 | In-flight action calls / body page requests | 8 each; excess rejected |
 | Prepared-command observations per controller | 64; coalescing state, one watch each |
 | FFI action controllers per conversation view | 8 |
 | Execution/relay unary transport wait | 30 seconds; timeout preserves uncertainty |
-| Execution command / document references | Existing S09 256 KiB / 32 |
+| Execution command / document references | Existing execution owner 256 KiB / 32 |
 | Live requests | 128; 4 MiB each, 16 MiB total; Connect response 24 MiB |
 
 `tests/conversation_views.rs` uses real SQLite and manifest/chunk/body replication
 for header-only lists, empty continuations, late bodies, ready raw prefixes,
 versioned entry pages, Unicode deltas, multiple subscribers and active lease
 release. `aster-runtime/tests/conversation_ui.rs` composes the production Connect
-service, S09 owner and original protocol subprocess fixture. It checks duplicate
+service, execution owner owner and original protocol subprocess fixture. It checks duplicate
 routes/digests, withdrawal arbitration, typed FFI questions/approval tokens and
 old controls, body prefixes across reopen, dropped futures, close and unknown
 outcomes without resubmission. The subprocess fixture is not installed-Codex
-evidence. S06/S09/S13 assertions and timeouts are unchanged.
+evidence. Codex adapter/execution owner/Apple document app assertions and timeouts are unchanged.
 
 These new contracts are prepared, not run. After central root/lock wiring, run
 sequentially with the shared target, `CARGO_INCREMENTAL=0` and `CARGO_BUILD_JOBS=2`:
@@ -116,6 +116,6 @@ cargo check --locked --offline -p aster-ffi --target aarch64-apple-ios-sim
 ```
 
 Formal Swift generation and the native minimum consumer are documented in
-[`aster-ffi/tests/swift/README.md`](../aster-ffi/tests/swift/README.md). S14 owns the
-actual Apple conversation controls/IME and S16 mounts execution on real hosts;
+[`aster-ffi/tests/swift/README.md`](../aster-ffi/tests/swift/README.md). Apple conversation UI owns the
+actual Apple conversation controls/IME and host execution integration mounts execution on real hosts;
 neither is claimed by these module contracts.

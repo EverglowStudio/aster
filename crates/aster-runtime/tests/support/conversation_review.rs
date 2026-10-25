@@ -1,4 +1,4 @@
-//! Selected S11 review contracts over the existing production Connect fixture.
+//! Selected the typed conversation API review contracts over the existing production Connect fixture.
 use super::{Endpoint, Fixture, WAIT, WORKSPACE};
 use aster_core::conversation::{BlockContent, Conversations, TurnContent, TurnRole, TurnStatus};
 use aster_ffi::AsterConversations;

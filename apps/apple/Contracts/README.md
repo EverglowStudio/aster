@@ -1,18 +1,18 @@
 # Apple conversation consumer
 
-The S14 source consumes the actual S11 `AsterFfiApple` declarations. It has not
-been built, typechecked, generated, tested or run in its source worktree. The
-App/library hooks are delivered separately in the candidate's `app-wiring.patch`
-for central integration. No Rust implementation, pin, lockfile, project manifest,
-source permission, document mutation or connection configuration is changed.
+The Apple conversation UI consumes generated `AsterFfiApple` declarations and
+is connected to the app's library and native navigation. Swift owns input drafts,
+focus and display lifetimes; Rust owns persistence, command identity, delivery
+and execution state. This document describes the source contract and validation
+entry points, not proof that a newly built app has run on a device.
 
 `ConversationModel` owns one independent `AsterConversations` view, one metadata
 page and at most four active turn readers. Each reader shows one typed entry at a
-time, keeping the combined maximum of 512 blocks within S12's existing budget.
+time, keeping the combined maximum of 512 blocks within content renderer's existing budget.
 Native controls follow opaque forward cursors, including empty pages. Rust
 validates body-version cursors. Organization changes reset live list cursors.
 The default latest window follows metadata pages of 64 while retaining only the
-last four rows; S11 has no reverse/tail API. This scan is owned and cancellable,
+last four rows; typed execution client has no reverse/tail API. This scan is owned and cancellable,
 opens no historical bodies and adds no history cache. Its cost for large histories
 must be measured centrally; it is not claimed as a constant-time tail query.
 No total count is inferred from a partial page. Entry/block pairs have stable
@@ -48,7 +48,7 @@ or withdraw it. The App integration must await this close before closing its
 existing library. Input drafts survive this in-process close/open; process-death
 draft persistence is not implemented.
 
-The shared WKWebView coordinator keeps the original S13 transfer timeouts,
+The shared WKWebView coordinator keeps the original Apple document app transfer timeouts,
 budgets, generation fencing, commit ACK and recovery. The additional consumer
 accepts code-copy/link events only for Items in the committed display window.
 JavaScript receives display data, never command capabilities, drafts or requests.
@@ -58,31 +58,32 @@ not a fabricated completed or empty assistant reply. Oversized encoded snapshots
 fail visibly without truncation; four individually valid large turn bodies can
 still exceed the existing aggregate 8 MiB display budget.
 
-## Required S16 wiring
+## Execution and recovery wiring
 
-1. Mount the real `ExecutionService` on the daemon. A document-only endpoint
-   correctly fails `commands(executionNode:)`/`connectDaemon` Describe.
-2. In Rust, inject authenticated/routed execution and the optional relay into
-   the conversation view borrowed from `AsterLibrary`. Its current exported
-   `conversations()` uses `from_clients(..., None, None, ...)`; the mobile replica
-   has no execution service. S14 does not create another Owner or network client.
-3. Expose Rust-owned command recovery and route capabilities. Current Swift FFI
-   can list receipts but cannot reconstruct a canonical prepared envelope after
-   restart. A receipt alone is insufficient for retry or withdrawal. Restored
-   receipts therefore show this limitation; their complete running targets can
-   still drive real stop/steer. Relay buttons call the actual FFI and surface its
-   unavailable error until a relay exists. Rust must own automatic route choice,
-   offline persistence, same-ID recovery and execution/relay composition.
+The daemon mounts `ExecutionService` when its explicit execution configuration is
+present. A document-only endpoint fails the execution Describe handshake.
+Catalyst connects through the daemon's authenticated Unix endpoint. On mobile,
+`AsterLibrary::conversations()` borrows the library's Rust `CommandRuntime` through
+`AsterConversations::from_runtime`; the command runtime owns route choice,
+persistent preparation, same-ID recovery and relay delivery. The view does not
+create a second Owner or network client. See the
+[command runtime contract](../../../crates/aster-ui/src/command_runtime/README.md).
 
-These gaps block full mobile/remote/offline product acceptance. No fake service,
-assistant content, host capability or synthetic UI success substitutes for S16.
+`durableCommands()` exposes the persistent runtime when present. The separate
+explicit-client API retains prepared handles for its live view; a receipt alone
+is not a complete retry envelope. Unknown outcomes, owner withdrawal, relay
+withdrawal and `TooLate` remain distinct facts. Reopening a durable mobile queue
+does not authorize blindly resending uncertain external effects.
 
-## Central validation commands (not run)
+Real model, Apple input/IME, offline route and cleanup behavior still require
+execution on the configured hosts. Synthetic protocol and UI fixtures establish
+only their stated contracts.
 
-Apply the frozen source candidate and the separate App hooks to central Aster,
-preserving all unrelated S15 edits. Use its shared target, two jobs and no
-incremental compilation. Existing S11/S13 assertions and deadlines are unchanged.
-Do not run these from the source worktree.
+## Validation commands
+
+Run from the Aster repository root using two build jobs and no incremental
+compilation. Serialize work sharing a build cache. Existing reader, link,
+transfer and command assertions and deadlines remain unchanged.
 
 ```sh
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
@@ -97,7 +98,7 @@ python3 tools/apple.py --offline build --platform catalyst
 ```
 
 `ConversationPresentationTests` (four) and `ConversationInputTests` (two) are
-new UIKit/typed-display contracts. Run them with the three existing S13 test
+new UIKit/typed-display contracts. Run them with the three existing Apple document app test
 classes on the chosen simulator, using its actual UDID and the integrated
 generated workspace. This includes all original reader/link/transfer assertions.
 
@@ -108,7 +109,7 @@ xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO test
 ```
 
-Prepare the Catalyst test binary before starting the original S11 fixture, whose
+Prepare the Catalyst test binary before starting the original typed execution client fixture, whose
 120-second lifetime must not include a build. Use the already-authorized Apple
 Development identity `BA9E5F7FC987E6B9EA69B27D7811FF46FCC5C979`, Team
 `988X5R3XCJ`, for this central Mac test product. The ad-hoc/no-Team product was
@@ -116,7 +117,7 @@ rejected by hardened-runtime library validation before any test case in
 `catalyst-r1-ffi-contracts-02`; ad-hoc signing is not a working test-host recipe.
 
 ```sh
-ASTER_S14_SIGNING_IDENTITY=BA9E5F7FC987E6B9EA69B27D7811FF46FCC5C979
+: "${ASTER_S14_SIGNING_IDENTITY:?select your existing Apple Development identity}"
 xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   -configuration Release -destination 'platform=macOS,variant=Mac Catalyst' \
   -derivedDataPath apps/apple/.build/DerivedData-catalyst -jobs 2 \
@@ -162,8 +163,8 @@ consumer/fixture exits were 0, and the fixture closed without failure and was
 reaped. These are central execution results; the source worker did not run the
 commands. Store, Connect and execution
 owner were real, while Codex output remained synthetic. This does not establish
-real conversation UI, Chinese IME, the S15 WebKit keyboard repair, or the pending
-S16 product execution/relay wiring.
+real conversation UI, Chinese IME, the LAN discovery WebKit keyboard repair, or the pending
+Host execution integration product execution/relay wiring.
 
 Set `ASTER_S14_XCTESTRUN` to that build's exact `.xctestrun` path under
 `apps/apple/.build/DerivedData-catalyst/Build/Products`, recording its hash. The
@@ -187,7 +188,7 @@ shutdown. Missing configuration is an error, not an XCTest skip. Retain failed
 runs and use a fresh evidence directory for each attempt.
 
 The two Catalyst contracts use the actual `ConversationModel`, generated Swift,
-production Connect, SQLite and S09 owner. They cover create/send/double-click
+production Connect, SQLite and execution owner owner. They cover create/send/double-click
 admission, exact-handle duplicate receipt, a typed Unicode body, window release,
 close/reopen and surviving owner receipts, running steer/interrupt, secret
 questions, original approval responses and rejected stale tokens. Their only
@@ -245,7 +246,7 @@ backlog; display data and renderer behavior are unchanged.
 
 ## Actual UI contract for both Apple hosts
 
-After S16 supplies a real configured endpoint, run the following on the iPhone
+With a real configured execution endpoint, run the following on the iPhone
 simulator and signed Catalyst App. Record each actual source/binding/App/renderer
 hash, screenshot or AX observation and the corresponding owner/adapter fact.
 
@@ -277,8 +278,8 @@ hash, screenshot or AX observation and the corresponding owner/adapter fact.
   Confirm owned streams and active-body leases drain, cleanup failures remain
   visible, and accepted execution continues until explicitly stopped. Reopen
   and compare persisted receipts without claiming restored delivery controls.
-- Reuse all S13 source picker, read-only document, link, timeout and close/open
-  regressions. No source permission, document mutation or S15 route behavior
+- Reuse all Apple document app source picker, read-only document, link, timeout and close/open
+  regressions. No source permission, document mutation or LAN discovery route behavior
   change is authorized by the conversation integration.
 
 The original candidate remains frozen separately from the selected R1-01 delta.

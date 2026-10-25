@@ -172,7 +172,7 @@ async fn actual_adapter_types_preserve_reasoning_parts_tool_results_and_final_re
 
 #[tokio::test]
 async fn finish_only_completion_preserves_running_tool_observations_across_sql_reopen_and_replay() {
-    // Reduced from the real S16 terminal publication: a running command call
+    // Reduced from the real host execution terminal publication: a running command call
     // and result, a completed final assistant entry, then only Finish(Completed).
     // No tool completion or interrupt notification is invented for this trace.
     let temp = tempfile::tempdir().unwrap();

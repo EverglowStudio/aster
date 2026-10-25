@@ -57,7 +57,7 @@ The async signature above was checked in the local WebKit Swift interface. `rece
 5. Only honor main-frame events from the expected bundled page and current WebView/session. Validate protocol version, identity, generation, sequence, event kind, and allowed display action fields on the native side. Native navigation policy must cancel page-initiated external navigation and new windows. Open approved external links through native APIs; resolve relative links only to already-published Document Items within the selected source scope. Never expand publishing scope because of a Markdown link.
 6. On `webViewWebContentProcessDidTerminate`, release the old sender/ACK state and reload the resources. Await the new session's `ready`, then send a current snapshot. Close/destroy removes script handlers, subscriptions, and sender timers. The renderer releases its assembly and React root on `pagehide`.
 
-Actual Swift sender/handler integration and native display actions belong to S13/S14. The executable `fixture/sender.ts` is the reference transport algorithm, not a claim that the native implementation already exists.
+Actual Swift sender/handler integration and native display actions belong to Apple document app/Apple conversation UI. The executable `fixture/sender.ts` is the reference transport algorithm, not a claim that the native implementation already exists.
 
 ## Segmented transport
 
@@ -138,4 +138,4 @@ Stable block/turn keys retain DOM for unchanged content. Before a complete view 
 
 ## Remaining integration evidence
 
-The source and assertions are prepared. Dependency installation/lockfile, typecheck, unit tests, both builds, real browser runs, and visual screenshot inspection must be performed by the integration owner. S13/S14 must wire actual Rust DTOs through the Swift sender, native clipboard/navigation, teardown/rebuild, and real Apple hosts. This package does not claim those native or business acceptance results.
+The source and assertions are prepared. Dependency installation/lockfile, typecheck, unit tests, both builds, real browser runs, and visual screenshot inspection must be performed by the integration owner. Apple document app/Apple conversation UI must wire actual Rust DTOs through the Swift sender, native clipboard/navigation, teardown/rebuild, and real Apple hosts. This package does not claim those native or business acceptance results.

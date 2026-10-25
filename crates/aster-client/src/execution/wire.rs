@@ -12,7 +12,7 @@ use weft_core::{
 
 pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_REQUEST_CONTENT_BYTES: usize = 16 * 1024 * 1024;
-// S09 budgets the variant's content. The canonical enum adds at most 32 bytes.
+// `aster-runtime` budgets the variant's content. The canonical enum adds at most 32 bytes.
 pub const REQUEST_TAG_BYTES: usize = 32;
 
 /// Enforce both supported encodings without allocating beyond the JSON budget.

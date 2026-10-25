@@ -1,4 +1,4 @@
-//! Source-only S17 driver; run separately from compilation and other workloads.
+//! Source-only synchronization scale driver; run separately from compilation and other workloads.
 #[cfg(all(
     feature = "postgres",
     unix,

@@ -1,6 +1,6 @@
 # Conversation scale driver
 
-This native Unix example consumes the workspace's frozen synthetic Aster corpus
+This native Unix example consumes a separately supplied fixed synthetic Aster corpus
 through public `ProjectRepository`, `Conversations`, SQLite `Owner`, and
 `aster-ui` APIs. It does not start Codex, a daemon, a transport, or an Apple app.
 No dependency, production API, storage budget, or stack size is changed.
@@ -40,7 +40,7 @@ runs are retained; this driver does not resume them automatically.
 roles, exact predecessor/entry/tool IDs, complete 2,048-byte UTF-8 text, count,
 and manifest byte length. It freezes the first `N` original NDJSON lines and
 their typed source events, flushes them to disk, then creates the SQLite Owner.
-The workspace's separate SHA-256 validation of the 1,002-file manifest remains
+Separate SHA-256 validation of the 1,002-file manifest remains
 the original corpus provenance; this driver records BLAKE3 digests of the files
 it actually consumes and does not claim to recompute SHA-256.
 
@@ -69,7 +69,7 @@ existing host API. Wait for the current driver process to finish successfully
 before handing off the library; `owner_closed` records a past close, not a live
 lock. The synthetic project registration contains its local absolute root, so
 keep the library/project directory in place. Host and Apple execution are
-separate S18 work, not validated by this example.
+separate product validation work, not validated by this example.
 
 User records use `submit_input`'s canonical `input`/`text` IDs; `records.ndjson`
 maps their fixture `input_id` to the actual Item ID. Assistant entries retain
@@ -170,12 +170,26 @@ relative report filename. Errors go to stderr. The report records
 `network_bytes: "not_measured"` and `transport: "direct"`; it makes no network,
 real Codex, synchronization, rendered-frame, or Apple input latency claim.
 
-Build centrally in release mode with the existing lockfile/cache and ordinary
-stack. Run the already built binary through workspace `tools/perf_process.py`
-for separate prepare and measure CPU/RSS. Process rusage includes input checks,
-warm reads and lifecycle verification; it is not a per-stage CPU/RSS measure.
-Use three independently prepared libraries per formal size and retain failed
-samples. Three samples support descriptive statistics only, not reliable tail
-latency. Freeze source/lock/binary/input hashes, exact argv and tool versions in
-the outer runner. Worker handoff artifacts contain the exact build, small
-correctness and 100/1,000/10,000 x 3 command sequence.
+Build from the Aster repository root with the existing lockfile and ordinary
+stack. The fixed `aster-10000` corpus must be supplied separately; it is not
+included in this repository.
+
+```sh
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+: "${ASTER_SCALE_INPUT:?select the fixed aster-10000 corpus}"
+mkdir -p .artifacts
+cargo build --locked --release -p aster-runtime --example scale_conversations
+"$CARGO_TARGET_DIR/release/examples/scale_conversations" prepare \
+  --input-root "$ASTER_SCALE_INPUT" --output .artifacts/conversations-100-01 --turns 100
+"$CARGO_TARGET_DIR/release/examples/scale_conversations" measure \
+  --input-root .artifacts/conversations-100-01 --output .artifacts/conversations-100-01-report --turns 100
+```
+
+Use fresh prepare and report directories for each sample and retain failed runs.
+For process CPU/RSS, wrap the already built binary with an external sampler,
+separately for prepare and measure. No sampler is included here. Process rusage
+includes input checks, warm reads and lifecycle verification; it is not per-stage
+CPU/RSS. Keep builds outside sampling. Three independent libraries per size
+support descriptive statistics only. Record source/lock/binary/input hashes,
+exact argv, exit status, host conditions and tool versions with the results.

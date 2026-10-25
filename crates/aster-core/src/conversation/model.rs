@@ -164,7 +164,7 @@ pub enum BlockContent {
     },
 }
 
-/// A normalized publication event, persisted by S09 before calling the reducer.
+/// A normalized publication event, persisted by `aster-runtime` before calling the reducer.
 /// `sequence` starts at one for this role record, regardless of adapter restarts.
 /// Replays retain both the original ID and the original sequence. A gap is
 /// rejected without buffering; it must be repaired from the durable source log.

@@ -1,8 +1,8 @@
 # Aster
 
-AI application, developed through [Weft Workspace](https://github.com/EverglowStudio/weft-workspace).
+AI application for synchronized documents, durable conversations, and managed Codex execution, built on [Weft](https://github.com/EverglowStudio/weft).
 
-This repository provides Rust document sessions in `crates/aster-core`, a native Codex app-server adapter in [`crates/aster-codex`](crates/aster-codex/README.md), and a durable execution owner in [`aster-runtime`](crates/aster-runtime/README.md). The Apple app consumes standalone typed product FFI bindings for the project/document library, conversation output, execution controls and bounded reader recovery. Phones use the configured LAN/cloud route and persistent command queue; Catalyst also exposes local source control over the private Unix socket. Phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface. Supported scenarios and actual validation limits are recorded in the workspace.
+This repository provides Rust document sessions in [`aster-core`](crates/aster-core/README.md), a native Codex app-server adapter in [`aster-codex`](crates/aster-codex/README.md), and a durable execution owner in [`aster-runtime`](crates/aster-runtime/README.md). The [Apple app](apps/apple/README.md) consumes standalone typed product FFI bindings for the project/document library, conversation output, execution controls and bounded reader recovery. Phones use the configured LAN/cloud route and persistent command queue; Catalyst also exposes local source control over the private Unix socket. Phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface. Component READMEs describe supported behavior and distinguish protocol tests from real model and device validation.
 
 ## Selected text publication
 
@@ -16,7 +16,7 @@ Published document Entries use the selected source's filename as their explicit 
 
 The native [`aster-host`](crates/aster-host/README.md) provides an explicitly initialized SQLite daemon and a PostgreSQL server. Its dependencies and entry points are limited to native Unix hosts; unsupported binary targets report an error. The portable crates and workspace WASM check do not imply a browser-hosted daemon. The daemon owns selected-source publication independently of the Apple App, exposes source control only on its private Unix socket, and can serve document replication over authenticated TLS. The server validates its provisioned schema and exposes document/relay protocols without local source control or a Codex runtime.
 
-[`aster-client`](crates/aster-client/README.md) supplies typed read-only catalog access and the separate Unix source-control capability. Relative-link lookup uses bounded pages and opaque cursors; consumers restart after catalog changes. Local contract results and product/device evidence are tracked in the workspace; these components alone do not establish a deployed cloud or cross-device route.
+[`aster-client`](crates/aster-client/README.md) supplies typed read-only catalog access and the separate Unix source-control capability. Relative-link lookup uses bounded pages and opaque cursors; consumers restart after catalog changes. These components alone do not establish a deployed cloud or cross-device route; provision and validate the intended hosts separately.
 
 ## Conversation records
 
@@ -65,7 +65,7 @@ cargo test --locked
 cargo check --locked --target wasm32-unknown-unknown
 ```
 
-Cargo configuration limits builds to two jobs, disables incremental compilation, and fetches Git dependencies through the Git CLI. Cross-repository validation and build-cache coordination belong to the workspace.
+Cargo configuration limits builds to two jobs, disables incremental compilation, and fetches Git dependencies through the Git CLI. Set `CARGO_TARGET_DIR` externally when reusing a build cache. Serialize builds that share it, and keep compilation separate from performance sampling.
 
 Build the native execution daemon with the release profile for product runs:
 
@@ -75,6 +75,4 @@ cargo build --release --locked -p aster-host --bin aster-daemon
 
 The unoptimized development/test profile is a different performance condition. Request and shutdown deadlines remain enforced in both profiles; a release result does not retroactively validate a failed development run. See the [host configuration](crates/aster-host/README.md) for explicit initialization, execution paths and authentication provisioning.
 
-Development conventions, architecture, plans, validation records, and cross-repository scripts are maintained in the workspace [documentation](https://github.com/EverglowStudio/weft-workspace/tree/main/docs) and [contribution instructions](https://github.com/EverglowStudio/weft-workspace/blob/main/AGENTS.md).
-
-Commit and push changes here before updating the workspace submodule pointer. The workspace pins exact commits; a branch name alone is not a version lock.
+Use the component READMEs for focused test and host setup commands. Keep public documentation and code comments in English, use English Conventional Commits and linear history, and preserve the exact Weft dependency revision. Shared interface or generator changes require rebuilding the affected bindings and checking their actual consumers.

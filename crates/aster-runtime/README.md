@@ -1,6 +1,6 @@
 # Aster Runtime
 
-Native composition crate for the S09 execution owner. It depends on the shared
+Native composition crate for the execution owner execution owner. It depends on the shared
 `aster-core` domain and the native `aster-codex` adapter. `aster-core` has no
 dependency on either native crate and remains usable on WASM.
 
@@ -11,7 +11,7 @@ entries, structured tool data, incremental text, and terminal turn facts. It doe
 not start processes or persist a queue. On Unix, `execution` composes those
 responsibilities around this module and the existing Weft storage actor.
 
-## Execution owner API (S09 candidate)
+## Execution owner API
 
 `ExecutionOwner::open(Arc<Owner>, workspace, aster_codex::Options)` opens the local
 execution tables, marks prior in-flight commands `OutcomeUnknown`, and owns one
@@ -75,15 +75,15 @@ explicit close before stopping Tokio. Close the execution owner before document
 readers/client routes and the borrowed shared Owner. The in-process lease rejects
 two execution owners for the same node/workspace.
 
-S10/S13 remain document-only. S16 can combine this handle with S10's explicit
-RelayPuller: ACK only after `accept_delivery` has durably committed; expose
-`TooLate` as such. S11 supplies an explicit Connect service wrapper; the host must
-register it. This crate contains no UI, FFI binding, renderer, fork/native-agent
-support, cloud credentials or independent database.
+`aster-host` composes this handle with its document publisher and authenticated
+endpoints. Relay delivery is acknowledged only after `accept_delivery` commits;
+`TooLate` remains explicit. `aster-client` provides the Connect service interface
+that the host registers. This crate contains no UI, FFI binding, renderer,
+fork/native-agent support, cloud credentials or independent database.
 
-### Portable S11 clients and explicit service composition
+### Portable clients and explicit service composition
 
-`aster-client::execution::command` now owns the original S09 command implementation;
+`aster-client::execution::command` now owns the original execution owner command implementation;
 `aster_runtime::command` only re-exports it. The portable
 `aster-codex-protocol` owns protocol data and the native adapter re-exports those
 same types. No second command encoding, digest or execution state machine is
@@ -97,11 +97,11 @@ every call. It neither creates nor closes an execution owner. The existing queue
 storage transactions, normalized-event durability, independent body replay and
 external OutcomeUnknown behavior are unchanged.
 
-S16 must supply endpoint authentication and lifecycle ownership. Relay delivery
+`aster-host` supplies endpoint authentication and lifecycle ownership. Relay delivery
 still calls `accept_delivery` before ACK, and owner close precedes the borrowed
-platform Owner. S10's document-only daemon/server are not changed by this module.
+platform Owner. Document host/client's document-only daemon/server are not changed by this module.
 The new `conversation_ui` integration contracts mount the actual service around
-S09/SQLite with the original synthetic subprocess fixture. Their commands, bounds
+Execution owner/SQLite with the original synthetic subprocess fixture. Their commands, bounds
 and pending validation status are in [`aster-ui`](../aster-ui/README.md).
 
 ## Persistent tables and budgets
@@ -132,7 +132,7 @@ content, paths, answers, diagnostics or credentials.
 | Private append batch | At most 32 original events / 32 changes and 8 MiB of encoded SourceEvents |
 | Document references per Send | 32 |
 
-Existing S08 body/event limits and S06 4 MiB frames / 16 MiB queues also apply.
+Existing conversation record body/event limits and Codex adapter 4 MiB frames / 16 MiB queues also apply.
 Exceeding a bound fails explicitly; it does not drop a terminal event and claim
 success. An outbox publication failure stops execution and remains recoverable
 as the saved intent; no unbounded retry loop is introduced.
@@ -143,7 +143,7 @@ as the saved intent; no unbounded retry loop is introduced.
    and calls `codex_events::normalize_event` with that record's current projection.
    Adapter delivery sequence is scoped to a process generation and may have gaps
    for unrelated events; it is not the role record's durable sequence.
-2. Before publishing, S09 durably stores the returned **typed `SourceEvent`** and
+2. Before publishing, execution owner durably stores the returned **typed `SourceEvent`** and
    its assigned sequence as the publication intent. A `None` result does not
    allocate a body event; requests, retry errors, and lifecycle events still need
    the execution owner's handling.
@@ -246,11 +246,11 @@ CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo check --locked -p aster-core --targ
 ```
 
 The eleven core contract tests use only `SourceEvent`. The five runtime tests use
-the real S06 event types and synthetic SQLite data, retaining normalization,
+the real Codex adapter event types and synthetic SQLite data, retaining normalization,
 replay, terminal, reasoning, tool-result, and structured-number assertions. Central validation passed all eleven core contracts, five runtime contracts,
-strict Clippy and the core WASM check. That published evidence predates the S09
-execution candidate. S09 has not been built or tested in its implementation
-worktree; remote product assembly remains S16 work.
+strict Clippy and the core WASM check. That historical evidence covers event
+publication; execution-owner tests and host integration have separate contracts
+and must be validated for the actual deployed revision.
 
 The selected review fixes add these exact regression tests:
 
@@ -269,7 +269,7 @@ Validation backlog outside the selected fixes: fault-injection coverage between
 organization commit and initial body publication, and invalid-cause rejection
 coverage. These remain follow-ups, not claims of completed validation.
 
-### S09 central validation queue
+### Execution owner central validation queue
 
 The 2026-09-20 central run passed six internal, seven execution-owner and five
 event contracts, strict all-target Clippy, and the WASM exclusion check. The
@@ -291,7 +291,7 @@ ACK across two real SQLite reopenings. Retained turn ownership also survives a
 cleared session and SQLite reopen, without preventing the original Send from
 rebinding a source referenced by its controls. Seven integration contracts and
 one deterministic worker unit contract compose the actual subprocess
-S06 adapter with Weft storage: dual-route deduplication, terminal-before-response,
+Codex adapter adapter with Weft storage: dual-route deduplication, terminal-before-response,
 per-conversation FIFO, progress on another conversation, steer/interrupt and old
 controls, question/approval response resolution (including a partial pipe write), crash/readback without resending,
 dropped observers and cleanup, unavailable roots, and body prefixes across reopen.
@@ -310,7 +310,7 @@ It uses a temporary project/database and requests a fixed synthetic reply:
 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo test --locked -p aster-runtime --test execution_installed -- --ignored --test-threads=1
 ```
 
-The one S09 review is complete. Its two selected P1 fixes passed central
+The one execution owner review is complete. Its two selected P1 fixes passed central
 validation, with no second review. Exact regression entry points are:
 
 ```sh

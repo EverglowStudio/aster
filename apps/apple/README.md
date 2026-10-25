@@ -1,10 +1,16 @@
-# Aster Apple document product
+# Aster Apple app
 
-The independent [conversation consumer source and central contracts](Contracts/README.md)
-are prepared for S14 integration. Their presence is not an Apple runtime or remote
-Codex acceptance result; the document product below retains its S13 behavior.
+The Tuist app provides project/document navigation, conversation output and
+execution controls through generated `AsterFfiApple` bindings. The iPhone owns a
+private Rust SQLite replica and a persistent command runtime over configured
+LAN/cloud routes. Catalyst reads the daemon through Rust Connect Unix IPC and
+also exposes local source controls. Documents remain read only on both reading
+surfaces. The local content renderer supplies Markdown, plain text, selection
+and code-copy display in WKWebView; TypeScript owns no business state.
 
-The Tuist app uses native project/document navigation, connection status and Mac source controls. Documents are read only on both reading surfaces. The iPhone owns a private Rust SQLite replica; Catalyst reads the daemon over Rust Connect Unix IPC. The local S12 renderer supplies Markdown, plain text, selection and code-copy display in WKWebView. No TypeScript business state, document editor, Codex controls or sample documents are included.
+The [conversation consumer contract](Contracts/README.md) describes command,
+reader and native-input behavior. Source tests, generated bindings, installed
+model behavior and device execution are separate validation scopes.
 
 ## Native toolbar controls
 
@@ -14,13 +20,13 @@ iOS continues to use a SwiftUI `Button`. Both platforms keep the original disabl
 
 ## Rust boundary and lifecycle
 
-`AsterLibrary.openMobile` opens the configured SQLite Owner with S04 route pairings reserved **before** restoring synchronization. It validates and saves operator-supplied pairings, then starts `RouteSession::open_with_item_sync`. The fixed Aster namespace, workspace, TLS/token, expected execution/cloud node and service generation retain their Weft checks. Verified LAN origins are atomically retained in the adjacent private `connection.routes.json`; discovering a service does not create trust. The shared Weft Apple package forwards bounded Bonjour/path facts to Rust synchronously. Overflow stops the browser and is visible in the UI.
+`AsterLibrary.openMobile` opens the configured SQLite Owner with identity-verified routing route pairings reserved **before** restoring synchronization. It validates and saves operator-supplied pairings, then starts `RouteSession::open_with_item_sync`. The fixed Aster namespace, workspace, TLS/token, expected execution/cloud node and service generation retain their Weft checks. Verified LAN origins are atomically retained in the adjacent private `connection.routes.json`; discovering a service does not create trust. The shared Weft Apple package forwards bounded Bonjour/path facts to Rust synchronously. Overflow stops the browser and is visible in the UI.
 
-`AsterDaemonControl.connect` requires a successful local daemon Describe handshake. It exposes `library()` separately from source registration/select/deselect. Catalog queries and stream reconnections recheck the same workspace and original daemon node. Root paths occur only in local source control requests and node-local publisher storage. The phone's library/reader objects have no create, save or path-writing operations. The old S01 store/session methods remain Rust-only persistence-contract test helpers and are no longer exported to Swift.
+`AsterDaemonControl.connect` requires a successful local daemon Describe handshake. It exposes `library()` separately from source registration/select/deselect. Catalog queries and stream reconnections recheck the same workspace and original daemon node. Root paths occur only in local source control requests and node-local publisher storage. The phone's library/reader objects have no create, save or path-writing operations. The old document persistence store/session methods remain Rust-only persistence-contract test helpers and are no longer exported to Swift.
 
 Projects and documents occupy one visible page of at most 64 entries. Next replaces the page; an empty filtered page can still have a next cursor. Real organization changes reset live cursors. Two-second health heartbeats do not trigger page reloads. Source invalidations have their own daemon stream, so a failed first publication without a Document Item remains visible in Sources. Invalidation revisions are subscription-local wakeups, not publication receipts.
 
-Relative links use `resolveDocumentLink(itemId:relativeHref:after:limit:)`, returning `DocumentLinkPage { identities, nextCursor }`. The FFI maps one S10 page and does not scan the graph. Native navigation awaits pages of 64 in one cancelable task and retains only the current opaque cursor. An empty page with a cursor continues; an empty terminal page means no match. A match contains one identity and no cursor. P10 organization epoch/change changes invalidate the lookup: the FFI preserves S10 `Aborted` as `CatalogChanged`, and Swift restarts from the first page even if the watch has not arrived. Watch invalidation also discards pending page/source results and restarts. Cursors are never parsed or logged in Swift. Changing selection or closing cancels the task; additional link clicks while it is busy do not stack more tasks. There is no total-project/item scan quota or arbitrary total-page cap.
+Relative links use `resolveDocumentLink(itemId:relativeHref:after:limit:)`, returning `DocumentLinkPage { identities, nextCursor }`. The FFI maps one document host/client page and does not scan the graph. Native navigation awaits pages of 64 in one cancelable task and retains only the current opaque cursor. An empty page with a cursor continues; an empty terminal page means no match. A match contains one identity and no cursor. Item storage organization epoch/change changes invalidate the lookup: the FFI preserves document host/client `Aborted` as `CatalogChanged`, and Swift restarts from the first page even if the watch has not arrived. Watch invalidation also discards pending page/source results and restarts. Cursors are never parsed or logged in Swift. Changing selection or closing cancels the task; additional link clicks while it is busy do not stack more tasks. There is no total-project/item scan quota or arbitrary total-page cap.
 
 `AsterDocumentReader.states()` combines typed document and connection facts in Rust. A ready empty body differs from a missing body. Cached content, downloading, readable, unavailable and errors remain distinct. Connection success does not claim synchronization is current. Source errors/missing/deselected statuses preserve the last published text without calling a nonexistent body empty.
 
@@ -64,15 +70,15 @@ Mobile `connection.json` has this schema; substitute deployment material in an i
 }
 ```
 
-`cloud` can be null for the isolated LAN scenario. Explicit `ssh_loopback: true` is limited to Weft's numeric, authenticated HTTP loopback configuration; Bonjour does not retarget it or weaken HTTPS. A local loopback fixture is not LAN/TLS acceptance. Workspace and stable node IDs must come from the real S10 instances.
+`cloud` can be null for the isolated LAN scenario. Explicit `ssh_loopback: true` is limited to Weft's numeric, authenticated HTTP loopback configuration; Bonjour does not retarget it or weaken HTTPS. A local loopback fixture is not LAN/TLS acceptance. Workspace and stable node IDs must come from the real document host/client instances.
 
 The profile records its workspace/LAN/cloud identities before writing pairings. Changing those identities or adding/removing the cloud route requires a fresh profile; it is explicitly rejected for an existing profile. This prevents an old cloud pairing from accidentally restarting as an unverified fixed-address synchronization path. Credentials and configured origins can be updated for the same identities when reopening.
 
-Catalyst accepts `-aster-socket <private daemon socket>` or reads `{"socket_path":"<private daemon socket>"}` from its private connection file. The S10 socket's parent must be owned by the same user with mode 0700 and the socket with mode 0600. No root paths, tokens or configuration contents are included in the UI diagnostics or build reports.
+Catalyst accepts `-aster-socket <private daemon socket>` or reads `{"socket_path":"<private daemon socket>"}` from its private connection file. The document host/client socket's parent must be owned by the same user with mode 0700 and the socket with mode 0600. No root paths, tokens or configuration contents are included in the UI diagnostics or build reports.
 
 ## WKWebView contract
 
-The app packages only `index.html`, `renderer.js` and `renderer.css` from the S12 **host** build. File read access is restricted to that directory. The page is nonpersistent, has no business network connection and cannot navigate to another page or open a new WebView.
+The app packages only `index.html`, `renderer.js` and `renderer.css` from the content renderer **host** build. File read access is restricted to that directory. The page is nonpersistent, has no business network connection and cannot navigate to another page or open a new WebView.
 
 The native sender calls constant `window.AsterRenderer.receive(frame)` with a structured argument. It retains one current window and one encoded in-flight transfer, bounded to 8 MiB each; slices are at most 256 KiB of valid UTF-8, with at most one unacknowledged frame. Session/generation/sequence and ACK phase/index fence stale callbacks. Updates while waiting coalesce into the latest snapshot; unchanged Rust versions do not resend the body on health heartbeats. An ACK timeout retries the same frame once, then permits one new-generation recovery; continued failure asks the user to reload. No unbounded retry queue is retained.
 
@@ -85,9 +91,9 @@ Xcode Release app. The generator executable's own debug profile does not select
 the generated libraries' profile; the artifact invocation explicitly passes
 `--release`. XCTest's Debug app configuration uses this same generated package.
 
-The implementation worker did not compile, execute tests, install tools/apps, generate targets, commit or push. The coordinator first integrates S10 `aster-client`, its root members/dependencies, `weft-storage.workspace`, and one complete published Weft revision that includes S04. Keep all Weft/Connect/UniFFI packages at that same actual revision. Resolve/update the lockfile centrally. The Apple graph must not depend on `aster-host`, PostgreSQL or the Codex adapter.
+The committed manifests and lockfile select one Weft revision for the platform, Connect and UniFFI. The Apple graph consumes portable `aster-client` and `aster-ui`; it does not depend on `aster-host`, PostgreSQL or the native Codex adapter. Binding generation resolves its tools from that same fixed source.
 
-Run from the integrated Aster root, serially with the other worksets. Reuse the coordinator's existing `CARGO_TARGET_DIR`; all build orchestration enforces two jobs and incremental off. Existing Bun 1.4.0 dependencies must already be installed; the renderer command does not install them.
+Run from the Aster root. Serialize builds that share `CARGO_TARGET_DIR`; all build orchestration enforces two jobs and incremental off. Existing Bun 1.4.0 dependencies must already be installed; the renderer command does not install them.
 
 ```sh
 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 cargo test --locked -p aster-ffi
@@ -99,7 +105,7 @@ python3 tools/apple.py --offline build --platform simulator
 python3 tools/apple.py --offline build --platform catalyst
 ```
 
-`sources` resolves the real Weft generator and WeftPeerDiscovery package, not a neighboring checkout. Rust input hashes include the FFI's actual local dependency graph, including `aster-client`. Bundling validates renderer source/lock hashes and each copied asset. Swift package/plist/Mach-O checks still reject non-simulator and non-macabi slices. Every build result says `runtime: not run`; current source/pins require new evidence instead of reusing S01's old binary.
+`sources` resolves the real Weft generator and WeftPeerDiscovery package, not a neighboring checkout. Rust input hashes include the FFI's actual local dependency graph, including `aster-client`. Bundling validates renderer source/lock hashes and each copied asset. Swift package/plist/Mach-O checks still reject non-simulator and non-macabi slices. Every build result says `runtime: not run`; current source/pins require new evidence instead of reusing document persistence's old binary.
 
 After choosing an installed iPhone simulator, native transport tests are:
 
@@ -112,13 +118,13 @@ xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   -only-testing:AsterTests/DocumentLinkLookupTests CODE_SIGNING_ALLOWED=NO test
 ```
 
-The three XCTest cases cover complete large Unicode/script-text round trips, stale/wrong ACK fencing and encoded JSON budget overhead. Three new Rust library tests use actual Publisher/SQLite/route/typed streams for a >1 MiB cached body, independent subscribers, links, drop/close/reopen, organization arriving before its body, and rejecting a changed route identity before opening the Owner. The organization-only case deliberately transfers only organization updates and is not an end-to-end synchronization claim. Existing S01 Rust contracts remain in the same FFI test command.
+The three XCTest cases cover complete large Unicode/script-text round trips, stale/wrong ACK fencing and encoded JSON budget overhead. Three new Rust library tests use actual Publisher/SQLite/route/typed streams for a >1 MiB cached body, independent subscribers, links, drop/close/reopen, organization arriving before its body, and rejecting a changed route identity before opening the Owner. The organization-only case deliberately transfers only organization updates and is not an end-to-end synchronization claim. Existing document persistence Rust contracts remain in the same FFI test command.
 
 Five additional `DocumentReaderLifecycleTests` cover first-open failure with no document state, both orders of connection restoration versus reader exhaustion, 100 busy Reload/recovery requests coalescing to one next attempt, and cancellation during backoff. The tests control operation suspension and count concurrent operations; the maximum is one. They exercise the production lifecycle coordinator, not a fake library in the product. Their controlled operations establish scheduling only; actual new body arrival still requires the real daemon scenario below. These tests have not been run by the implementation worker.
 
-Six `DocumentLinkLookupTests` cover empty continuations and a late match, terminal absence, watch invalidation during both page and source reads, `CatalogChanged` before any watch, cancellation, and preserving page errors. They establish native cursor consumption only. The FFI publication test now consumes real link pages of one, asserts a filtered empty page retains its cursor, validates the page limit, and checks that a real project rename makes the prior cursor return `CatalogChanged`. It keeps the original link/content/close assertions. S10 owns the real parent/child traversal and per-call query-count contracts; these Swift cases do not substitute for them.
+Six `DocumentLinkLookupTests` cover empty continuations and a late match, terminal absence, watch invalidation during both page and source reads, `CatalogChanged` before any watch, cancellation, and preserving page errors. They establish native cursor consumption only. The FFI publication test now consumes real link pages of one, asserts a filtered empty page retains its cursor, validates the page limit, and checks that a real project rename makes the prior cursor return `CatalogChanged`. It keeps the original link/content/close assertions. Document host/client owns the real parent/child traversal and per-call query-count contracts; these Swift cases do not substitute for them.
 
-For the P10 link pagination integration, after S10's matching API and the final centralized Weft pin/lock are integrated, run the existing FFI publication contract and regenerate the bindings before running the native lookup cases:
+For link pagination validation, run the FFI publication contract and regenerate the bindings before running the native lookup cases:
 
 ```sh
 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 cargo test --locked -p aster-ffi --test library mobile_reads_real_publications_offline_and_reopens_without_writes
@@ -130,9 +136,9 @@ xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   -only-testing:AsterTests/DocumentLinkLookupTests CODE_SIGNING_ALLOWED=NO test
 ```
 
-In the real source fixture, follow a relative link whose target lies beyond the first 64 children and verify the target's published text. Repeat with organization changes while lookup is in progress, then with selection/close canceling lookup; old results must not navigate. S10's deterministic graph tests establish late parent/child edge ordering, and the native cases establish both watch/error restart paths. Keep these evidence scopes separate and preserve all existing timeouts.
+In the real source fixture, follow a relative link whose target lies beyond the first 64 children and verify the target's published text. Repeat with organization changes while lookup is in progress, then with selection/close canceling lookup; old results must not navigate. Document host/client's deterministic graph tests establish late parent/child edge ordering, and the native cases establish both watch/error restart paths. Keep these evidence scopes separate and preserve all existing timeouts.
 
-For the selected S13-R1-01 repair only, the coordinator can run the focused contract after integrating the current Apple bindings:
+For the selected failed-first-open recovery repair only, the coordinator can run the focused contract after integrating the current Apple bindings:
 
 ```sh
 xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
@@ -143,7 +149,7 @@ xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
 
 ## Actual simulator and Catalyst operation
 
-Start the real S10 daemon/server and publish synthetic files through its real local control path. Their configuration examples and permissions are in [`deploy/document-hosts`](../../deploy/document-hosts). After preparing an isolated private daemon configuration and synthetic selected source:
+Start the real document host/client daemon/server and publish synthetic files through its real local control path. Their configuration examples and permissions are in [`deploy/document-hosts`](../../deploy/document-hosts). After preparing an isolated private daemon configuration and synthetic selected source:
 
 ```sh
 CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 cargo build --locked -p aster-host --bin aster-daemon --example publish_source
@@ -181,11 +187,11 @@ Required actual checks:
 
 1. Read published Markdown/plain text with Chinese, emoji, code and >1 MiB text. Scroll to the end and copy a code block to the native clipboard. Change appearance/font size and verify readable layout. There is no phone editor/save control.
 2. Hold a body back while its metadata arrives: display says body not downloaded/downloading, distinct from an initialized empty file. Missing, unstable or denied sources retain their published body and show the source error.
-3. Disconnect routes after a body has arrived: reader says saved on this device. Recover network/foreground and observe real updated content. Reconnect LAN/cloud using S04 with actual identities; a loopback-only run does not establish Bonjour, TLS or route priority.
+3. Disconnect routes after a body has arrived: reader says saved on this device. Recover network/foreground and observe real updated content. Reconnect LAN/cloud using identity-verified routing with actual identities; a loopback-only run does not establish Bonjour, TLS or route priority.
 4. Tap `aster.reader.reload`, verify the same Rust text is restored, and exercise Home/foreground, close/open and process termination/relaunch. Navigate quickly between two documents to check stale callbacks. Confirm cleanup errors remain visible.
 5. Catalyst: sign/open the actual Release-maccatalyst app with its private `-aster-socket`; open `aster.sources.manage`. Use `aster.sources.choose` for one text file and `aster.sources.choose-folder` for a directory. In the folder picker, select the directory itself and verify Open is enabled without selecting a child file. Verify the selected folder's documents are actually published and readable, including a nested text file; the source selection must show the entire folder. Cancel each picker and alternate file/folder selection to verify the fixed configurations and absence of commands on cancellation. Edit/atomically replace/move/delete source files, stop publication, and restart both app and daemon. Verify stable identities and daemon access while the app is closed. Capture the actual UI using computer use when unlocked.
 
-For S13-R1-01, retain the exact same daemon database/configuration/socket and published Item throughout these additional steps. Never reinitialize it during recovery:
+For the failed-first-open recovery regression, retain the exact same daemon database/configuration/socket and published Item throughout these additional steps. Never reinitialize it during recovery:
 
 1. With the real project/document list visible, stop only that fixture daemon in its owning terminal. Select the document while it is down and wait for the actual open error. Keep the selection and library open. This must exercise a failed first reader creation, not just a reader that was already observing.
 2. Update the synthetic source with a unique recovery marker, then restart `"${CARGO_TARGET_DIR:?}/debug/aster-daemon" --config "$ASTER_DAEMON_CONFIG"` without `--initialize`. Confirm the same `ASTER_NODE`. Without navigating back/reselecting or reopening the library, observe the fresh marker in the WKWebView from the new Rust reader. An old cached body or a connected badge alone does not pass this check.
@@ -193,4 +199,4 @@ For S13-R1-01, retain the exact same daemon database/configuration/socket and pu
 4. While opening is pending, click Reload reader repeatedly, then restore the daemon. Confirm the selected body resumes; the focused tests assert at most one open and one pending intent during the same busy condition. Also click Reload with a healthy connection and confirm the Rust reader and page recover together.
 5. Close the library while retry is waiting, then restore the daemon. It must remain closed until Open is explicitly requested. No source registration, select or deselect operation is replayed during these reader checks. Record real body arrival separately from the scheduling contract results, and do not increase timeouts to make the checks pass.
 
-Catalyst computer use may be explicitly marked skipped if the machine is locked under the user's exception. Keep its concrete blocker and successful macabi build separate. That exception does not waive iOS, Rust, renderer, actual source permissions, or the later S15 multi-node behavior requirements. No runtime acceptance is claimed by this candidate README.
+Catalyst computer use may be explicitly marked skipped if the machine is locked under the user's exception. Keep its concrete blocker and successful macabi build separate. That exception does not waive iOS, Rust, renderer, actual source permissions, or the later LAN discovery multi-node behavior requirements. No runtime acceptance is claimed by this candidate README.

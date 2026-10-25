@@ -1,4 +1,4 @@
-# S17 native scale and lifecycle driver
+# Scale measurement native scale and lifecycle driver
 
 This example uses the actual `Daemon` selected-source Publisher, an independent
 `CloudServer` PostgreSQL store, and a third native Rust `Owner` with its own SQLite
@@ -10,7 +10,7 @@ The PostgreSQL database may be supplied by the central queue's existing isolated
 fixture. The example itself hosts the CloudServer TLS listener on numeric loopback
 with a fresh certificate and bearer token. This is local server replication
 evidence, not deployed-cloud, Apple, LAN discovery, route-failover, or rendering
-acceptance. S18 must collect those product results separately.
+acceptance. Product validation must collect those product results separately.
 
 ## CLI and provisioning
 
@@ -42,7 +42,7 @@ URL copy live in a separate 0700 temporary directory until all close attempts
 finish. Neither reports nor diagnostics print URLs, tokens, keys, source text,
 arbitrary database errors, or source paths.
 
-The input is the existing S17 corpus: `manifest.json`, `documents.ndjson`, and
+The input is the existing scale measurement corpus: `manifest.json`, `documents.ndjson`, and
 `documents/*.md`. `--documents` takes the first N manifest entries, including the
 first, exactly 1 MiB UTF-8 file even at N=1. The driver copies those files and
 selects one explicit directory through the real Unix source-control client. This
@@ -52,7 +52,7 @@ scan batches. The input corpus is never modified or regenerated.
 Actual copied bytes get BLAKE3 digests and exact UTF-8 byte comparisons at every
 replica. Manifest SHA-256 values are recorded as **declared** values; this example
 does not implement SHA-256 or claim to recompute them. The main queue must verify
-the already frozen S17 manifest and per-file SHA-256 provenance before sampling.
+the already frozen scale measurement manifest and per-file SHA-256 provenance before sampling.
 The expected manifest SHA-256 is
 `3ad0f45a79bab37d9c9ac6fd6a83cf1865b72cd2746ee5c3d45627a05df22a90`.
 
@@ -167,49 +167,48 @@ count, Loro internal allocation bytes, OS-cache-cold behavior, and Apple visible
 frames remain `not_measured`. Raw inventory lengths are actual serialized body
 batch lengths, not wire traffic or internal allocation.
 
-## Central queue commands
+## Build and run
 
-Only the main queue builds and runs this example. Integrate its source into the
-same checkout used for the other S17 examples first; keep one target/cache owner.
-The following workspace example uses the existing shared target. Adjust the
-explicit target only if the main queue has already selected a different cache.
-No command here was executed by the source-only worker.
+Run from the Aster repository root. Supply the fixed `aster-10000` corpus as
+`ASTER_SCALE_INPUT` and provision a fresh isolated PostgreSQL database for each
+sample. Neither the corpus nor a database provisioner is shipped here.
 
 ```sh
-cd $WORKSPACE/aster
-CARGO_TARGET_DIR=$WORKSPACE/weft-demo/target CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo build --release --locked -p aster-host --features postgres --example scale_sync
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+: "${ASTER_SCALE_INPUT:?select the fixed aster-10000 corpus}"
+: "${S17_SYNC_DATABASE_URL:?supply a fresh isolated PostgreSQL database}"
+export S17_SYNC_DATABASE_URL
+mkdir -p .artifacts/sync-runs
+cargo build --release --locked -p aster-host --features postgres --example scale_sync
+
+"$CARGO_TARGET_DIR/release/examples/scale_sync" \
+  --input-root "$ASTER_SCALE_INPUT" --output .artifacts/sync-runs/small-9 \
+  --documents 9 --postgres-url-env S17_SYNC_DATABASE_URL
 ```
 
-After the central queue provisions and exports a fresh isolated URL as
-`S17_SYNC_DATABASE_URL` (do not echo it), run the built binary. The parent output
-directory `.artifacts/s17-sync-runs` must already exist. Nine documents exercise
-the window boundary and still include the 1 MiB file and all twenty cycles:
+Nine documents exercise the window boundary, the 1 MiB file and all twenty
+cycles. For the 1,000-document run, provision another fresh database, update the
+same environment variable without printing its value, and use a new output:
 
 ```sh
-$WORKSPACE/weft-demo/target/release/examples/scale_sync --input-root $WORKSPACE/.artifacts/product-fixtures/aster-10000 --output $WORKSPACE/.artifacts/s17-sync-runs/small-9 --documents 9 --postgres-url-env S17_SYNC_DATABASE_URL
+"$CARGO_TARGET_DIR/release/examples/scale_sync" \
+  --input-root "$ASTER_SCALE_INPUT" --output .artifacts/sync-runs/full-1000 \
+  --documents 1000 --postgres-url-env S17_SYNC_DATABASE_URL
 ```
 
-Use another fresh database, newly supplied in the same explicitly named variable,
-and a new output path for the 1,000-document run:
+For a private URL file, replace the final argument pair with
+`--postgres-url-file /absolute/private/path/to/database-url`. Do not use an
+existing product database. A separate external process sampler may wrap the
+already built executable; no sampler is included here. Record its total process
+timeout, CPU/RSS scope and sampling interval without changing the driver's
+operation deadlines. PostgreSQL server memory is separate from driver memory.
+Keep compilation outside the sample and use the default thread stack.
 
-```sh
-python3 $WORKSPACE/tools/perf_process.py --report $WORKSPACE/.artifacts/s17-sync-runs/full-1000-process.json --timeout 7200 -- $WORKSPACE/weft-demo/target/release/examples/scale_sync --input-root $WORKSPACE/.artifacts/product-fixtures/aster-10000 --output $WORKSPACE/.artifacts/s17-sync-runs/full-1000 --documents 1000 --postgres-url-env S17_SYNC_DATABASE_URL
-```
-
-The wrapper's total process ceiling is separate from, and does not increase, any
-driver/product operation timeout. `wait4` CPU/RSS and 100 ms PID samples include
-setup and verification in this process; they exclude the separate PostgreSQL
-server and do not give a summed process-tree peak. Build time is outside sampling.
-No thread-stack override is used. For a private URL file replace the final pair
-of arguments with `--postgres-url-file /absolute/private/path/to/database-url`.
-
-Main-queue acceptance must preserve the exact frozen source/lock/binary/input
-hashes, source revision/dirty status, build/tool versions, actual argv and exit
-code, host conditions, and the selected PostgreSQL fixture identity without its
-URL. Runtime provenance embeds source and Cargo BLAKE3 hashes and hashes the
-running executable. Confirm these agree with the central build; the baseline
-revision label alone does not prove the runtime checkout is clean or unchanged.
-
-The source-only handoff supplies a SHA-256 inventory and patch separately under
-the worker's ignored `.artifacts/s17-sync`. Formatting/static inspection is not a
-type check, successful run, or S17/S18 acceptance result.
+Retain source revision/dirty state, source/lock/input/binary hashes, tool versions,
+argv, exit status and host conditions. Record the database fixture identity
+without its URL. Runtime provenance embeds source and Cargo BLAKE3 hashes and
+hashes the running executable; compare them with the actual build. A revision
+label alone does not prove a clean or unchanged checkout. Preserve failed runs
+and use a fresh directory for every later attempt. These examples do not
+establish real model or Apple device acceptance.

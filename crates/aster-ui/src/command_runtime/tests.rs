@@ -1,5 +1,5 @@
 //! Real storage and authenticated Connect contracts. The Codex subprocess is
-//! the existing synthetic S11 protocol fixture, not an installed model run.
+//! the existing synthetic the typed conversation API protocol fixture, not an installed model run.
 use super::*;
 use aster_client::{
     execution::command::{CommandEnvelope, CommandStatus},

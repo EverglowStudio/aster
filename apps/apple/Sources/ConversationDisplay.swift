@@ -25,7 +25,7 @@ struct ConversationDisplay {
     var view: [String: Any] {
         ["kind": "conversation", "id": conversation.itemId, "title": conversation.title,
          "subtitle": NSNull(), "appearance": ["theme": theme, "font": "system", "scale": scale],
-         // S11 has forward keyset pages, no historical total. Navigation stays native.
+         // The typed conversation API has forward keyset pages, no historical total. Navigation stays native.
          "window": ["start": 0, "total": NSNull(), "before": NSNull(), "after": NSNull()],
          "turns": rows.map(turn)]
     }

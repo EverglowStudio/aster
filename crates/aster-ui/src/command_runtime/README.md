@@ -8,7 +8,7 @@ It creates only a direct local preparation client. It never opens a remote
 connection, chooses credentials, starts an execution owner, or publishes facts.
 
 `ConversationActions::borrow_runtime(runtime)` returns `Arc<RuntimeActions>`.
-The S11 constructor and `PreparedCommand` path remain separate and unchanged.
+The typed execution client constructor and `PreparedCommand` path remain separate and unchanged.
 The durable path does not call `describe` before local admission and does not
 return a prepared handle requiring a second submit operation.
 
@@ -103,7 +103,7 @@ worker holds only one preparation/envelope and one bounded page at a time.
 ## Source contracts
 
 The local and network contracts use real SQLite, core Conversations, registered
-ExecutionService, authenticated Connect, verified RouteSession, and S09
+ExecutionService, authenticated Connect, verified RouteSession, and execution owner
 ExecutionOwner. Only the existing Codex subprocess fixture is synthetic. They
 cover offline recovery, immutable bodies, typed Steer Wait, unknown delivery,
 responses absent from SQLite, preparation/withdrawal ordering, target isolation,

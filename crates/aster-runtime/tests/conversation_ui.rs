@@ -1,4 +1,4 @@
-//! Real SQLite, production Connect and S09 owner; the subprocess is a protocol fixture.
+//! Real SQLite, production Connect and `aster-runtime` owner; the subprocess is a protocol fixture.
 #![cfg(unix)]
 
 #[path = "support/conversation_review.rs"]

@@ -1,4 +1,4 @@
-//! Submission preparation and bounded observations. Scheduling remains in S09.
+//! Submission preparation and bounded observations. Scheduling remains in `aster-runtime`.
 use crate::{ConversationUi, MAX_UI_OPERATIONS, Result, UiError, domain};
 use aster_client::execution::{
     EXECUTION_CALL_TIMEOUT, ExecutionClient, ExecutionState, PendingRequest, command::*,
@@ -124,7 +124,7 @@ pub struct ConversationActions {
     closed: OnceLock<watch::Receiver<Option<Result<()>>>>,
 }
 impl ConversationActions {
-    /// Borrow the library-owned mobile queue without changing the S11 Unix API.
+    /// Borrow the library-owned mobile queue without changing the typed conversation API Unix API.
     pub fn borrow_runtime(
         runtime: Arc<crate::CommandRuntime>,
     ) -> Result<Arc<crate::RuntimeActions>> {

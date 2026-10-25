@@ -110,7 +110,7 @@ impl AsterLibrary {
 
 #[uniffi::export]
 impl AsterConversations {
-    /// This requires an actually mounted S09 service. Document-only daemons return an error.
+    /// This requires an actually mounted `aster-runtime` service. Document-only daemons return an error.
     #[cfg(unix)]
     #[uniffi::constructor]
     pub async fn connect_daemon(

@@ -1,6 +1,6 @@
 # Aster native document and execution hosts
 
-`aster-daemon` owns one explicitly initialized local SQLite database, a private Unix listener, S07 Publisher and the source-control actor. Optional LAN TLS exposes Weft Item/body replication and the S04 peer identity from the same listener incarnation. On macOS the daemon publishes the actual bound port and `DaemonAddress::bonjour_txt` through system DNS-SD before `open` succeeds. Linux retains its existing listener and TXT behavior without a publisher. This crate does not launch a Bonjour browser. An explicitly configured execution capability additionally owns one S09 Codex app-server and mounts its existing execution service on Unix and authenticated LAN.
+`aster-daemon` owns one explicitly initialized local SQLite database, a private Unix listener, selected-source Publisher and the source-control actor. Optional LAN TLS exposes Weft Item/body replication and the identity-verified routing peer identity from the same listener incarnation. On macOS the daemon publishes the actual bound port and `DaemonAddress::bonjour_txt` through system DNS-SD before `open` succeeds. Linux retains its existing listener and TXT behavior without a publisher. This crate does not launch a Bonjour browser. An explicitly configured execution capability additionally owns one execution owner Codex app-server and mounts its existing execution service on Unix and authenticated LAN.
 
 `Daemon::publisher_queue_observer()` synchronously clones the observation handle
 from that same Control worker's Publisher. It reports actual resident hints,
@@ -13,11 +13,11 @@ owned shutdown and drop. This adds no RPC, command, worker or separate Publisher
 The cancelled-close daemon contract retains the handle through shutdown and
 reopens the same database/socket while the old observation remains readable.
 
-`aster-server` (feature `postgres`) owns an independently initialized PostgreSQL database. It serves authenticated document/body replication, peer identity and the existing opaque relay. It has no local-file source control, Publisher or execution adapter. A desktop initiates its outbound cloud connection. The daemon reserves its `aster-cloud` pairing before opening the Owner, then starts S04's identity-verified single-peer route with both organization/body sync. It never runs discovery for the cloud endpoint. S04 calls this direct configured route `Lan`; the expected route node here is the cloud replica, while relay commands explicitly target the daemon's independent execution node. Removing cloud configuration also reserves the old pairing so it cannot silently restart fixed-address sync.
+`aster-server` (feature `postgres`) owns an independently initialized PostgreSQL database. It serves authenticated document/body replication, peer identity and the existing opaque relay. It has no local-file source control, Publisher or execution adapter. A desktop initiates its outbound cloud connection. The daemon reserves its `aster-cloud` pairing before opening the Owner, then starts the identity-verified single-peer route with both organization/body sync. It never runs discovery for the cloud endpoint. Identity-verified routing calls this direct configured route `Lan`; the expected route node here is the cloud replica, while relay commands explicitly target the daemon's independent execution node. Removing cloud configuration also reserves the old pairing so it cannot silently restart fixed-address sync.
 
 `Daemon::pull_relay_page(after)` remains a bounded read-only pull through the current verified lease. When both execution and cloud publishing are configured, the separate owned outbound worker performs real owner delivery and publishes durable facts before acknowledging the exact relay revision. An unconfigured/disconnected relay fails explicitly; an ACK never means that execution succeeded.
 
-## Native execution capability (S16 first batch)
+## Native execution capability
 
 The optional daemon `execution` configuration uses the existing adapter options:
 
@@ -25,8 +25,8 @@ The optional daemon `execution` configuration uses the existing adapter options:
 {
   "execution": {
     "executable": "/absolute/path/to/codex",
-    "codex_home": "/private/s16/codex-home",
-    "cwd": "/private/s16/runtime",
+    "codex_home": "/private/aster/codex-home",
+    "cwd": "/private/aster/runtime",
     "config_overrides": [],
     "request_timeout_ms": 60000,
     "shutdown_timeout_ms": 3000
@@ -66,7 +66,7 @@ waiting for an execution owner that has not been told to close. Close reports
 check both the execution error and recovery/reaping result; `Ok(report)` alone
 is not success. Dropping a close observer leaves this supervisor running.
 
-For remote immutable input, S09 validates the conversation/user/digest metadata
+For remote immutable input, execution owner validates the conversation/user/digest metadata
 and selects only that input's exact local body key. The existing selected-body
 sync may then fetch it. An absent body or preparation prefix remains
 `WaitingForInput`; dispatch still requires the original complete body version
@@ -213,13 +213,13 @@ still exists, then releases its guard, closes route and finally Owner. A missing
 cloud route or failed final write remains a close error. It does not invent a
 remote completion acknowledgement. Dropped startup/close observers leave the
 owned supervision running. Full outgoing/mobile/relay product acceptance and
-real model/device evidence remain central S16 work.
+real model/device evidence remain central host execution integration work.
 
-### Cloud delta central commands (source prepared, not run)
+### Cloud execution contracts
 
 Use the existing central target and two-job queue after central source assembly.
 Each ignored PG command below needs its own fresh isolated
-`WEFT_TEST_DATABASE_URL`; never point it at an existing S15 or deployment database.
+`WEFT_TEST_DATABASE_URL`; never point it at an existing LAN discovery or deployment database.
 The worker has not created a database or run any contract or build.
 
 ```sh
@@ -233,13 +233,13 @@ CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo clippy --locked --offline -p aster-
 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo check --locked --offline -p aster-client -p aster-runtime -p aster-host --target wasm32-unknown-unknown
 ```
 
-### S16 central commands (prepared, not run)
+### Execution host contracts
 
 After integrating these sources and centrally updating the lockfile, use the
 existing central target. Do not run another shared-cache build concurrently.
 The new contracts use temporary private profiles and ephemeral ports; on macOS
-LAN contracts retain the real S15 DNS-SD publisher and need mDNSResponder/local
-network access. They run the unchanged S09 Python protocol fixture under a
+LAN contracts retain the real LAN discovery DNS-SD publisher and need mDNSResponder/local
+network access. They run the unchanged execution owner Python protocol fixture under a
 small lifecycle observer, never a real model. Process IDs and method identities
 are fixture evidence; prompts, answers and credentials are not logged.
 
@@ -259,7 +259,7 @@ The runtime prefix/reopen contract also asserts persistent selection before and
 after reopening. No worker build, test, fixture execution, generated bindings,
 installation, commit or push is part of this source handoff.
 
-The control actor admits at most 16 waiting operations and drives bounded Publisher batches. Disconnecting a client drops its reply but does not cancel an accepted mutation. A registration first persists an immutable command/payload digest and canonical root in the same Owner database. Its subsequent Item operations commit separately; a retry with the same command resumes the intent and returns the saved project receipt, while a changed payload conflicts. The root remains node-local. The command identity capacity is 100,000. Selections have S07's bound of 256; pages have a 128-row limit. Control Connect messages have a 3 MiB bound, including a worst-case escaped selection page.
+The control actor admits at most 16 waiting operations and drives bounded Publisher batches. Disconnecting a client drops its reply but does not cancel an accepted mutation. A registration first persists an immutable command/payload digest and canonical root in the same Owner database. Its subsequent Item operations commit separately; a retry with the same command resumes the intent and returns the saved project receipt, while a changed payload conflicts. The root remains node-local. The command identity capacity is 100,000. Selections have selected-source publisher's bound of 256; pages have a 128-row limit. Control Connect messages have a 3 MiB bound, including a worst-case escaped selection page.
 
 `WatchSources` starts every subscription with revision 0 and coalesces committed
 source, selection and project changes over 100 ms. It consumes the Publisher's
@@ -285,7 +285,7 @@ cancellation after SQL commit and owned close. These source changes still need
 central execution and Apple pagination/1 MiB acceptance; source inspection alone
 does not establish those results.
 
-Shutdown stops new source admission, withdraws and joins the macOS Bonjour publisher, then cancels and drains listeners, accepted operations and file workers. It closes the route (including borrowed relay calls), then closes Owner and releases the owned socket/locks. Close is cancellation-safe because a supervisor owns cleanup and stores its result. Repeated close returns the same first observed failure. Drop requests shutdown; keep the runtime alive and await close for a completion guarantee. Peer loss is a reconnecting route state; a stopped storage/publisher/route worker is a host failure. P07 owns the subscriber, bounded persistent logging and explicit drain; the binaries observe logging failure, stop business producers, then close the logger. Library users own logging themselves.
+Shutdown stops new source admission, withdraws and joins the macOS Bonjour publisher, then cancels and drains listeners, accepted operations and file workers. It closes the route (including borrowed relay calls), then closes Owner and releases the owned socket/locks. Close is cancellation-safe because a supervisor owns cleanup and stores its result. Repeated close returns the same first observed failure. Drop requests shutdown; keep the runtime alive and await close for a completion guarantee. Peer loss is a reconnecting route state; a stopped storage/publisher/route worker is a host failure. Host logging owns the subscriber, bounded persistent logging and explicit drain; the binaries observe logging failure, stop business producers, then close the logger. Library users own logging themselves.
 
 ## macOS Bonjour lifecycle
 
@@ -301,7 +301,7 @@ The second polled socket is a private `UnixStream::pair` stop wakeup. Dropping i
 
 The private fault contracts exercise the actual poll loop, sockets and owner thread with a test-only table for the four C calls. They cover exact parameter bytes/byte order, Add versus Remove/error, failed registration without deallocating an uninitialized reference, invalid/closed socket, processing failure, missing-Add timeout, owner-thread release, repeated close and dropped startup/close observers. Supervisor contracts retain real SQLite, UDS and TLS, gate DNS-SD deallocation, and verify that authenticated Identify still works until withdrawal finishes and that listener/database ownership can then reopen. The macOS daemon integration contract uses the real system registration, checks TXT against authenticated Identify, and reopens the same node with a fresh incarnation. None of these assertions substitutes for observed SRV/TXT discovery or withdrawal on another device.
 
-### S15 central commands
+### LAN discovery contracts
 
 Run from the centrally integrated Aster checkout with the parent's existing target directory. The worker has only formatted and inspected these sources; the following checks are prepared, not reported as passed. macOS daemon tests with LAN enabled require a working mDNSResponder and local-network permission. The separate ignored system contract is selected explicitly:
 
@@ -315,7 +315,7 @@ CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo check --locked --offline -p aster-h
 
 On the parent's prepared Linux build host, check the unchanged cloud/native target with `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo check --locked --offline -p aster-host --features postgres --all-targets`. Dependency locking or missing target/tool preparation remains central; the worker does not edit root manifests, pins or the lockfile. Existing cloud PG contracts can reuse valid evidence unless the integration changes their inputs.
 
-For actual S15 discovery, run the integrated daemon with the private LAN TLS configuration. Independently browse/resolve `_weft-peer._tcp.local.` on the Apple host and compare SRV port plus raw TXT `app/workspace/node/generation` against that listener's authenticated Identify. Observe withdrawal after awaited close, then restart the same database and observe the unchanged node/new generation. That real network/Apple acceptance remains central work; Add confirmation alone does not establish cross-device reachability or certificate trust.
+For actual LAN discovery, run the integrated daemon with the private LAN TLS configuration. Independently browse/resolve `_weft-peer._tcp.local.` on the Apple host and compare SRV port plus raw TXT `app/workspace/node/generation` against that listener's authenticated Identify. Observe withdrawal after awaited close, then restart the same database and observe the unchanged node/new generation. That real network/Apple acceptance remains central work; Add confirmation alone does not establish cross-device reachability or certificate trust.
 
 ## Configuration and startup
 
@@ -323,23 +323,19 @@ The binaries accept `--config FILE` and optional `--initialize`. JSON uses `deny
 
 See [daemon.example.json](../../deploy/document-hosts/daemon.example.json) and [server.example.json](../../deploy/document-hosts/server.example.json). The examples contain no live credentials and require deliberate operator configuration. TLS needs a PEM certificate/key and a separate 32–512-character token file. Plain HTTP is accepted only with the explicit loopback access variant and a numeric loopback listener behind authenticated public TLS or an SSH tunnel. No plaintext public listener is allowed. The database URL is read from a separate private file; it is never printed.
 
-Successful startup writes `ASTER_UNIX=...`, optional `ASTER_LAN=https://...`, and `ASTER_NODE=...` for the daemon; the server writes `ASTER_CLOUD=...` and `ASTER_NODE=...`. stdout contains only this startup protocol. Diagnostics use P07's file output; stderr contains finite failure categories. The binaries use two Tokio workers. Logging does not contain credentials, document text, SQL parameters or selected absolute roots. No deployment, IAM, firewall or existing D10 configuration is managed by these entry points.
+Successful startup writes `ASTER_UNIX=...`, optional `ASTER_LAN=https://...`, and `ASTER_NODE=...` for the daemon; the server writes `ASTER_CLOUD=...` and `ASTER_NODE=...`. stdout contains only this startup protocol. Diagnostics use host logging's file output; stderr contains finite failure categories. The binaries use two Tokio workers. Logging does not contain credentials, document text, SQL parameters or selected absolute roots. No deployment, IAM, firewall or existing deployment configuration is managed by these entry points.
 
-## Central integration and verification
+## Dependencies and verification
 
-This S10 worktree intentionally does not edit root composition or `Cargo.lock`. Add `crates/aster-client` and `crates/aster-host` to the central workspace. Add these workspace dependencies, all using the same centrally selected complete Weft Git revision:
+`aster-client` and `aster-host` are members of the root Cargo workspace. The root
+`Cargo.toml` and `Cargo.lock` select the same full Weft revision for storage,
+logging, Connect and code generation. No neighboring checkout or machine-local
+Cargo patch is required. The host uses `Logging::open`, `install_global`,
+`observer().wait_stopped`, and `close`. Apple clients do not enable
+`aster-host/postgres` or depend on the native execution owner.
 
-```toml
-weft-storage = { git = "https://github.com/EverglowStudio/weft", rev = "<central-Weft-revision>" }
-weft-host-logging = { git = "https://github.com/EverglowStudio/weft", rev = "<central-Weft-revision>" }
-connectrpc = { git = "https://github.com/EverglowStudio/weft", rev = "<central-Weft-revision>", default-features = false, features = ["json"] }
-connectrpc-build = { git = "https://github.com/EverglowStudio/weft", rev = "<central-Weft-revision>" }
-buffa = { version = "0.9.2", default-features = false, features = ["std", "fast-utf8", "json"] }
-```
-
-The revision must include S04 (published at `1b83eac8106bf67640a6b7cd0e6e96aac78bc1d8`) and P07's `weft-host-logging` API. The prepared integration uses `Logging::open`, `install_global`, `observer().wait_stopped`, and `close`. No machine-local path patch or fork checkout is required. S13 consumes `aster-client` only; do not enable `aster-host/postgres` in Apple targets.
-
-After the parent integrates the same revision and lockfile, run these in the central Aster checkout using its centrally assigned shared target directory:
+Run the relevant checks from the Aster root, serializing builds that share a
+cache:
 
 ```sh
 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo test --locked -p aster-client
@@ -348,4 +344,4 @@ CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo clippy --locked -p aster-client -p 
 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo test --locked -p aster-host --features postgres --test cloud_contracts sqlite_to_postgres_over_connect_survives_both_hosts_and_bounds_unacknowledged_relay -- --ignored --exact --test-threads=1
 ```
 
-The last command requires an explicitly isolated `WEFT_TEST_DATABASE_URL`, one PostgreSQL fixture at a time. It exercises SQLite↔PG over actual authenticated loopback Connect, a ≥1 MiB multibyte body, both host restarts, cloud reads while the Mac is closed, bounded unacknowledged relay pages, and rejection of a changed cloud node. It is not a deployment test. Native contracts additionally cover TLS denial and control-service absence on LAN, IPC registration/deselection, first-publication binary failures, reply/close cancellation, admission overflow and durable registration replay. S13 owns simulator/Catalyst generation and real platform-host checks. No build or test was run in this worker's worktree.
+The last command requires an explicitly isolated `WEFT_TEST_DATABASE_URL`, one PostgreSQL fixture at a time. It exercises SQLite↔PG over actual authenticated loopback Connect, a ≥1 MiB multibyte body, both host restarts, cloud reads while the Mac is closed, bounded unacknowledged relay pages, and rejection of a changed cloud node. It is not a deployment test. Native contracts additionally cover TLS denial and control-service absence on LAN, IPC registration/deselection, first-publication binary failures, reply/close cancellation, admission overflow and durable registration replay. Apple document app owns simulator/Catalyst generation and real platform-host checks. No build or test was run in this worker's worktree.

@@ -1,4 +1,4 @@
-//! Actual S09 execution operations over the portable Connect contract.
+//! Actual `aster-runtime` execution operations over the portable Connect contract.
 //! Authentication/endpoint ownership belongs to the host; this service pins one scope.
 use crate::execution::ExecutionHandle;
 use aster_client::{

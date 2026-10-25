@@ -34,7 +34,7 @@ version 2, independently of Weft's unchanged Item and body storage schemas.
 Version 1 conversation bodies are rejected with `ConversationError::Schema`.
 There is no migration, compatibility reader or implicit upgrade. Existing live
 databases and pending commands must remain preserved without automatic replay;
-product validation requires an explicitly fresh database and profile, and readers
+Product validation requires an explicitly fresh database and profile, and readers
 and writers must be rebuilt together, including the Apple consumer.
 
 The body retains every source event receipt as

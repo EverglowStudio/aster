@@ -258,7 +258,7 @@ final class ConversationModel: ObservableObject {
         }
     }
 
-    /// S11 has no reverse cursor. Keep only the last four rows while paging metadata.
+    /// The typed conversation API has no reverse cursor. Keep only the last four rows while paging metadata.
     private func latestPage(_ view: AsterConversations, conversation: String,
                             token: UUID, selectedToken: UUID) async throws -> ChatTurnPage? {
         var after = ""

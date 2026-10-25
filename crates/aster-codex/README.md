@@ -68,7 +68,7 @@ The adapter stores no durable command queue, ownership registry or execution out
 
 ## Verification
 
-Run these through the workspace's central build scheduler, with at most two jobs and `CARGO_INCREMENTAL=0`:
+Run from the Aster root, serializing shared-cache builds with at most two jobs and `CARGO_INCREMENTAL=0`:
 
 ```sh
 cargo test --locked --offline -p aster-codex -- --test-threads=1
@@ -82,4 +82,4 @@ ASTER_CODEX_SMOKE=1 cargo test --locked --offline -p aster-codex \
   --test installed_codex -- --ignored --test-threads=1
 ```
 
-The explicit smoke uses the installed configuration (optionally `ASTER_CODEX_EXECUTABLE` and `ASTER_CODEX_SMOKE_MODEL`), an isolated temporary working directory, read-only sandbox and a tool-free text instruction, then closes and starts a new process to read/resume the thread it created. It makes a real model call and persists that managed thread in Codex's local history. It does not prove real steer/interrupt/approval/question behavior; those require separate scheduled real scenarios. No real model smoke was run by the S06 implementation worker.
+The explicit smoke uses the installed configuration (optionally `ASTER_CODEX_EXECUTABLE` and `ASTER_CODEX_SMOKE_MODEL`), an isolated temporary working directory, read-only sandbox and a tool-free text instruction, then closes and starts a new process to read/resume the thread it created. It makes a real model call and persists that managed thread in Codex's local history. It does not prove real steer/interrupt/approval/question behavior; those require separate scheduled real scenarios. No real model smoke was run by the Codex adapter implementation worker.

@@ -1,7 +1,7 @@
 import SwiftUI
 import WebKit
 
-/// Reuses the S13 bounded transfer, generation, ACK and WebContent recovery owner.
+/// Reuses the document renderer bounded transfer, generation, ACK and WebContent recovery owner.
 @MainActor
 struct ConversationWebView: UIViewRepresentable {
     let display: ConversationDisplay

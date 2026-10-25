@@ -11,8 +11,8 @@ complete `ServerRequestToken` identify actual adapter facts; constructing a toke
 does not grant authority. The native adapter still checks the live generation,
 request ID kind, thread, turn, item and ordinal before sending a response.
 
-The canonical S09 command implementation lives in
+The canonical execution owner command implementation lives in
 `aster-client::execution::command`; `aster-runtime::command` re-exports it.
 This extraction does not change command encoding, digest, queue or receipt
-semantics. The existing S06/S09 tests remain migration regressions. New S11
+semantics. The existing Codex adapter/execution owner tests remain migration regressions. New typed execution client
 wire contracts have been written but have not been run in this worktree.
