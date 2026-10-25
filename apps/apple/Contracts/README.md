@@ -117,12 +117,12 @@ rejected by hardened-runtime library validation before any test case in
 `catalyst-r1-ffi-contracts-02`; ad-hoc signing is not a working test-host recipe.
 
 ```sh
-: "${ASTER_S14_SIGNING_IDENTITY:?select your existing Apple Development identity}"
+: "${ASTER_SIGNING_IDENTITY:?select your existing Apple Development identity}"
 xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   -configuration Release -destination 'platform=macOS,variant=Mac Catalyst' \
   -derivedDataPath apps/apple/.build/DerivedData-catalyst -jobs 2 \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_TESTABILITY=YES CODE_SIGNING_ALLOWED=YES \
-  CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY="$ASTER_S14_SIGNING_IDENTITY" build-for-testing
+  CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY="$ASTER_SIGNING_IDENTITY" build-for-testing
 cargo build --locked --offline -p aster-runtime --example conversation_binding_fixture
 ```
 
@@ -140,17 +140,17 @@ identifies the executed binary. Do not alter entitlement policy or the generated
 binding package to fix a test-product signature.
 
 ```sh
-ASTER_S14_TEST_PRODUCTS=apps/apple/.build/DerivedData-catalyst/Build/Products/Release-maccatalyst
-for ASTER_S14_BUNDLE in \
-  "$ASTER_S14_TEST_PRODUCTS/aster_ffiFFI.framework" \
-  "$ASTER_S14_TEST_PRODUCTS/Aster.app/Contents/Frameworks/aster_ffiFFI.framework" \
-  "$ASTER_S14_TEST_PRODUCTS/Aster.app/Contents/PlugIns/AsterTests.xctest" \
-  "$ASTER_S14_TEST_PRODUCTS/Aster.app"
+ASTER_CONTRACT_TEST_PRODUCTS=apps/apple/.build/DerivedData-catalyst/Build/Products/Release-maccatalyst
+for ASTER_SIGNING_BUNDLE in \
+  "$ASTER_CONTRACT_TEST_PRODUCTS/aster_ffiFFI.framework" \
+  "$ASTER_CONTRACT_TEST_PRODUCTS/Aster.app/Contents/Frameworks/aster_ffiFFI.framework" \
+  "$ASTER_CONTRACT_TEST_PRODUCTS/Aster.app/Contents/PlugIns/AsterTests.xctest" \
+  "$ASTER_CONTRACT_TEST_PRODUCTS/Aster.app"
 do
-  codesign --force --sign "$ASTER_S14_SIGNING_IDENTITY" --options runtime \
-    --timestamp=none --preserve-metadata=identifier,entitlements "$ASTER_S14_BUNDLE"
+  codesign --force --sign "$ASTER_SIGNING_IDENTITY" --options runtime \
+    --timestamp=none --preserve-metadata=identifier,entitlements "$ASTER_SIGNING_BUNDLE"
 done
-codesign --verify --deep --strict "$ASTER_S14_TEST_PRODUCTS/Aster.app"
+codesign --verify --deep --strict "$ASTER_CONTRACT_TEST_PRODUCTS/Aster.app"
 ```
 
 The workspace evidence `.artifacts/aster-s14-central/catalyst-signing-01/report.json`

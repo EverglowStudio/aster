@@ -180,7 +180,7 @@ async fn scenario(
         .to_owned();
     let project = api(hosts
         .ipc()?
-        .register_project("s17-project".into(), "S17 corpus".into(), root)
+        .register_project("s17-project".into(), "scale corpus".into(), root)
         .await)?;
     ensure(
         project.execution_node_id == daemon_id,

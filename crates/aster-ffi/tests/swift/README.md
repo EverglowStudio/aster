@@ -33,8 +33,8 @@ out.mkdir(parents=True, exist_ok=True)
 (out / "sources.json").write_text(json.dumps(facts, indent=2) + "\n")
 PY
 export CARGO_TARGET_DIR="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["cargo_target_directory"])')"
-ASTER_S11_GENERATOR="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["generator_manifest"])')"
-cargo build --locked --offline --manifest-path "$ASTER_S11_GENERATOR"
+ASTER_BINDGEN_MANIFEST="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["generator_manifest"])')"
+cargo build --locked --offline --manifest-path "$ASTER_BINDGEN_MANIFEST"
 cargo build --locked --offline -p aster-runtime --example conversation_binding_fixture
 "$CARGO_TARGET_DIR/debug/weft-bindgen" artifacts build --manifest-path crates/aster-ffi/Cargo.toml --target apple --managed-layout --package-dir .artifacts/s11-swift/bindings --apple-target aarch64-apple-darwin --no-format
 export ASTER_S11_BINDINGS="$PWD/.artifacts/s11-swift/bindings/artifacts/apple"

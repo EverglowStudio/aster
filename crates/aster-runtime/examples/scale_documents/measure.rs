@@ -103,7 +103,7 @@ async fn exercise(
     let project = owned
         .publisher()?
         .repository()
-        .create_project(output.join("sources"), "S17 document scale".into())
+        .create_project(output.join("sources"), "scale document scale".into())
         .await
         .at("create_project")?;
     emit(

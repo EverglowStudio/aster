@@ -177,14 +177,14 @@ sample. Neither the corpus nor a database provisioner is shipped here.
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 : "${ASTER_SCALE_INPUT:?select the fixed aster-10000 corpus}"
-: "${S17_SYNC_DATABASE_URL:?supply a fresh isolated PostgreSQL database}"
-export S17_SYNC_DATABASE_URL
+: "${ASTER_SCALE_SYNC_DATABASE_URL:?supply a fresh isolated PostgreSQL database}"
+export ASTER_SCALE_SYNC_DATABASE_URL
 mkdir -p .artifacts/sync-runs
 cargo build --release --locked -p aster-host --features postgres --example scale_sync
 
 "$CARGO_TARGET_DIR/release/examples/scale_sync" \
   --input-root "$ASTER_SCALE_INPUT" --output .artifacts/sync-runs/small-9 \
-  --documents 9 --postgres-url-env S17_SYNC_DATABASE_URL
+  --documents 9 --postgres-url-env ASTER_SCALE_SYNC_DATABASE_URL
 ```
 
 Nine documents exercise the window boundary, the 1 MiB file and all twenty
@@ -194,7 +194,7 @@ same environment variable without printing its value, and use a new output:
 ```sh
 "$CARGO_TARGET_DIR/release/examples/scale_sync" \
   --input-root "$ASTER_SCALE_INPUT" --output .artifacts/sync-runs/full-1000 \
-  --documents 1000 --postgres-url-env S17_SYNC_DATABASE_URL
+  --documents 1000 --postgres-url-env ASTER_SCALE_SYNC_DATABASE_URL
 ```
 
 For a private URL file, replace the final argument pair with

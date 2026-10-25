@@ -43,7 +43,7 @@ async fn populate(args: &Args, owned: &mut Owned, report: &mut Report) -> Result
     .await?;
     let project = Box::pin(projects.create_project(
         args.output.join("synthetic-project"),
-        "S17 synthetic project".into(),
+        "scale synthetic project".into(),
     ))
     .await?;
     let repo = Conversations::for_owner(owned.owner.clone(), WORKSPACE.into())?;

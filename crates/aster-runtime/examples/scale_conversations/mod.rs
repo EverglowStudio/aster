@@ -17,7 +17,7 @@ use weft_core::{client::Client, service::Owner, stats::Stats};
 pub type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;
 const WORKSPACE: &str = "s17-conversation-scale";
-const TITLE: &str = "S17 synthetic conversation";
+const TITLE: &str = "scale synthetic conversation";
 const DIRECTORY_PAGE: u32 = 64;
 const ENTRY_PAGE: u32 = 1;
 const LIFECYCLES: usize = 20;

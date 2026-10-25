@@ -267,7 +267,7 @@ async fn prepare(
         .ipc()?
         .register_project(
             "s18-cloud-corpus".into(),
-            "S18 deployed cloud corpus".into(),
+            "cloud product deployed cloud corpus".into(),
             root,
         )
         .await)?;
