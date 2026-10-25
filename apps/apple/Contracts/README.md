@@ -198,9 +198,9 @@ it is not a product API or model-execution assertion. The contracts do not prove
 real Chinese keyboard behavior, cross-device routes, offline recovery or a
 real Codex response.
 
-## R1-01 teardown delta (not run)
+## Teardown repair delta (not run)
 
-The selected R1-01 repair adds only native lifecycle ownership and strengthens
+The selected teardown repair adds only native lifecycle ownership and strengthens
 the first of the same two real FFI contracts. The generated Swift still calls
 `rustFutureHandle.cancel()` from `withTaskCancellationHandler`; waiting for a
 cancelled query alone is therefore insufficient. The repair never cancels its
@@ -240,8 +240,8 @@ binding results remain evidence for their unchanged inputs, subject to their
 normal source guards. No renderer rerun or Rust generation is required solely
 by this teardown delta.
 
-The single R1 is already complete. This source repair does not request another
-review. R1-02 (the embedded Latest control in a historical window) remains
+The single review is already complete. This source repair does not request another
+review. The embedded Latest control in a historical window remains
 backlog; display data and renderer behavior are unchanged.
 
 ## Actual UI contract for both Apple hosts
@@ -282,6 +282,6 @@ hash, screenshot or AX observation and the corresponding owner/adapter fact.
   regressions. No source permission, document mutation or LAN discovery route behavior
   change is authorized by the conversation integration.
 
-The original candidate remains frozen separately from the selected R1-01 delta.
+The original candidate remains frozen separately from the selected teardown repair delta.
 No worktree build, test, typecheck, install, binding generation, second review or
 runtime acceptance is claimed for this repair.

@@ -83,7 +83,7 @@ the original target/generation checks still run first.
 The first native batch and the InputNotReady delta retain separate immutable
 source manifests. The cloud facts/outbound delta below builds on them. Mobile
 outgoing persistence and product route injection are separate consumers. These
-source contracts do not establish C01–C09 or real model/device acceptance. The
+source contracts do not establish full product acceptance or real model/device acceptance. The
 cloud never opens an execution owner. Dependencies reuse the existing workspace
 crates and fixed Weft revision; central integration owns lockfile updates.
 

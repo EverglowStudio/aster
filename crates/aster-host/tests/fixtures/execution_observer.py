@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lifecycle gates around the unchanged S09 protocol fixture, never a model."""
+"""Lifecycle gates around the unchanged synthetic protocol fixture, never a model."""
 import os
 import pathlib
 import runpy

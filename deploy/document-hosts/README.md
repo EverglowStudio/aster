@@ -1,6 +1,6 @@
 # Independent document-host deployment candidate
 
-These files are configuration candidates, not a deployed or verified service. The current operator-provided target is an existing small Debian 12 cloud instance. SSH authentication and the actual architecture have not yet been verified. No IAM role, firewall, existing D10 service, certificate, pairing, database or volume is changed by this directory. Deployment and the public TLS route belong to the parent integration task.
+These files are configuration candidates, not a deployed or verified service. The current operator-provided target is an existing small Debian 12 cloud instance. SSH authentication and the actual architecture have not yet been verified. No IAM role, firewall, existing service, certificate, pairing, database or volume is changed by this directory. Deployment and the public TLS route belong to the parent integration task.
 
 Keep Aster's binary/configuration/state and PostgreSQL database separate from existing services. The example uses an unprivileged account, an authenticated loopback Connect listener on `127.0.0.1:8793`, and an independently provisioned PostgreSQL instance on `127.0.0.1:5544`. Confirm both ports and available disk/memory before adopting them. An existing public TLS proxy can route a dedicated hostname to the loopback listener while preserving the Authorization header. Do not rebind or replace an existing port 443 service. Without a proxy, use the server's explicit `tls` access variant instead of making loopback HTTP public.
 

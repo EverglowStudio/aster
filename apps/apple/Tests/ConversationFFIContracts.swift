@@ -25,7 +25,7 @@ final class ConversationFFIContracts: XCTestCase {
 
     private func fixture() throws -> Fixture {
         guard let path = ProcessInfo.processInfo.environment["ASTER_S14_FIXTURE"] else {
-            XCTFail("Run this contract with the real S11 fixture; a missing service is not a pass or skip.")
+            XCTFail("Run this contract with the real conversation binding fixture; a missing service is not a pass or skip.")
             throw Failure.missingFixture
         }
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: path)))

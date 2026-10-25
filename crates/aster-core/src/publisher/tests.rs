@@ -112,7 +112,7 @@ async fn publisher_one_mib_atomic_replacement_and_restart_preserve_identity() {
     assert_eq!(
         MAX_TEXT_BYTES,
         4 * 1024 * 1024,
-        "requires the S02 body contract"
+        "requires a 4 MiB maximum text size"
     );
     let mut f = Fixture::new().await;
     let text = large_text();

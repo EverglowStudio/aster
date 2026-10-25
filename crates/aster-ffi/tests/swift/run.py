@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run already-built official bindings against the synthetic S09 Unix endpoint."""
+"""Run already-built official bindings against the synthetic conversation fixture's Unix endpoint."""
 import argparse
 import json
 from pathlib import Path

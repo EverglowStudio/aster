@@ -187,7 +187,7 @@ async fn execute(args: Args, stop: CancellationToken) -> Result<()> {
             "all_local_owners_close_attempts_awaited": true,
             "operator_wait": "separate process boundary; excluded from every business deadline",
             "remote_service_close": "operator owned; caller cannot acknowledge server/PG termination",
-            "scope": "deployed cloud native single-document path only; not P03 completion",
+            "scope": "deployed cloud native single-document path only; not full product acceptance",
             "not_measured": ["Apple_UI", "1000_documents", "20_cycles", "network_bytes", "remote_CPU_RSS", "total_tasks", "database_handles", "internal_queue_high_water"]});
         report.event("result", summary.clone())?;
         report::write_json(&report_directory.join("summary.json"), &summary)?;

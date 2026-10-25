@@ -115,7 +115,7 @@ def sources(offline: bool = False) -> dict:
                        if any(kind["kind"] != "dev" for kind in dep["dep_kinds"]))
     discovery = root / "apple/WeftPeerDiscovery"
     if not (discovery / "Package.swift").is_file():
-        raise RuntimeError("固定 Weft 来源缺少 S04 Apple Bonjour package；请先集成正式 pin")
+        raise RuntimeError("固定 Weft 来源缺少 Apple Bonjour package；请先集成正式 pin")
     return {"aster": checkout(ROOT), "platform": platform_git, "platform_source": source,
             "uniffi": fork_git, "uniffi_gitlink": gitlink[2],
             "generator_manifest": str(manifest), "generator_lock": digest(manifest.with_name("Cargo.lock")),

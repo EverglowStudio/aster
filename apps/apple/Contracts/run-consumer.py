@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapt an already-built Catalyst XCTest bundle to the existing S11 fixture runner."""
+"""Adapt an already-built Catalyst XCTest bundle to the existing conversation fixture runner."""
 import json
 import os
 from pathlib import Path
