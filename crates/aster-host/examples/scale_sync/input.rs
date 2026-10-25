@@ -192,7 +192,7 @@ impl Document {
             text.len() <= weft_core::items::MAX_ITEM_BODY_BYTES,
             "offline_text_exceeds_product_budget",
         )?;
-        let staging = self.path.with_extension("s17-pending");
+        let staging = self.path.with_extension("sync-pending");
         private_file(&staging, text.as_bytes())?;
         io(fs::rename(staging, &self.path))?;
         self.bytes = text.len();

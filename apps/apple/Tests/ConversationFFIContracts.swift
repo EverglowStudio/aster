@@ -34,7 +34,7 @@ final class ConversationFFIContracts: XCTestCase {
     @MainActor private func task(_ model: ConversationModel, view: AsterConversations, fixture: Fixture) async throws -> ChatConversation {
         await model.commands.open(view: view, executionNode: fixture.node)
         XCTAssertTrue(model.commands.available)
-        model.commands.titleDraft = "S14 synthetic UI contract"
+        model.commands.titleDraft = "Synthetic UI contract"
         // Only the project and execution identities are consumed by create; both come from the real fixture.
         model.commands.create(project: LibraryProject(projectId: fixture.project, executionNodeId: fixture.node,
             title: "Synthetic contract project", itemId: fixture.project))

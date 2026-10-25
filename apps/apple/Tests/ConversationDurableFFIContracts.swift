@@ -275,7 +275,7 @@ final class ConversationDurableFFIContracts: XCTestCase {
     private(set) var actions: AsterDurableConversationActions?
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("aster-s16-\(UUID().uuidString)", isDirectory: true)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("aster-ffi-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let configuration: [String: Any] = [
             "workspace_id": workspace,

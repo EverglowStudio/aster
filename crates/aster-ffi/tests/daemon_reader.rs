@@ -411,7 +411,7 @@ async fn exercise(root: &Path, owned: &mut Owned) -> Result<()> {
     )?;
     for (header, value) in [
         ("x-weft-remote", "https://example.invalid"),
-        ("x-weft-pair", "aster/s18/pair"),
+        ("x-weft-pair", "aster/reader/pair"),
     ] {
         let forwarded = wire::SourceControlClient::new(
             transport.clone(),
@@ -528,7 +528,7 @@ async fn exercise(root: &Path, owned: &mut Owned) -> Result<()> {
 #[tokio::test]
 async fn fresh_daemon_reader_selects_remote_publication_over_uds_and_reopens_offline() {
     let directory = tempfile::Builder::new()
-        .prefix("s18-reader-")
+        .prefix("reader-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("private contract directory");

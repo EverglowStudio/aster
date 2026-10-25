@@ -161,7 +161,7 @@ Keep the last command running in a separate coordinator-owned terminal. It repor
 
 ```sh
 "${CARGO_TARGET_DIR:?}/debug/examples/publish_source" "$ASTER_SOCKET" "$ASTER_WORKSPACE" \
-  "$ASTER_PUBLICATION_COMMAND" "$ASTER_SOURCE_ROOT" "$ASTER_RELATIVE_FILE" "S13 documents"
+  "$ASTER_PUBLICATION_COMMAND" "$ASTER_SOURCE_ROOT" "$ASTER_RELATIVE_FILE" "Published documents"
 ```
 
 It waits for actual publication and reports `ASTER_PROJECT_ID`, `ASTER_PROJECT_ITEM_ID`, `ASTER_DOCUMENT_ID` and `ASTER_SOURCE_ID`. It does not inject bodies into a phone database. Preserve the command ID for an explicit identical registration retry. Directory selection/system-picker access still requires the actual Catalyst scenario.

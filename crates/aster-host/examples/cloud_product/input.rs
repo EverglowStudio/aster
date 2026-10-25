@@ -257,7 +257,7 @@ pub fn update_source(config: &Config, original: &str) -> Result<String> {
         "source_changed_before_update",
     )?;
     let text = format!("{original}{UPDATE}");
-    let staging = path.with_extension("s18-pending");
+    let staging = path.with_extension("cloud-pending");
     private_file(&staging, text.as_bytes())?;
     io(fs::rename(&staging, &path))?;
     sync_parent(&path)?;

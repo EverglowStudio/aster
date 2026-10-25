@@ -36,7 +36,7 @@ impl Settings {
             "/tmp"
         };
         let directory = io(tempfile::Builder::new()
-            .prefix("s18-")
+            .prefix("cld-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(base))?;
         let daemon = DaemonConfig {

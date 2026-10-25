@@ -49,7 +49,7 @@ impl Settings {
     pub fn prepare(output: &Path, database: &str) -> Result<Self> {
         let private = super::io(
             tempfile::Builder::new()
-                .prefix("s17-")
+                .prefix("syn-")
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir(),
         )?;
