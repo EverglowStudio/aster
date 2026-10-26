@@ -345,3 +345,29 @@ CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo test --locked -p aster-host --featu
 ```
 
 The last command requires an explicitly isolated `WEFT_TEST_DATABASE_URL`, one PostgreSQL fixture at a time. It exercises SQLite↔PG over actual authenticated loopback Connect, a ≥1 MiB multibyte body, both host restarts, cloud reads while the Mac is closed, bounded unacknowledged relay pages, and rejection of a changed cloud node. It is not a deployment test. Native contracts additionally cover TLS denial and control-service absence on LAN, IPC registration/deselection, first-publication binary failures, reply/close cancellation, admission overflow and durable registration replay. Apple document app owns simulator/Catalyst generation and real platform-host checks. No build or test was run in this worker's worktree.
+
+## Private durable preparation
+
+An execution-enabled daemon opens one `aster-ui::CommandRuntime` with its own
+Owner and direct ExecutionHandle. Its Unix-only `DurableCommands` service commits
+the existing outgoing preparation before core creates a User Item. Restart uses
+the original ID to recover a missing finish without creating another message.
+Attempted/Unknown rows remain query-only even when no execution receipt exists.
+No LAN service, RouteSession, replica, alternate queue, or forwarding capability
+is introduced. The existing 0700 parent / 0600 socket ownership checks remain.
+Daemon close drains this runtime while execution is alive, then closes execution,
+listeners and the shared Owner. Closing a client or view does not stop the daemon.
+
+The synthetic `conversation_binding_fixture` example starts this real daemon
+and private API for the generated Swift smoke/XCTest consumers. Only its Codex
+subprocess is a protocol fixture. Focused native contracts are:
+
+```sh
+cargo test --locked -p aster-host --test execution_contracts durable_commands::unix_durable_
+cargo test --locked -p aster-ffi --test mobile_execution daemon_commands::
+cargo build --locked -p aster-host --example conversation_binding_fixture
+```
+
+The recovery contract runs an isolated child that exits after acknowledged intent
+and User Item writes, without Owner cleanup, then reopens the same daemon database.
+Its explicitly invoked ignored child is a crash helper, not a separate passing test.

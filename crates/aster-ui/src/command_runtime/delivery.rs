@@ -1,12 +1,11 @@
 use super::*;
 use aster_client::execution::{
-    EXECUTION_CALL_TIMEOUT, ExecutionClient,
+    EXECUTION_CALL_TIMEOUT,
     command::Withdrawal,
     facts::{ExecutionFactsClient, OwnerFact},
 };
 use weft_core::{
     ConnectError, ErrorCode,
-    peer::{RouteKind, RouteLease},
     relay::{RelayCommand, RelayReceipt},
 };
 
@@ -22,7 +21,11 @@ fn may_send(entry: &OutboxEntry) -> bool {
         )
 }
 
-pub(super) async fn drive(inner: &worker::Inner, lease: &RouteLease, id: &str) -> Result<()> {
+pub(super) async fn drive(
+    inner: &worker::Inner,
+    lease: &connection::Lease,
+    id: &str,
+) -> Result<()> {
     if !inner.current(lease) {
         return Ok(());
     }
@@ -38,13 +41,9 @@ pub(super) async fn drive(inner: &worker::Inner, lease: &RouteLease, id: &str) -
             "outgoing execution target mismatch",
         ));
     }
-    match lease.kind {
-        RouteKind::Lan => {
-            let execution = ExecutionClient::connect(
-                lease.client(),
-                inner.target.workspace_id.clone(),
-                inner.target.node_id.clone(),
-            )?;
+    match lease.cloud() {
+        None => {
+            let execution = lease.execution(&inner.target)?;
             match execution.query(id.to_owned()).await {
                 Ok(Some(receipt)) => {
                     observe::record_fact(
@@ -108,8 +107,8 @@ pub(super) async fn drive(inner: &worker::Inner, lease: &RouteLease, id: &str) -
                 }
             }
         }
-        RouteKind::Cloud => {
-            let client = lease.client();
+        Some(cloud) => {
+            let client = cloud.client();
             let facts = ExecutionFactsClient::connect(client.clone(), inner.target.clone())?;
             match facts.query(id.to_owned()).await {
                 Ok(Some(fact)) => {
@@ -206,7 +205,7 @@ async fn current_entry(inner: &worker::Inner, identity: &RelayCommand) -> Result
 
 async fn ready(
     inner: &worker::Inner,
-    lease: &RouteLease,
+    lease: &connection::Lease,
     entry: &OutboxEntry,
 ) -> Result<Option<prepare::Payload>> {
     if !may_send(entry) {

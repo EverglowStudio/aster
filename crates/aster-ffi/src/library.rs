@@ -33,6 +33,10 @@ impl AsterLibrary {
         Ok((self.client.clone(), self.catalog.space().workspace_id))
     }
 
+    pub(crate) fn command_daemon(&self) -> Option<DaemonClient> {
+        self.daemon.clone()
+    }
+
     pub(crate) fn command_runtime(&self) -> Option<Arc<aster_ui::CommandRuntime>> {
         self.mobile.as_ref().map(|mobile| mobile.commands.clone())
     }

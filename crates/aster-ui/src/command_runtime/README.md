@@ -1,4 +1,4 @@
-# Mobile command runtime
+# Durable command runtime
 
 `CommandRuntime::open(owner, route, target)` borrows the library's existing
 `Arc<Owner>` and `Arc<RouteSession>`. The host must pass the same Owner used to
@@ -7,10 +7,19 @@ execution node, explicitly initializes `OutgoingStore`, then strictly opens it.
 It creates only a direct local preparation client. It never opens a remote
 connection, chooses credentials, starts an execution owner, or publishes facts.
 
+`CommandRuntime::open_direct(owner, execution_backend)` uses the same worker and
+store inside the daemon. The backend must target that Owner's node. It creates
+no RouteSession, LAN lease, replica, network client, or second execution owner.
+Its snapshot carries the fixed `target`, `route: None`, and live connection
+generation zero; the execution generation still comes from the actual owner.
+Mobile snapshots carry the real `Some(RouteStatus)` and verified route generation.
+
 `ConversationActions::borrow_runtime(runtime)` returns `Arc<RuntimeActions>`.
-The typed execution client constructor and `PreparedCommand` path remain separate and unchanged.
-The durable path does not call `describe` before local admission and does not
-return a prepared handle requiring a second submit operation.
+`DaemonActions::open(DaemonClient)` instead borrows the original verified Unix
+connection. It holds only a bounded live snapshot and eight owned RPC calls.
+The daemon alone owns preparation, OutgoingStore and recovery. Unix admission
+checks Describe and the fixed workspace/node; a lost RPC result is never retried.
+Both paths return a committed outbox entry, without a second submit operation.
 
 ## Durable operations
 
@@ -52,6 +61,7 @@ discard queued responses. Reopen therefore reports `PayloadUnavailable` while
 retaining the digest for query/withdrawal. A host must not automatically replay
 an operation whose answer was lost.
 
+Direct uses `ExecutionClient::direct` with the existing execution handle.
 LAN uses only `ExecutionClient::connect(lease.client(), workspace, node)`.
 Cloud uses that same lease's relay calls for retained commands and
 `ExecutionFactsClient::respond` for original immediate responses. The latter
@@ -86,7 +96,9 @@ no live capability, and retained watches receive a terminal snapshot then EOF.
 Other actions and local queuing remain available. View close is not the library
 drain barrier for mutations already started by that view.
 
-The library must await `CommandRuntime::close()` before closing its other
+The daemon drains CommandRuntime before closing its execution owner, listeners,
+and shared Owner. A Unix view close drains its own calls/observation only.
+The mobile library must await `CommandRuntime::close()` before closing its other
 clients, route, and Owner. The supervisor and joins are started when the runtime
 opens; close/drop only stop admission and signal them. Dropping a close observer
 does not cancel accepted operations or cleanup, and no new task is spawned from

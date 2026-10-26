@@ -2,12 +2,14 @@
 mod catalog;
 mod command_runtime;
 mod commands;
+mod daemon_commands;
 mod turn;
 mod types;
 
 pub use catalog::ConversationUi;
 pub use command_runtime::*;
 pub use commands::*;
+pub use daemon_commands::DaemonActions;
 pub use turn::TurnReader;
 pub use types::*;
 pub use weft_ui::{UiError, UiPhase};

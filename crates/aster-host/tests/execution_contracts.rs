@@ -5,6 +5,8 @@
 #[path = "support/execution_cloud.rs"]
 mod cloud;
 mod common;
+#[path = "support/durable_commands.rs"]
+mod durable_commands;
 #[path = "../../aster-core/tests/support/mod.rs"]
 mod replication;
 

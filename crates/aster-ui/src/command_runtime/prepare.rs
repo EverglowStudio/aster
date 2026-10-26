@@ -203,9 +203,9 @@ pub(super) async fn control(
         && entry.owner.is_none()
         && !entry.withdraw_requested
         && inner
-            .route
+            .connection
             .current()
-            .is_some_and(|lease| lease.generation == live.route_generation)
+            .is_some_and(|lease| lease.generation() == live.route_generation)
         && response_is_live(&live, &envelope)
         && let Entry::Vacant(slot) = inner.responses.lock().unwrap().entry(command_id)
     {
@@ -240,7 +240,7 @@ pub(super) fn response_is_live(live: &RuntimeLive, envelope: &CommandEnvelope) -
 
 pub(super) async fn envelope(
     inner: &worker::Inner,
-    lease: &weft_core::peer::RouteLease,
+    lease: &connection::Lease,
     entry: &OutboxEntry,
 ) -> Result<Option<Payload>> {
     match inner.store.load(&entry.command_id).await? {
@@ -253,7 +253,7 @@ pub(super) async fn envelope(
             .lock()
             .unwrap()
             .remove(&entry.command_id)
-            .filter(|response| response.generation == lease.generation)
+            .filter(|response| response.generation == lease.generation())
             .map(|response| Payload {
                 envelope: response.envelope,
                 _permit: Some(response._permit),

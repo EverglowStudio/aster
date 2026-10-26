@@ -146,7 +146,7 @@ async fn uncertain_after_restart_and_an_empty_real_owner_query_never_authorize_d
         DeliveryState::Uncertain
     );
     mac.serve().await;
-    let lease = route(&reopened.route, RouteKind::Lan).await;
+    let lease = connection::Lease::Routed(route(&reopened.route, RouteKind::Lan).await);
     live(&reopened.actions).await;
     // Exercise the production query/decision path to completion, without a
     // timing-only assertion that the background worker happened to run.

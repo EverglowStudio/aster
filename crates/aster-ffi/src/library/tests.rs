@@ -36,7 +36,7 @@ async fn dropped_close_observer_still_drains_admitted_command_then_route_and_own
     let runtime = mobile.commands.clone();
     let client = library.client.clone();
     let view = library.conversations().unwrap();
-    let actions = view.durable_commands().unwrap();
+    let actions = view.durable_commands().await.unwrap();
     let (entered, waiting) = oneshot::channel();
     let (release, released) = oneshot::channel();
     let blocked_owner = owner.clone();
@@ -102,6 +102,7 @@ async fn dropped_close_observer_still_drains_admitted_command_then_route_and_own
     let view = reopened.conversations().unwrap();
     let recovered = view
         .durable_commands()
+        .await
         .unwrap()
         .query("drain-before-owner".into())
         .await
@@ -122,7 +123,7 @@ async fn dropping_library_closes_every_owned_resource_even_with_a_surviving_acti
     let runtime = mobile.commands.clone();
     let client = library.client.clone();
     let view = library.conversations().unwrap();
-    let actions = view.durable_commands().unwrap();
+    let actions = view.durable_commands().await.unwrap();
     let mut states = actions.watch();
     assert!(!states.next().await.unwrap().unwrap().closed);
     let weak = Arc::downgrade(&library);

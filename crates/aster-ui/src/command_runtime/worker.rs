@@ -4,7 +4,7 @@ use aster_client::{execution::command::CommandEnvelope, outgoing::OutboxLoad};
 use aster_core::conversation::Conversations;
 use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
-use weft_core::{CancellationToken, client::Client, peer::RouteLease};
+use weft_core::{CancellationToken, client::Client};
 
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const MAX_OBSERVERS: usize = 64;
@@ -19,7 +19,7 @@ pub(super) struct Response {
 
 pub(super) struct Inner {
     pub target: RelayTarget,
-    pub route: Arc<RouteSession>,
+    pub connection: connection::Connection,
     pub store: OutgoingStore,
     pub conversations: Conversations,
     pub local: Client,
@@ -44,25 +44,24 @@ impl Inner {
         Ok(())
     }
 
-    pub fn current(&self, lease: &RouteLease) -> bool {
+    pub fn current(&self, lease: &connection::Lease) -> bool {
         !self.stop.is_cancelled()
-            && self.route.current().is_some_and(|current| {
-                current.generation == lease.generation
-                    && current.kind == lease.kind
-                    && current.target_node_id == self.target.node_id
-            })
+            && !self.owner_stop.is_cancelled()
+            && self
+                .connection
+                .current()
+                .is_some_and(|current| current.same(lease))
     }
 
     pub fn snapshot(&self) -> RuntimeSnapshot {
         let mut state = self.state.borrow().clone();
-        state.route = self.route.status();
+        state.route = self.connection.status();
         if self.stop.is_cancelled()
             || self.owner_stop.is_cancelled()
             || state.live.as_ref().is_some_and(|live| {
-                self.route.current().is_none_or(|lease| {
-                    lease.generation != live.route_generation
-                        || lease.target_node_id != self.target.node_id
-                })
+                self.connection
+                    .current()
+                    .is_none_or(|lease| lease.generation() != live.route_generation)
             })
         {
             state.live = None;
@@ -89,7 +88,7 @@ impl Inner {
         self.stop.cancel();
     }
 
-    pub fn observation_error(&self, lease: &RouteLease, error: UiError) {
+    pub fn observation_error(&self, lease: &connection::Lease, error: UiError) {
         if !self.current(lease) {
             return;
         }
@@ -104,7 +103,7 @@ impl Inner {
 
 pub(super) fn start(
     owner: Arc<Owner>,
-    route: Arc<RouteSession>,
+    connection: connection::Connection,
     target: RelayTarget,
     store: OutgoingStore,
 ) -> Result<(Arc<Inner>, CompletionReceiver)> {
@@ -116,7 +115,8 @@ pub(super) fn start(
     let operations = Operations::new(stop.clone(), owner_stop.clone());
     let (state, _) = watch::channel(RuntimeSnapshot {
         sequence: 0,
-        route: route.status(),
+        route: connection.status(),
+        target: target.clone(),
         live: None,
         observation_error: None,
         failure: None,
@@ -124,7 +124,7 @@ pub(super) fn start(
     });
     let inner = Arc::new(Inner {
         target,
-        route,
+        connection,
         store,
         conversations,
         local,
@@ -238,7 +238,7 @@ async fn run(inner: Arc<Inner>) -> Result<()> {
                 {
                     prepare::finish(&inner, entry.command_id.clone(), preparation).await?;
                 }
-                if let Some(lease) = inner.route.current() {
+                if let Some(lease) = inner.connection.current() {
                     delivery::drive(&inner, &lease, &entry.command_id).await?;
                 }
             }
@@ -264,7 +264,7 @@ async fn responses(inner: &Inner) -> Result<()> {
         if inner.stop.is_cancelled() {
             return Ok(());
         }
-        if let Some(lease) = inner.route.current() {
+        if let Some(lease) = inner.connection.current() {
             delivery::drive(inner, &lease, &id).await?;
         } else {
             inner.discard_response(&id);

@@ -207,6 +207,39 @@ impl Daemon {
             }
             None => None,
         };
+        let commands = match &execution {
+            Some(execution) => {
+                let opened = async {
+                    let runtime = aster_ui::CommandRuntime::open_direct(
+                        owner.clone(),
+                        Arc::new(execution.handle()),
+                    )
+                    .await
+                    .map_err(crate::durable::error)?;
+                    match crate::durable::DurableService::new(runtime.clone()) {
+                        Ok(service) => Ok((runtime, service)),
+                        Err(error) => {
+                            let _ = runtime.close().await;
+                            Err(error)
+                        }
+                    }
+                }
+                .await;
+                match opened {
+                    Ok(commands) => Some(commands),
+                    Err(error) => {
+                        let _ = execution.close().await;
+                        let _ = control.close().await;
+                        if let Some(route) = &route {
+                            let _ = route.close().await;
+                        }
+                        let _ = owner.close().await;
+                        return Err(error);
+                    }
+                }
+            }
+            None => None,
+        };
         let execution_service = execution
             .as_ref()
             .map(|execution| ExecutionService::new(execution.handle()));
@@ -215,6 +248,9 @@ impl Daemon {
             (Some(lan), Some(txt)) => match start_bonjour(lan.port(), txt.clone()) {
                 Ok(publisher) => Some(publisher),
                 Err(error) => {
+                    if let Some((runtime, _)) = &commands {
+                        let _ = runtime.close().await;
+                    }
                     if let Some(execution) = &execution {
                         let _ = execution.close().await;
                     }
@@ -240,16 +276,18 @@ impl Daemon {
         // A stop request must not cancel listeners until Bonjour has been
         // withdrawn and its owner joined. The supervisor owns both lifetimes.
         let stop = CancellationToken::new();
-        #[cfg(target_os = "macos")]
         let listener_stop = CancellationToken::new();
-        #[cfg(not(target_os = "macos"))]
-        let listener_stop = stop.clone();
         let mut listeners = JoinSet::new();
         let local = rpc::router(rpc::Handler::Owner {
             owner: owner.clone(),
             allow_proxy: false,
         });
         let local = control.register(local);
+        // The private preparation API is deliberately absent from the LAN router.
+        let local = match &commands {
+            Some((_, service)) => service.clone().register(local),
+            None => local,
+        };
         let local = match &execution_service {
             Some(execution) => execution.clone().register(local),
             None => local,
@@ -330,6 +368,15 @@ impl Daemon {
                     Ok(()) => unavailable("execution owner stopped unexpectedly"),
                 }
             };
+            let commands_failure = async {
+                match &commands {
+                    Some((runtime, _)) => match runtime.wait().await {
+                        Err(error) => crate::durable::error(error),
+                        Ok(()) => unavailable("command runtime stopped unexpectedly"),
+                    },
+                    None => futures::future::pending().await,
+                }
+            };
             let outbound_failure = async {
                 match &outbound {
                     Some(outbound) => outbound.failed().await,
@@ -343,12 +390,18 @@ impl Daemon {
                 error = cloud_failure => Err(error),
                 error = publication_failure => Err(error),
                 error = execution_failure => Err(error),
+                error = commands_failure => Err(error),
                 error = outbound_failure => Err(error),
                 result = listeners.join_next() => listener_result(result),
             };
             control.stop();
             if let Some(outbound) = &outbound {
                 outbound.stop();
+            }
+            // Drain durable admission/preparation while its direct execution
+            // handle and Owner are still alive. This also terminates Unix watches.
+            if let Some((runtime, _)) = &commands {
+                result = result.and(runtime.close().await.map_err(crate::durable::error));
             }
             // Stop execution admission and own its drain before awaiting Bonjour
             // or listeners. Execution Watch must finish before listener join;

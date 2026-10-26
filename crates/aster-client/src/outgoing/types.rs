@@ -9,8 +9,7 @@ pub const MAX_PREPARATION_TEXT_BYTES: usize = weft_core::items::MAX_ITEM_BODY_BY
 pub const MAX_PREPARATION_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_OUTBOX_PAGE_BYTES: usize = 1024 * 1024;
 // JSON may escape every byte of a bounded input text as six ASCII characters.
-pub(super) const MAX_PREPARATION_JSON_BYTES: usize =
-    6 * MAX_PREPARATION_TEXT_BYTES + MAX_COMMAND_BYTES;
+pub const MAX_PREPARATION_JSON_BYTES: usize = 6 * MAX_PREPARATION_TEXT_BYTES + MAX_COMMAND_BYTES;
 pub(super) const MAX_RECEIPT_BYTES: usize = 4096;
 
 /// Exact arguments to replay with the original command ID. It cannot carry

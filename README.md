@@ -4,6 +4,13 @@ AI application for synchronized documents, durable conversations, and managed Co
 
 This repository provides Rust document sessions in [`aster-core`](crates/aster-core/README.md), a native Codex app-server adapter in [`aster-codex`](crates/aster-codex/README.md), and a durable execution owner in [`aster-runtime`](crates/aster-runtime/README.md). The [Apple app](apps/apple/README.md) consumes standalone typed product FFI bindings for the project/document library, conversation output, execution controls and bounded reader recovery. Phones use the configured LAN/cloud route and persistent command queue; Catalyst also exposes local source control over the private Unix socket. Phones do not expose source paths or document save methods. The adapter manages its own Codex subprocess; it is not a native model runtime or a desktop task takeover interface. Component READMEs describe supported behavior and distinguish protocol tests from real model and device validation.
 
+Catalyst sends commands through the existing private Unix daemon. The daemon
+and mobile client reuse the same Rust persistent preparation runtime; Catalyst
+opens no replica or separate delivery queue. Closing a view drains its calls
+without stopping accepted daemon work. Owner receipts retain controls for
+mobile-originated turns, and explicit reconciliation reads the original thread
+without automatically resending an unknown outcome.
+
 ## Selected text publication
 
 On Unix, `aster_core::publisher::Publisher` publishes explicitly selected Markdown and plain-text sources as independent Weft Document bodies. Replicated `ProjectRef` values contain stable project/node identities and display metadata; the computer's local root stays in node-local storage. Publication persists an intent before the independent body transaction, then replays the same command after an interrupted or uncertain result.

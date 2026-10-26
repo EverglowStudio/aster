@@ -9,8 +9,6 @@ final class ConversationCommands: ObservableObject {
     @Published var titleDraft = ""
     @Published var modelDraft = ""
     @Published var steerTarget: ChatTurnTarget?
-    @Published private(set) var states: [ChatCommandState] = []
-    @Published private(set) var receipts: [ChatReceipt] = []
     @Published private(set) var requests: [ChatPendingRequest] = []
     @Published private(set) var hasMoreReceipts = false
     @Published private(set) var available = false
@@ -18,19 +16,14 @@ final class ConversationCommands: ObservableObject {
     @Published private(set) var refreshing = false
     @Published private(set) var error: String?
     @Published private(set) var cleanupError: String?
-    @Published private(set) var pending: Preparation?
     @Published private(set) var outbox: [ChatOutboxEntry] = []
+    @Published private(set) var ownerReceipts: [ChatReceipt] = []
+    @Published private(set) var hasMoreOwnerReceipts = false
     @Published private(set) var runtimeSnapshot: ChatCommandRuntimeSnapshot?
-    @Published private(set) var usesDurableCommands = false
     @Published private(set) var observationLost = false
     @Published private(set) var unconfirmedCommandID: String?
     private let drain: ConversationDrain
 
-    struct Preparation {
-        let id: String
-        let node: String
-        let input: Input
-    }
     enum Input {
         case create(title: String, project: String, model: String?)
         case message(conversation: String, text: String, target: ChatTurnTarget?)
@@ -39,55 +32,45 @@ final class ConversationCommands: ObservableObject {
         case answer(conversation: String, token: ChatRequestToken, answers: [ChatAnswer])
     }
 
-    private var actions: AsterConversationActions?
     private var durableActions: AsterDurableConversationActions?
     private var runtimeStream: UniFfiStream<ChatCommandRuntimeSnapshot>?
     private var node: String?
     private var epoch = UUID()
-    private var actionStream: UniFfiStream<ChatExecutionChange>?
     private var observing: Task<Void, Never>?
     private var querying: Task<Void, Never>?
     private var calling: Task<Void, Never>?
     private var opening: Task<Void, Never>?
     private var closing: Task<Void, Never>?
-    private var handles: [String: AsterPreparedCommand] = [:]
-    private var streams: [String: UniFfiStream<ChatCommandState>] = [:]
-    private var watching: [String: Task<Void, Never>] = [:]
     private var receiptAfter: UInt64 = 0
     private var receiptThrough: UInt64 = 0
+    private var ownerReceiptAfter: UInt64 = 0
+    private var ownerReceiptThrough: UInt64 = 0
     private var refreshPending = false
 
     init(drain: ConversationDrain = ConversationDrain()) { self.drain = drain }
 
     func open(view: AsterConversations, executionNode: String) async {
-        #if !targetEnvironment(macCatalyst)
-        await openDurable(view: view, executionNode: executionNode)
-        #else
-        if node == executionNode, actions != nil, available { return }
-        await close()
-        guard !Task.isCancelled else { return }
-        let token = epoch
-        let task = Task { await openActions(view: view, executionNode: executionNode, token: token) }
-        opening = task
-        // Acquisition may be cancelled; any returned handle is drained by its own task.
-        await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        if epoch == token { opening = nil }
-        #endif
-    }
-
-    /// Borrows the existing mobile runtime without probing an online execution service.
-    /// Explicitly callable by real mobile-library contracts on either Apple host.
-    func openDurable(view: AsterConversations, executionNode: String) async {
         if node == executionNode, durableActions != nil, available, !observationLost { return }
         await close()
         guard !Task.isCancelled else { return }
         let token = epoch
+        let task = Task { await acquire(view: view, executionNode: executionNode, token: token) }
+        opening = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: { task.cancel() }
+        if epoch == token { opening = nil }
+    }
+
+    private func acquire(view: AsterConversations, executionNode: String, token: UUID) async {
         do {
-            let opened = try view.durableCommands()
+            let opened = try await view.durableCommands()
+            guard !Task.isCancelled, epoch == token else {
+                await drain.enqueue {
+                    do { try await opened.close() } catch { self.cleanupError = conversationError(error) }
+                }.value
+                return
+            }
             let snapshot = opened.snapshot()
             guard snapshot.route.targetNodeId == executionNode else {
                 await drain.enqueue {
@@ -96,7 +79,7 @@ final class ConversationCommands: ObservableObject {
                 error = "This project belongs to a different execution computer."
                 return
             }
-            durableActions = opened; node = executionNode; usesDurableCommands = true
+            durableActions = opened; node = executionNode
             error = nil; observationLost = false
             receiveRuntime(snapshot)
             let stream = opened.watch()
@@ -154,7 +137,7 @@ final class ConversationCommands: ObservableObject {
 
     func canControl(_ target: ChatTurnTarget) -> Bool {
         guard canPrepare else { return false }
-        return !usesDurableCommands || liveObservation?.observation.generation == target.generation
+        return liveObservation?.observation.generation == target.generation
     }
 
     private func freshLive() -> ChatRuntimeLive? {
@@ -163,45 +146,12 @@ final class ConversationCommands: ObservableObject {
         return liveObservation
     }
 
-    private func openActions(view: AsterConversations, executionNode: String, token: UUID) async {
-        do {
-            let opened = try await view.commands(executionNode: executionNode)
-            guard !Task.isCancelled, epoch == token else {
-                await drain.enqueue {
-                    do { try await opened.close() } catch { self.cleanupError = conversationError(error) }
-                }.value
-                return
-            }
-            actions = opened; node = executionNode; available = true; error = nil
-            let stream = opened.changes()
-            actionStream = stream
-            observing = Task { [weak self] in
-                do {
-                    for try await change in stream {
-                        guard let self, self.epoch == token, self.available else { return }
-                        if let failure = change.failure { self.error = "\(failure.code): \(failure.message)" }
-                        if change.closed {
-                            self.available = false
-                            self.error = self.error ?? "The execution connection closed. Reopen controls to query the owner."
-                            return
-                        }
-                        self.refresh()
-                    }
-                } catch {
-                    if let self, self.epoch == token { self.error = conversationError(error) }
-                }
-            }
-            refresh()
-        } catch {
-            self.error = "Execution controls unavailable. " + conversationError(error)
-        }
-    }
-
     func refresh() {
         if let durableActions {
             do { try durableActions.refresh() } catch { self.error = conversationError(error) }
         }
         receiptAfter = 0
+        ownerReceiptAfter = 0
         refreshPending = true
         query()
     }
@@ -213,31 +163,21 @@ final class ConversationCommands: ObservableObject {
         query()
     }
 
+    func nextOwnerReceipts() {
+        guard !refreshing, hasMoreOwnerReceipts else { return }
+        ownerReceiptAfter = ownerReceiptThrough
+        refreshPending = true
+        query()
+    }
+
+    func reconcile(conversation: String) {
+        guard runtimeSnapshot?.route.route == .daemon, let durableActions else { return }
+        call { try await durableActions.reconcile(conversationId: conversation) }
+    }
+
     private func query() {
-        if let durableActions { queryOutbox(durableActions); return }
-        guard querying == nil, available, let actions else { return }
-        let token = epoch
-        refreshing = true
-        querying = Task {
-            defer { querying = nil; refreshing = false }
-            while refreshPending && available && epoch == token && !Task.isCancelled {
-                refreshPending = false
-                do {
-                    let page = try await actions.receipts(after: receiptAfter, limit: 64)
-                    let pendingRequests = try await actions.requests()
-                    guard available, epoch == token, !Task.isCancelled else { return }
-                    if !refreshPending {
-                        receipts = page.entries
-                        receiptThrough = page.through
-                        hasMoreReceipts = page.hasMore
-                        requests = pendingRequests
-                    }
-                } catch {
-                    if available, epoch == token, !Task.isCancelled { self.error = conversationError(error) }
-                    return
-                }
-            }
-        }
+        guard let durableActions else { return }
+        queryOutbox(durableActions)
     }
 
     private func queryOutbox(_ actions: AsterDurableConversationActions) {
@@ -249,6 +189,7 @@ final class ConversationCommands: ObservableObject {
             while refreshPending && available && epoch == token && !Task.isCancelled {
                 refreshPending = false
                 let after = receiptAfter
+                let ownerAfter = ownerReceiptAfter
                 do {
                     let page = try await actions.page(after: after, limit: 64)
                     guard available, epoch == token, !Task.isCancelled else { return }
@@ -256,6 +197,15 @@ final class ConversationCommands: ObservableObject {
                         outbox = page.entries
                         receiptThrough = page.through
                         hasMoreReceipts = page.hasMore
+                    }
+                    if runtimeSnapshot?.route.route == .daemon {
+                        let receipts = try await actions.receipts(after: ownerAfter, limit: 64)
+                        guard available, epoch == token, !Task.isCancelled else { return }
+                        if !refreshPending {
+                            ownerReceipts = receipts.entries
+                            ownerReceiptThrough = receipts.through
+                            hasMoreOwnerReceipts = receipts.hasMore
+                        }
                     }
                 } catch {
                     if available, epoch == token, !Task.isCancelled { self.error = conversationError(error) }
@@ -273,31 +223,29 @@ final class ConversationCommands: ObservableObject {
 
     func send(conversation: ChatConversation) {
         guard node == conversation.executionNodeId, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if usesDurableCommands, let target = steerTarget,
+        if let target = steerTarget,
            freshLive()?.observation.generation != target.generation { return }
         prepare(.message(conversation: conversation.itemId, text: draft, target: steerTarget))
     }
 
     func stop(conversation: String, target: ChatTurnTarget) {
-        if usesDurableCommands, freshLive()?.observation.generation != target.generation { return }
+        if freshLive()?.observation.generation != target.generation { return }
         prepare(.interrupt(conversation: conversation, target: target))
     }
 
     func approve(_ request: ChatPendingRequest, response: ChatApprovalResponse) {
-        if usesDurableCommands, !isCurrentRequest(request) { return }
+        if !isCurrentRequest(request) { return }
         prepare(.approval(conversation: request.conversationId, token: request.token, response: response))
     }
 
     func answer(_ request: ChatPendingRequest, answers: [ChatAnswer]) {
-        if usesDurableCommands, !isCurrentRequest(request) { return }
+        if !isCurrentRequest(request) { return }
         prepare(.answer(conversation: request.conversationId, token: request.token, answers: answers))
     }
 
     private func prepare(_ input: Input) {
-        if let durableActions { admit(input, using: durableActions); return }
-        guard available, !busy, pending == nil, let node, handles.count < 64 else { return }
-        pending = Preparation(id: UUID().uuidString.lowercased(), node: node, input: input)
-        retryPreparation()
+        guard let durableActions else { return }
+        admit(input, using: durableActions)
     }
 
     private func isCurrentRequest(_ request: ChatPendingRequest) -> Bool {
@@ -351,85 +299,12 @@ final class ConversationCommands: ObservableObject {
         unconfirmedCommandID = nil
     }
 
-    /// Reuses the frozen input and identity even when preparation's durable write was uncertain.
-    func retryPreparation() {
-        guard available, !busy, let actions, let pending, pending.node == node, handles.count < 64 else { return }
-        call {
-            let command: AsterPreparedCommand
-            switch pending.input {
-            case let .create(title, project, model):
-                command = try await actions.createTask(commandId: pending.id, title: title, projectId: project, model: model)
-            case let .message(conversation, text, target):
-                if let target {
-                    command = try await actions.steer(commandId: pending.id, conversationId: conversation,
-                        causeItemId: nil, text: text, target: target)
-                } else {
-                    command = try await actions.send(commandId: pending.id, conversationId: conversation,
-                        causeItemId: nil, text: text, documentIds: [])
-                }
-            case let .interrupt(conversation, target):
-                command = try actions.interrupt(commandId: pending.id, conversationId: conversation, target: target)
-            case let .approval(conversation, token, response):
-                command = try actions.respondApproval(commandId: pending.id, conversationId: conversation, token: token, response: response)
-            case let .answer(conversation, token, answers):
-                command = try actions.respondInput(commandId: pending.id, conversationId: conversation, token: token, answers: answers)
-            }
-            if Task.isCancelled {
-                await self.drain.enqueue {
-                    do { try await command.close() } catch { self.cleanupError = conversationError(error) }
-                }.value
-                throw CancellationError()
-            }
-            // Retain the exact prepared handle before any transport. No optimistic receipt.
-            self.observe(command)
-            self.pending = nil
-            if case let .message(_, text, _) = pending.input, self.draft == text { self.draft = "" }
-            _ = try await command.submit()
-        }
+    func withdraw(id: String) {
+        guard let durableActions else { return }
+        call { _ = try await durableActions.withdraw(commandId: id) }
     }
 
-    func discardPreparation() {
-        guard !busy else { return }
-        pending = nil
-    }
-
-    func submit(id: String, relay: Bool) {
-        guard !usesDurableCommands else { return }
-        guard let command = handles[id] else { return }
-        call {
-            if relay { _ = try await command.submitRelay() }
-            else { _ = try await command.submit() }
-        }
-    }
-
-    func withdraw(id: String, relay: Bool) {
-        if let durableActions {
-            call { _ = try await durableActions.withdraw(commandId: id) }
-            return
-        }
-        guard let command = handles[id] else { return }
-        call {
-            if relay { _ = try await command.withdrawRelay() }
-            else { _ = try await command.withdraw() }
-        }
-    }
-
-    func reconcile(conversation: String) {
-        if usesDurableCommands { refresh(); return }
-        guard let actions else { return }
-        call { try await actions.reconcile(conversationId: conversation) }
-    }
-
-    func forgetObservation(id: String) {
-        guard !busy else { return }
-        call { await self.closeCommand(id) }
-    }
-
-    func owns(_ id: String) -> Bool { handles[id] != nil }
-    var canPrepare: Bool {
-        available && !busy && pending == nil && unconfirmedCommandID == nil
-            && (usesDurableCommands || handles.count < 64)
-    }
+    var canPrepare: Bool { available && !busy && unconfirmedCommandID == nil }
 
     private func call(_ operation: @escaping @MainActor () async throws -> Void) {
         guard available, !busy else { return }
@@ -442,39 +317,6 @@ final class ConversationCommands: ObservableObject {
         }
     }
 
-    private func observe(_ command: AsterPreparedCommand) {
-        let state = command.current()
-        let id = state.commandId
-        handles[id] = command
-        states.append(state)
-        let stream = command.states()
-        streams[id] = stream
-        let token = epoch
-        watching[id] = Task { [weak self] in
-            do {
-                for try await value in stream {
-                    guard let self, self.epoch == token, self.handles[id] != nil else { return }
-                    if let index = self.states.firstIndex(where: { $0.commandId == id }) { self.states[index] = value }
-                }
-            } catch {
-                if let self, self.epoch == token { self.error = conversationError(error) }
-            }
-        }
-    }
-
-    private func closeCommand(_ id: String) async {
-        let handle = handles.removeValue(forKey: id)
-        let stream = streams.removeValue(forKey: id)
-        let task = watching.removeValue(forKey: id)
-        stream?.cancel(); task?.cancel()
-        await drain.enqueue {
-            do { try await handle?.close() } catch { self.cleanupError = conversationError(error) }
-            do { try await stream?.close() } catch { self.cleanupError = conversationError(error) }
-            await task?.value
-        }.value
-        states.removeAll { $0.commandId == id }
-    }
-
     func stopAdmission() {
         available = false
         loseLiveObservation()
@@ -485,31 +327,27 @@ final class ConversationCommands: ObservableObject {
     func close() async {
         if let closing { await closing.value; return }
         stopAdmission()
-        actionStream?.cancel(); runtimeStream?.cancel(); observing?.cancel(); querying?.cancel()
+        runtimeStream?.cancel(); observing?.cancel(); querying?.cancel()
         // This task must outlive every cancelled query or host close waiter.
         let task = Task {
             await opening?.value
             await calling?.value
             epoch = UUID()
-            for id in Array(handles.keys) { await closeCommand(id) }
-            let retiringActions = actions
-            let retiringStream = actionStream
             let retiringDurable = durableActions
             let retiringRuntimeStream = runtimeStream
             await drain.enqueue {
                 do { try await retiringDurable?.close() } catch { self.cleanupError = conversationError(error) }
                 do { try await retiringRuntimeStream?.close() } catch { self.cleanupError = conversationError(error) }
-                do { try await retiringActions?.close() } catch { self.cleanupError = conversationError(error) }
-                do { try await retiringStream?.close() } catch { self.cleanupError = conversationError(error) }
             }.value
             await drain.wait()
             await observing?.value; await querying?.value
-            actions = nil; actionStream = nil; node = nil
+            node = nil
             durableActions = nil; runtimeStream = nil; runtimeSnapshot = nil
-            outbox = []; usesDurableCommands = false; observationLost = false
+            outbox = []; ownerReceipts = []; observationLost = false
             observing = nil; querying = nil; calling = nil; opening = nil
-            receipts = []; requests = []; states = []
+            requests = []
             hasMoreReceipts = false; receiptAfter = 0; receiptThrough = 0
+            hasMoreOwnerReceipts = false; ownerReceiptAfter = 0; ownerReceiptThrough = 0
             refreshing = false; busy = false; refreshPending = false; steerTarget = nil
             closing = nil
         }

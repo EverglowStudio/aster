@@ -38,14 +38,9 @@ final class ConversationDurableFFIContracts: XCTestCase {
 
     @MainActor private func open(_ commands: ConversationCommands, fixture: DurableMobileFixture) async throws {
         let view = try XCTUnwrap(fixture.view)
-        #if targetEnvironment(macCatalyst)
-        // Catalyst production still uses Unix PreparedCommand. This fixture deliberately
-        // opens a mobile library to exercise its generated bindings on either host.
-        await commands.openDurable(view: view, executionNode: fixture.node)
-        #else
+        // Both Apple hosts use the same typed actions; this fixture exercises the mobile runtime.
         await commands.open(view: view, executionNode: fixture.node)
-        #endif
-        XCTAssertTrue(commands.usesDurableCommands)
+        XCTAssertNotNil(commands.runtimeSnapshot)
         XCTAssertTrue(commands.canPrepare, "Local admission must not wait for Describe")
         XCTAssertNil(commands.liveObservation)
     }
@@ -117,8 +112,6 @@ final class ConversationDurableFFIContracts: XCTestCase {
                 commands.create(project: fixture.project)
                 commands.create(project: fixture.project)
                 try await self.eventually { !commands.busy && commands.outbox.count == 1 }
-                XCTAssertNil(commands.pending)
-                XCTAssertTrue(commands.states.isEmpty)
                 XCTAssertTrue(commands.requests.isEmpty)
                 let firstID = try XCTUnwrap(commands.outbox.first?.commandId)
                 let created = try await self.prepared(actions, id: firstID)
@@ -147,7 +140,6 @@ final class ConversationDurableFFIContracts: XCTestCase {
                 commands.send(conversation: conversation)
                 try await self.eventually { !commands.busy && commands.outbox.count == 2 }
                 XCTAssertEqual(commands.draft, "A newer unsent draft")
-                XCTAssertNil(commands.pending)
                 XCTAssertTrue(commands.canPrepare)
 
                 // These actual durable writes produce coalesced wakeups. Their snapshot
@@ -189,8 +181,6 @@ final class ConversationDurableFFIContracts: XCTestCase {
                     title: "Invalid", itemId: "invalid-project"))
                 try await self.eventually { !commands.busy && commands.unconfirmedCommandID != nil }
                 let originalID = try XCTUnwrap(commands.unconfirmedCommandID)
-                XCTAssertNil(commands.pending, "The mobile model must not retain a preparation or replay payload")
-                XCTAssertTrue(commands.states.isEmpty)
                 XCTAssertFalse(commands.canPrepare)
                 commands.checkUnconfirmedCommand()
                 try await self.eventually { !commands.busy }
@@ -250,8 +240,6 @@ final class ConversationDurableFFIContracts: XCTestCase {
                 try await self.eventually { commands.outbox.count == 2 }
                 XCTAssertEqual(Set(commands.outbox.map(\.commandId)), Set([originalID, "after-view-close"]))
                 XCTAssertEqual(commands.draft, "Unsubmitted draft")
-                XCTAssertNil(commands.pending)
-                XCTAssertTrue(commands.states.isEmpty)
                 await commands.close()
                 XCTAssertNil(commands.cleanupError)
             } catch {
@@ -295,7 +283,7 @@ final class ConversationDurableFFIContracts: XCTestCase {
         library = opened
         let conversations = try opened.conversations()
         view = conversations
-        actions = try conversations.durableCommands()
+        actions = try await conversations.durableCommands()
     }
 
     func close() async {

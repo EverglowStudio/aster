@@ -72,3 +72,23 @@ The production native registration is
 Host execution integration mounts it on authorized host endpoints; this client adds no server, queue,
 FFI business RPC or PostgreSQL feature. Typed execution client tests and generation commands are
 listed in [`aster-ui`](../aster-ui/README.md); they have not been run in this worktree.
+
+## Durable daemon commands
+
+`durable::DaemonCommands::open(DaemonClient)` verifies the original Unix identity
+and borrows that same connection. The daemon exposes `DurableCommands` only on
+its private Unix listener, with exact workspace/node scope and no forwarding.
+`prepare` carries the existing bounded `Preparation`; `control` accepts only
+interrupt/approval/input commands using the canonical execution envelope.
+Query/page return the original OutboxEntry facts, and watch returns a bounded
+complete observation. No method retries mutations, creates a replica, or stores
+a second queue. Approval/input response text remains excluded from durable SQL.
+A lost admission result is resolved by querying its original command ID.
+
+`receipts(after, limit)` and explicit `reconcile(conversation_id)` reuse
+`ExecutionClient` on that same Unix connection, scope and cancellation lifetime.
+Both recheck the original daemon identity. The owner page includes commands
+accepted from mobile/LAN/cloud even when no daemon outbox row exists; its cursor
+is independent of the outbox cursor. Reconciliation reads/resumes the owner's
+registered thread and never resubmits an unknown command. These calls add no RPC
+service or protocol; the existing ExecutionControl bounds and authorization apply.

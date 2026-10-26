@@ -9,7 +9,7 @@ use weft_core::relay::{RelayCommand, RelayTarget};
 use weft_storage::sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
 
 impl Preparation {
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         match self {
             Self::CreateTask {
                 title,

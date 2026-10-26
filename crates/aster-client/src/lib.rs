@@ -1,6 +1,7 @@
 //! Read-only replicated document catalog and the private daemon control client.
 //! This crate contains no server runtime, PostgreSQL feature, or execution adapter.
 
+pub mod durable;
 pub mod execution;
 pub mod outgoing;
 

@@ -34,12 +34,15 @@ final class ConversationFFIContracts: XCTestCase {
     @MainActor private func task(_ model: ConversationModel, view: AsterConversations, fixture: Fixture) async throws -> ChatConversation {
         await model.commands.open(view: view, executionNode: fixture.node)
         XCTAssertTrue(model.commands.available)
+        XCTAssertEqual(model.commands.runtimeSnapshot?.route.route, .daemon)
+        try await eventually { !model.commands.refreshing }
+        let existing = Set(model.commands.outbox.map(\.commandId))
         model.commands.titleDraft = "Synthetic UI contract"
         // Only the project and execution identities are consumed by create; both come from the real fixture.
         model.commands.create(project: LibraryProject(projectId: fixture.project, executionNodeId: fixture.node,
             title: "Synthetic contract project", itemId: fixture.project))
-        try await eventually { !model.commands.busy && model.commands.states.last?.owner?.status == .completed }
-        let id = try XCTUnwrap(model.commands.states.last?.conversationId)
+        try await eventually { !model.commands.busy && model.commands.outbox.last(where: { !existing.contains($0.commandId) })?.owner?.status == .completed }
+        let id = try XCTUnwrap(model.commands.outbox.last(where: { !existing.contains($0.commandId) })?.conversationId)
         try await eventually { model.conversations.contains { $0.itemId == id } }
         let conversation = try XCTUnwrap(model.conversations.first { $0.itemId == id })
         model.select(conversation)
@@ -57,17 +60,18 @@ final class ConversationFFIContracts: XCTestCase {
         model.open(view)
         do {
             let conversation = try await task(model, view: view, fixture: fixture)
+            let previousCount = model.commands.outbox.count
             model.commands.draft = "quick"
             model.commands.send(conversation: conversation)
             model.commands.send(conversation: conversation)
-            try await eventually { !model.commands.busy && model.commands.states.count == 2 && model.commands.states.last?.owner?.status == .completed }
-            let sent = try XCTUnwrap(model.commands.states.last)
+            try await eventually { !model.commands.busy && model.commands.outbox.count == previousCount + 1 && model.commands.outbox.last?.owner?.status == .completed }
+            let sent = try XCTUnwrap(model.commands.outbox.last)
             let receipt = try XCTUnwrap(sent.owner)
-            model.commands.submit(id: sent.commandId, relay: false)
+            model.commands.refresh()
             try await eventually { !model.commands.busy }
-            XCTAssertEqual(model.commands.states.last?.owner?.acceptedSequence, receipt.acceptedSequence)
-            XCTAssertEqual(model.commands.states.last?.digest, sent.digest)
-            XCTAssertEqual(model.commands.states.count, 2)
+            XCTAssertEqual(model.commands.outbox.last?.owner?.acceptedSequence, receipt.acceptedSequence)
+            XCTAssertEqual(model.commands.outbox.last?.digest, sent.digest)
+            XCTAssertEqual(model.commands.outbox.count, previousCount + 1)
             try await eventually {
                 model.bodies.values.contains { state in
                     if case let .page(status, _, entries, _) = state.content {
@@ -93,14 +97,12 @@ final class ConversationFFIContracts: XCTestCase {
             let firstClose = try await closeWithCancelledWaiters(model, readerGate: readerGate, actionGate: actionGate)
             XCTAssertNil(firstClose)
             XCTAssertFalse(model.isOpen)
-            XCTAssertTrue(model.commands.states.isEmpty)
             let reopened = try await AsterConversations.connectDaemon(socket: fixture.socket, workspace: fixture.workspace, executionNode: fixture.node)
             model.open(reopened)
             model.select(conversation)
-            try await eventually { model.commands.receipts.contains { $0.commandId == sent.commandId } }
+            try await eventually { model.commands.outbox.contains { $0.commandId == sent.commandId } }
             XCTAssertEqual(model.commands.draft, "Unsubmitted 中文 draft")
-            XCTAssertTrue(model.commands.states.isEmpty)
-            XCTAssertEqual(model.commands.receipts.first { $0.commandId == sent.commandId }?.acceptedSequence, receipt.acceptedSequence)
+            XCTAssertEqual(model.commands.outbox.first { $0.commandId == sent.commandId }?.owner?.acceptedSequence, receipt.acceptedSequence)
             try await assertActionReplacementWaitsForDrain(model, view: reopened, node: fixture.node, gate: actionGate)
             let reopenedClose = await model.close()
             XCTAssertNil(reopenedClose)
@@ -275,15 +277,15 @@ final class ConversationFFIContracts: XCTestCase {
             let conversation = try await task(model, view: view, fixture: fixture)
             model.commands.draft = "hold"
             model.commands.send(conversation: conversation)
-            try await eventually { !model.commands.busy && model.commands.states.last?.owner?.status == .running }
-            let running = try XCTUnwrap(model.commands.states.last?.owner)
+            try await eventually { !model.commands.busy && model.commands.outbox.last?.owner?.status == .running }
+            let running = try XCTUnwrap(model.commands.outbox.last?.owner)
             let target = try XCTUnwrap(controlTarget(running))
             model.commands.steerTarget = target
             model.commands.draft = "中文 supplement"
             model.commands.send(conversation: conversation)
-            try await eventually { !model.commands.busy && model.commands.states.last?.owner?.status == .completed }
+            try await eventually { !model.commands.busy && model.commands.outbox.last?.owner?.status == .completed }
             model.commands.stop(conversation: conversation.itemId, target: target)
-            try await eventually { !model.commands.busy && model.commands.states.first { $0.commandId == running.commandId }?.owner?.status == .cancelled }
+            try await eventually { !model.commands.busy && model.commands.outbox.first { $0.commandId == running.commandId }?.owner?.status == .cancelled }
             model.commands.steerTarget = nil
             model.commands.draft = "question"
             model.commands.send(conversation: conversation)
@@ -293,12 +295,22 @@ final class ConversationFFIContracts: XCTestCase {
             XCTAssertEqual(questions.count, 1)
             XCTAssertTrue(questions[0].isSecret)
             model.commands.answer(question, answers: [ChatAnswer(questionId: questions[0].id, answers: ["synthetic secret"])])
-            try await eventually { !model.commands.busy && model.commands.states.last?.owner?.status == .awaitingResolution }
+            try await eventually { !model.commands.busy && model.commands.outbox.last?.owner?.status == .awaitingResolution }
             // This is the existing protocol fixture's explicit resolution gate, not product state.
             try Data().write(to: URL(fileURLWithPath: fixture.finish).deletingLastPathComponent().appendingPathComponent("resolve-requests"))
             try await eventually { !model.commands.requests.contains { $0.token == question.token } }
+            let beforeStale = model.commands.outbox.count
             model.commands.answer(question, answers: [ChatAnswer(questionId: questions[0].id, answers: ["late answer"])])
-            try await eventually { !model.commands.busy && model.commands.states.last?.owner?.failure == .staleControl }
+            XCTAssertFalse(model.commands.busy, "The live view rejects an expired full token before admission")
+            XCTAssertEqual(model.commands.outbox.count, beforeStale)
+            // Exercise the actual Rust boundary too; a stale token cannot become a new answer.
+            let actions = try await view.durableCommands()
+            let stale = try await actions.respondInput(commandId: UUID().uuidString.lowercased(),
+                conversationId: conversation.itemId, token: question.token,
+                answers: [ChatAnswer(questionId: questions[0].id, answers: ["late answer"])])
+            XCTAssertEqual(stale.payload, .notRetained)
+            XCTAssertNil(stale.owner)
+            try await actions.close()
             model.commands.draft = "approval"
             model.commands.send(conversation: conversation)
             try await eventually { !model.commands.busy && model.commands.requests.contains { $0.conversationId == conversation.itemId } }

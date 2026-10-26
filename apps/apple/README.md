@@ -34,6 +34,22 @@ Rust retries read-only subscriptions after a bounded one-second delay, one attem
 
 The native reader lifecycle holds one close/open task and one coalesced pending intent. A failed first open retries the still-selected document after one second even when no document state exists. Both a restored connection and a later exhausted reader can request recovery; their event order does not determine whether recovery happens. Reload reader rebuilds the Rust reader as well as the WebView. Error text survives retry attempts until a real healthy reader state arrives; cleanup errors remain visible separately. Closing cancels and awaits this lifecycle before closing readers/library, and retired reader events are fenced by a reader generation. Existing Connect and watch timeouts are unchanged.
 
+## Conversation commands
+
+Catalyst and iOS use the same async typed `durableCommands()` actions. Catalyst
+borrows its original Unix daemon connection; the daemon owns CommandRuntime and
+OutgoingStore. It commits preparation before the User Item write, then recovers
+with that original ID after interruption. Catalyst opens no replica or route.
+Swift holds drafts and an unconfirmed ID only; query/refresh never resends an
+Unknown result. Approval/input answers remain in the existing bounded Rust live
+window. Closing the view drains its calls without stopping daemon work.
+Catalyst also reads a separate bounded owner receipt page so mobile-originated
+turns retain full generation/thread/turn controls. Its explicit Reconcile action
+reads the owner's original thread; ordinary Refresh never triggers that readback.
+Neither operation creates an outbox entry for a remote command or retries Unknown.
+See [conversation contracts](Contracts/README.md) for the real daemon fixture,
+generated Swift consumers and focused verification.
+
 ## Source selection and system access
 
 Catalyst exposes separate **Choose a file…** and **Choose a folder…** actions. A single sheet presents `SourcePicker`, a `UIViewControllerRepresentable` that creates a new `UIDocumentPickerViewController(forOpeningContentTypes:asCopy:)` for that selection. File selection allows text types; directory selection allows only `.folder`, following [Apple's UIKit directory-selection example](https://developer.apple.com/documentation/uikit/providing-access-to-directories). Both explicitly use `asCopy: false` to open the original source and disable multiple selection. The source view no longer uses SwiftUI `fileImporter`: both its mixed-type configuration and the separate directory-only configuration left Open disabled on a directory in the actual Catalyst panel. The public API does not establish whether the sibling modifiers shared their presentation or content types, so that remains unconfirmed.

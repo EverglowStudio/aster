@@ -9,6 +9,9 @@ use aster_host::{
 use futures::StreamExt;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
+#[path = "support/daemon_commands.rs"]
+mod daemon_commands;
+
 const WORKSPACE: &str = "s16-mobile-live";
 const TOKEN: &str = "s16-ffi-tls-contract-01234567890123456789";
 const WAIT: Duration = Duration::from_secs(30);
@@ -64,11 +67,17 @@ fn configuration(root: &Path) -> (DaemonConfig, String) {
     )
 }
 
-async fn completed(command: &AsterPreparedCommand) -> ChatReceipt {
+async fn completed(actions: &AsterDurableConversationActions, id: &str) -> ChatReceipt {
     tokio::time::timeout(WAIT, async {
-        let mut states = command.states();
+        let mut states = actions.watch();
         while let Some(state) = states.next().await {
-            if let Some(receipt) = state.unwrap().owner {
+            assert!(state.unwrap().failure.is_none());
+            if let Some(receipt) = actions
+                .query(id.into())
+                .await
+                .unwrap()
+                .and_then(|v| v.owner)
+            {
                 if matches!(receipt.status, ChatCommandStatus::Completed) {
                     return receipt;
                 }
@@ -138,7 +147,7 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
     .await
     .unwrap();
     let conversations = library.conversations().unwrap();
-    let actions = conversations.durable_commands().unwrap();
+    let actions = conversations.durable_commands().await.unwrap();
     let mut states = actions.watch();
     let connected = tokio::time::timeout(WAIT, async {
         loop {
@@ -163,13 +172,13 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
         connected.route.generation
     );
 
-    // Keep the typed conversation API's actual Unix PreparedCommand path in use while the mobile view observes it.
+    // The mobile view observes commands admitted through the actual Unix durable API.
     let unix =
         AsterConversations::connect_daemon(socket, WORKSPACE.into(), address.node_id.clone())
             .await
             .unwrap();
-    let unix_actions = unix.commands(address.node_id.clone()).await.unwrap();
-    let create = unix_actions
+    let unix_actions = unix.durable_commands().await.unwrap();
+    let _create = unix_actions
         .clone()
         .create_task(
             "create".into(),
@@ -179,10 +188,9 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
         )
         .await
         .unwrap();
-    create.submit().await.unwrap();
-    let created = completed(&create).await;
+    let created = completed(&unix_actions, "create").await;
     let conversation = created.conversation_id.unwrap();
-    let question = unix_actions
+    let _question = unix_actions
         .clone()
         .send(
             "question".into(),
@@ -193,7 +201,6 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
         )
         .await
         .unwrap();
-    question.submit().await.unwrap();
     let observed = tokio::time::timeout(WAIT, async {
         loop {
             let state = states.next().await.unwrap().unwrap();
@@ -248,7 +255,7 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
         _ => panic!("the real protocol fixture question lost its typed content"),
     }
 
-    let sibling = conversations.durable_commands().unwrap();
+    let sibling = conversations.durable_commands().await.unwrap();
     actions.close().await.unwrap();
     assert!(actions.snapshot().closed && actions.snapshot().live.is_none());
     assert!(sibling.snapshot().live.is_some());

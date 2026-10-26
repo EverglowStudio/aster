@@ -10,15 +10,15 @@ private struct Fixture: Decodable {
 private enum ContractError: Error { case missingFact(String) }
 
 @main struct ConversationSmoke {
-    static func completed(_ command: AsterPreparedCommand) async throws -> ChatReceipt {
-        let stream = command.states()
+    static func completed(_ actions: AsterDurableConversationActions, id: String) async throws -> ChatOutboxEntry {
+        let stream = actions.watch()
         defer { stream.cancel() }
         for try await state in stream {
-            if let receipt = state.owner {
+            if let entry = try await actions.query(commandId: id), let receipt = entry.owner {
                 switch receipt.status {
                 case .completed:
                     try await stream.close()
-                    return receipt
+                    return entry
                 case .failed, .cancelled, .withdrawn, .outcomeUnknown:
                     throw ContractError.missingFact("unexpected terminal command status")
                 default: break
@@ -33,24 +33,19 @@ private enum ContractError: Error { case missingFact(String) }
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
         let view = try await AsterConversations.connectDaemon(socket: fixture.socket, workspace: fixture.workspace, executionNode: fixture.node)
         do {
-            let actions = try await view.commands(executionNode: fixture.node)
-            let create = try await actions.createTask(commandId: "swift-create", title: "Synthetic binding task", projectId: fixture.project, model: nil)
-            _ = try await create.submit()
-            _ = try await completed(create)
-            let conversation = create.current().conversationId
-            let send = try await actions.send(commandId: "swift-send", conversationId: conversation,
+            let actions = try await view.durableCommands()
+            _ = try await actions.createTask(commandId: "swift-create", title: "Synthetic binding task", projectId: fixture.project, model: nil)
+            let create = try await completed(actions, id: "swift-create")
+            guard let conversation = create.conversationId else { throw ContractError.missingFact("conversation identity") }
+            _ = try await actions.send(commandId: "swift-send", conversationId: conversation,
                 causeItemId: nil, text: "quick", documentIds: [])
-            let identity = send.current()
-            _ = try await send.submit()
-            let receipt = try await completed(send)
-            guard receipt.commandId == identity.commandId, receipt.digest == identity.digest else {
-                throw ContractError.missingFact("stable command identity")
-            }
-            // Duplicate submission reaches the same owner identity over the real Unix service.
-            let duplicate = try await send.submit()
-            guard duplicate.acceptedSequence == receipt.acceptedSequence else {
-                throw ContractError.missingFact("durable idempotency")
-            }
+            let original = try await completed(actions, id: "swift-send")
+            guard let receipt = original.owner else { throw ContractError.missingFact("owner receipt") }
+            // Explicit same-ID preparation returns the original durable facts.
+            let duplicate = try await actions.send(commandId: "swift-send", conversationId: conversation,
+                causeItemId: nil, text: "quick", documentIds: [])
+            guard duplicate.owner?.acceptedSequence == receipt.acceptedSequence,
+                  duplicate.digest == original.digest else { throw ContractError.missingFact("durable idempotency") }
             var after = ""
             var assistant: ChatTurnRow?
             repeat {

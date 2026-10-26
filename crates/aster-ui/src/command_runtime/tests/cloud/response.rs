@@ -326,6 +326,7 @@ async fn lose_completion(
     assert!(writer.query(id.into()).await.unwrap().is_none());
     // Finish the actual query/decision path, rather than waiting for an
     // arbitrary interval and assuming the worker did not resend.
+    let cloud = connection::Lease::Routed(cloud);
     tokio::time::timeout(WAIT, delivery::drive(&mobile.runtime.inner, &cloud, id))
         .await
         .unwrap()

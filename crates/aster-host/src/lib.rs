@@ -7,6 +7,7 @@ pub mod cli;
 mod config;
 mod control;
 mod daemon;
+mod durable;
 mod execution;
 #[cfg(any(feature = "postgres", test))]
 mod facts;

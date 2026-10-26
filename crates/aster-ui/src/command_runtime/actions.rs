@@ -145,7 +145,11 @@ impl RuntimeActions {
         .await
     }
 
-    async fn prepare(&self, command_id: String, preparation: Preparation) -> Result<OutboxEntry> {
+    pub async fn prepare(
+        &self,
+        command_id: String,
+        preparation: Preparation,
+    ) -> Result<OutboxEntry> {
         self.ensure_open()?;
         let inner = self.runtime.inner.clone();
         self.runtime
@@ -204,12 +208,20 @@ impl RuntimeActions {
         .await
     }
 
-    async fn control(
+    pub async fn control(
         &self,
         command_id: String,
         conversation_id: String,
         command: Command,
     ) -> Result<OutboxEntry> {
+        if !matches!(
+            command,
+            Command::Interrupt { .. }
+                | Command::RespondApproval { .. }
+                | Command::RespondInput { .. }
+        ) {
+            return Err(UiError::new("InvalidArgument", "invalid durable control"));
+        }
         self.ensure_open()?;
         let inner = self.runtime.inner.clone();
         self.runtime

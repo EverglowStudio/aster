@@ -19,11 +19,13 @@ pub struct AsterConversations {
     execution: Option<ExecutionClient>,
     relay: Option<Client>,
     runtime: Option<Arc<aster_ui::CommandRuntime>>,
+    daemon: Option<aster_client::DaemonClient>,
     select_bodies: bool,
     owns_client: bool,
     closing: AtomicBool,
     actions: Mutex<Vec<Weak<AsterConversationActions>>>,
     durable_actions: Mutex<Vec<Weak<AsterDurableConversationActions>>>,
+    opening_durable: tokio::sync::Semaphore,
     closed: OnceLock<tokio::sync::watch::Receiver<Option<Result<(), AsterError>>>>,
 }
 
@@ -59,11 +61,36 @@ impl AsterConversations {
             execution,
             relay,
             runtime: None,
+            daemon: None,
             select_bodies,
             owns_client,
             closing: AtomicBool::new(false),
             actions: Mutex::new(vec![]),
             durable_actions: Mutex::new(vec![]),
+            opening_durable: tokio::sync::Semaphore::new(8),
+            closed: OnceLock::new(),
+        }))
+    }
+
+    fn from_daemon(
+        daemon: aster_client::DaemonClient,
+        owns_client: bool,
+    ) -> Result<Arc<Self>, AsterError> {
+        let client = daemon.platform_client();
+        let ui = aster_ui::ConversationUi::new(client.clone(), daemon.info().workspace)?;
+        Ok(Arc::new(Self {
+            ui,
+            client,
+            execution: None,
+            relay: None,
+            runtime: None,
+            daemon: Some(daemon),
+            select_bodies: false,
+            owns_client,
+            closing: AtomicBool::new(false),
+            actions: Mutex::new(vec![]),
+            durable_actions: Mutex::new(vec![]),
+            opening_durable: tokio::sync::Semaphore::new(8),
             closed: OnceLock::new(),
         }))
     }
@@ -85,11 +112,13 @@ impl AsterConversations {
             execution: None,
             relay: None,
             runtime: Some(runtime),
+            daemon: None,
             select_bodies: true,
             owns_client: false,
             closing: AtomicBool::new(false),
             actions: Mutex::new(vec![]),
             durable_actions: Mutex::new(vec![]),
+            opening_durable: tokio::sync::Semaphore::new(8),
             closed: OnceLock::new(),
         }))
     }
@@ -102,6 +131,9 @@ impl AsterLibrary {
         let (client, workspace) = self.conversation_context()?;
         if let Some(runtime) = self.command_runtime() {
             return AsterConversations::from_runtime(client, workspace, runtime);
+        }
+        if let Some(daemon) = self.command_daemon() {
+            return AsterConversations::from_daemon(daemon, false);
         }
         let local = client.connection().is_none();
         AsterConversations::from_clients(client, workspace, None, None, local)
@@ -118,23 +150,20 @@ impl AsterConversations {
         workspace: String,
         execution_node: String,
     ) -> Result<Arc<Self>, AsterError> {
-        let client = Client::unix(&socket)?;
+        let daemon = aster_client::DaemonClient::connect_ipc(&socket, workspace).await?;
         let result = async {
-            let execution =
-                ExecutionClient::connect(client.clone(), workspace.clone(), execution_node)?;
-            execution.describe().await?;
-            Self::create(
-                client.clone(),
-                workspace,
-                Some(execution),
-                None,
-                false,
-                true,
-            )
+            if daemon.info().node_id != execution_node {
+                return Err(
+                    weft_core::ConnectError::permission_denied("execution node mismatch").into(),
+                );
+            }
+            // Validate that this is an execution-enabled daemon before returning a view.
+            aster_client::durable::DaemonCommands::open(daemon.clone()).await?;
+            Self::from_daemon(daemon.clone(), true)
         }
         .await;
         if result.is_err() {
-            client.close().await;
+            let _ = daemon.close().await;
         }
         result
     }
@@ -201,10 +230,10 @@ impl AsterConversations {
         if self.closing.load(Ordering::Acquire) {
             return Err(aster_ui::UiError::closed().into());
         }
-        if self.runtime.is_some() {
+        if self.runtime.is_some() || self.daemon.is_some() {
             return Err(crate::mobile::failure(
                 "FailedPrecondition",
-                "Use durable commands for a mobile library.",
+                "Use durable commands for a product library.",
             ));
         }
         let execution = match &self.execution {
@@ -246,28 +275,41 @@ impl AsterConversations {
         Ok(actions)
     }
 
-    /// Borrows the mobile library's fixed execution target, including while offline.
-    pub fn durable_commands(&self) -> Result<Arc<AsterDurableConversationActions>, AsterError> {
+    /// Borrows the library's existing runtime or verifies its original Unix daemon.
+    pub async fn durable_commands(
+        &self,
+    ) -> Result<Arc<AsterDurableConversationActions>, AsterError> {
         self.ensure_open()?;
-        let runtime = self.runtime.clone().ok_or_else(|| {
-            crate::mobile::failure(
-                "FailedPrecondition",
-                "Durable commands require a mobile library.",
-            )
+        let _opening = self.opening_durable.try_acquire().map_err(|_| {
+            weft_core::ConnectError::resource_exhausted("conversation command opens are full")
         })?;
-        let mut current = self.durable_actions.lock().unwrap();
-        current.retain(|view| view.strong_count() > 0);
-        if self.closing.load(Ordering::Acquire) {
-            return Err(aster_ui::UiError::closed().into());
-        }
-        if current.len() >= 8 {
+        let actions = if let Some(runtime) = &self.runtime {
+            AsterDurableConversationActions::borrow(runtime.clone())?
+        } else if let Some(daemon) = &self.daemon {
+            AsterDurableConversationActions::daemon(daemon.clone()).await?
+        } else {
+            return Err(crate::mobile::failure(
+                "FailedPrecondition",
+                "Durable commands require a product library.",
+            ));
+        };
+        let retained = {
+            let mut current = self.durable_actions.lock().unwrap();
+            current.retain(|view| view.strong_count() > 0);
+            if self.closing.load(Ordering::Acquire) || current.len() >= 8 {
+                false
+            } else {
+                current.push(Arc::downgrade(&actions));
+                true
+            }
+        };
+        if !retained {
+            actions.close().await?;
             return Err(weft_core::ConnectError::resource_exhausted(
-                "conversation command views are full",
+                "conversation command views are closed or full",
             )
             .into());
         }
-        let actions = AsterDurableConversationActions::borrow(runtime)?;
-        current.push(Arc::downgrade(&actions));
         Ok(actions)
     }
     pub async fn close(&self) -> Result<(), AsterError> {

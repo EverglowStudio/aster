@@ -49,7 +49,23 @@ selection. Closing a view drains its reader window and independent calls/watches
 the borrowed owner and other clients remain usable. Parent client cancellation
 ends observations. Explicit close returns cleanup errors; drop initiates cleanup.
 
-## Commands
+## Product commands
+
+Apple uses the [durable command runtime](src/command_runtime/README.md).
+Mobile borrows its library runtime; Catalyst uses `DaemonActions` over its
+existing private Unix connection. Both expose typed create/send/steer/control,
+outbox query/page and complete live observations. Preparation is committed before
+creating any User Item, and the same original ID recovers an interrupted prepare.
+Unknown attempts are queried, never automatically resent. Closing a view leaves
+the owner runtime alive. This crate still has no Swift/platform dependency.
+
+`DaemonActions::receipts` reads the bounded owner page, including commands from
+other clients without local outbox entries. `reconcile` explicitly reads back the
+original thread. Both share the view's existing bounded Operations and close
+drain. Refresh alone does not perform thread reconciliation. Mobile retains its
+existing runtime/outbox behavior.
+
+## Explicit execution clients
 
 `ConversationActions` uses a real `ExecutionClient` and an optional Weft relay
 client. `create_task`, `send` and `steer` first await the existing conversation or

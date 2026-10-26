@@ -195,7 +195,34 @@ impl From<aster_ui::RuntimeSnapshot> for ChatCommandRuntimeSnapshot {
     fn from(value: aster_ui::RuntimeSnapshot) -> Self {
         Self {
             sequence: value.sequence,
-            route: value.route.into(),
+            route: value
+                .route
+                .map(Into::into)
+                .unwrap_or_else(|| ChatCommandRoute {
+                    phase: if value.closed {
+                        LibraryConnectionPhase::Closed
+                    } else if value.observation_error.is_some() || value.failure.is_some() {
+                        LibraryConnectionPhase::Reconnecting
+                    } else {
+                        LibraryConnectionPhase::Connected
+                    },
+                    generation: 0,
+                    target_node_id: value.target.node_id.clone(),
+                    route: Some(LibraryRoute::Daemon),
+                    connected_node_id: (!value.closed
+                        && value.observation_error.is_none()
+                        && value.failure.is_none())
+                    .then_some(value.target.node_id),
+                    // Unix Describe binds the node, not a PeerService generation.
+                    service_generation: None,
+                    error: value
+                        .observation_error
+                        .clone()
+                        .or(value.failure.clone())
+                        .map(Into::into),
+                    candidates: 0,
+                    attempt_in_flight: false,
+                }),
             live: value.live.map(|live| ChatRuntimeLive {
                 route_generation: live.route_generation,
                 observation: live.observation.into(),

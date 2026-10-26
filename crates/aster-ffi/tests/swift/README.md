@@ -35,12 +35,16 @@ PY
 export CARGO_TARGET_DIR="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["cargo_target_directory"])')"
 ASTER_BINDGEN_MANIFEST="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["generator_manifest"])')"
 cargo build --locked --offline --manifest-path "$ASTER_BINDGEN_MANIFEST"
-cargo build --locked --offline -p aster-runtime --example conversation_binding_fixture
-"$CARGO_TARGET_DIR/debug/weft-bindgen" artifacts build --manifest-path crates/aster-ffi/Cargo.toml --target apple --managed-layout --package-dir .artifacts/s11-swift/bindings --apple-target aarch64-apple-darwin --no-format
+cargo build --locked --offline -p aster-host --example conversation_binding_fixture
+"$CARGO_TARGET_DIR/debug/weft-bindgen" artifacts build --release --manifest-path crates/aster-ffi/Cargo.toml --target apple --managed-layout --package-dir .artifacts/s11-swift/bindings --apple-target aarch64-apple-darwin --no-format
 export ASTER_S11_BINDINGS="$PWD/.artifacts/s11-swift/bindings/artifacts/apple"
-swift build --package-path crates/aster-ffi/tests/swift --scratch-path .artifacts/s11-swift/swift --jobs 2
-python3 crates/aster-ffi/tests/swift/run.py --fixture "$CARGO_TARGET_DIR/debug/examples/conversation_binding_fixture" --consumer .artifacts/s11-swift/swift/debug/ConversationSmoke --evidence .artifacts/s11-swift/run
+swift build --configuration release --package-path crates/aster-ffi/tests/swift --scratch-path .artifacts/s11-swift/swift --jobs 2
+python3 crates/aster-ffi/tests/swift/run.py --fixture "$CARGO_TARGET_DIR/debug/examples/conversation_binding_fixture" --consumer .artifacts/s11-swift/swift/release/ConversationSmoke --evidence .artifacts/s11-swift/run
 ```
+
+Use the release Rust FFI and Swift consumer, matching the formal Apple product
+profile. Unoptimized Rust polling on a Swift cooperative thread can exhaust its
+smaller stack; a successful release run does not validate the debug profile.
 
 The last command builds nothing; it runs the existing fixture and consumer with
 15-second startup, 60-second consumer and 15-second cleanup deadlines. The Rust
@@ -61,3 +65,7 @@ Rust hosts can inject direct/routed `ExecutionClient` and relay clients using
 `AsterConversations::from_clients`; host execution integration owns that host assembly and endpoint auth.
 Apple normal dependencies contain no `aster-runtime`, `aster-host`, native Codex
 adapter or PostgreSQL feature. The fixture's dev-only native graph is separate.
+
+The current consumer uses async `durableCommands()` and the actual daemon's
+Unix preparation/outbox API. Regenerate its Swift package for this interface;
+explicit same-ID preparation must return the existing receipt and input identity.

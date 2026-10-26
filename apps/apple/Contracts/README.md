@@ -6,6 +6,17 @@ focus and display lifetimes; Rust owns persistence, command identity, delivery
 and execution state. This document describes the source contract and validation
 entry points, not proof that a newly built app has run on a device.
 
+The 2026-10-26 durable daemon integration passed the generated Release Swift
+consumer and 14 selected Catalyst XCTest cases: 11 existing conversation/durable
+contracts and three owner-control/reconciliation contracts. All used real
+SQLite, Connect and execution owners with the synthetic Codex protocol fixture;
+both consumers and fixtures exited successfully, with no skipped tests. The
+owner suite deliberately observed two execution failures before proving the
+known/unknown recovery distinction. Catalyst and Simulator Release products
+also built with source and Mach-O checks. These results do not cover physical
+devices, real model output, manual UI/IME operation or the unoptimized Rust FFI
+profile, which exhausted a Swift cooperative thread's stack during its smoke run.
+
 `ConversationModel` owns one independent `AsterConversations` view, one metadata
 page and at most four active turn readers. Each reader shows one typed entry at a
 time, keeping the combined maximum of 512 blocks within content renderer's existing budget.
@@ -18,16 +29,15 @@ must be measured centrally; it is not claimed as a constant-time tail query.
 No total count is inferred from a partial page. Entry/block pairs have stable
 display IDs; each Message Item remains one renderer turn.
 
-`ConversationCommands` retains native input drafts and at most 64 real prepared
-handles. Preparation freezes an ID and the exact input until it returns; an
-explicit preparation retry uses both unchanged. Preparation errors do not become
-fake queue receipts. Owner receipts, relay acceptance, delivery uncertainty,
-publication pending and withdrawal arbitration remain separate Rust facts.
-No input, command, approval or external execution is automatically replayed.
-Stop/steer use a specific receipt's complete generation/thread/turn target;
-approval/question forms retain the full typed request token, including ordinal
-and the distinction between integer and string request IDs. Request expiration
-and responding status come from Rust, not a Swift deadline or state machine.
+`ConversationCommands` retains native drafts and a possible unconfirmed command
+ID. Both Apple hosts use async `durableCommands()`, with no prepared handles or
+Swift replay payload. Catalyst uses the existing Unix daemon; mobile uses its
+existing library runtime. Rust persists intent before creating the User Item and
+recovers interrupted preparation with the same ID. Unknown delivery is queried,
+never automatically resent. Stop/steer keep the complete execution target;
+approval/input keep the full live token, including request ID kind and ordinal.
+Expired requests are revoked by the complete Rust observation. An unavailable
+response payload remains query-only and is never reconstructed from a receipt.
 
 `NativeConversationInput` keeps its UIKit text view and first responder across
 stream updates. It does not replace marked text or submit while composing.
@@ -60,24 +70,78 @@ still exceed the existing aggregate 8 MiB display budget.
 
 ## Execution and recovery wiring
 
-The daemon mounts `ExecutionService` when its explicit execution configuration is
-present. A document-only endpoint fails the execution Describe handshake.
-Catalyst connects through the daemon's authenticated Unix endpoint. On mobile,
-`AsterLibrary::conversations()` borrows the library's Rust `CommandRuntime` through
-`AsterConversations::from_runtime`; the command runtime owns route choice,
-persistent preparation, same-ID recovery and relay delivery. The view does not
-create a second Owner or network client. See the
+The daemon mounts `ExecutionService` on its execution endpoints and the separate
+`DurableCommands` service only on private Unix. Document-only endpoints fail the
+durable Describe handshake. `AsterLibrary::conversations()` reuses its original
+DaemonClient on Catalyst and borrows its CommandRuntime on mobile. Catalyst has
+no Owner, replica or RouteSession; the daemon's runtime uses its direct execution
+handle and existing OutgoingStore. See the
 [command runtime contract](../../../crates/aster-ui/src/command_runtime/README.md).
 
-`durableCommands()` exposes the persistent runtime when present. The separate
-explicit-client API retains prepared handles for its live view; a receipt alone
-is not a complete retry envelope. Unknown outcomes, owner withdrawal, relay
-withdrawal and `TooLate` remain distinct facts. Reopening a durable mobile queue
-does not authorize blindly resending uncertain external effects.
+`AsterConversations::durable_commands` is async on both platforms so Unix can
+validate Describe and acquire its first complete snapshot. Regenerate the real
+Swift declarations before building the app and smoke consumer. Closing a Unix
+view drains its bounded calls and observation, leaving preparation with the daemon.
+The actual Catalyst contracts now use OutboxEntry and the real daemon fixture;
+unknown facts are refreshed without submitting another command. The mobile
+contracts continue to exercise the same shared typed action API.
+
+Catalyst additionally reads `durableCommands().receipts(after:limit:)` using an
+independent owner cursor. Receipts accepted from other clients expose the same
+complete turn target even without a daemon outbox row. The explicit
+`reconcile(conversationId:)` action uses the existing ExecutionControl service on
+the same Unix connection; it reads/resumes the registered original thread and
+does not submit a command. These two methods require a daemon action handle;
+the mobile product keeps its original outbox/refresh path. Both Unix operations
+participate in the same bounded call ownership and view-close drain.
 
 Real model, Apple input/IME, offline route and cleanup behavior still require
 execution on the configured hosts. Synthetic protocol and UI fixtures establish
 only their stated contracts.
+
+## Owner controls and explicit recovery contracts
+
+`ConversationOwnerFFIContracts` is an independent **three-test** Catalyst suite:
+
+- `testMobileRunningReceiptWithoutDaemonOutboxSupportsExactControls` submits
+  through a real mobile SQLite/RouteSession/TLS library, then uses the product
+  `ConversationCommands` over Unix to steer/interrupt the complete owner target.
+  The original remote command never gets a daemon outbox row, including after
+  closing and reopening the view.
+- `testKnownUnknownExplicitReconciliationCompletesOriginalTurn` submits through
+  the durable product action, observes the actual failed daemon, requests its
+  restart and explicitly reconciles the original known turn to Completed.
+- `testUnknownWithoutTurnIdentityRemainsUnknownAfterReconciliation` exercises
+  the same flow with no durable turn ID and requires OutcomeUnknown to remain.
+
+Both recovery cases check the original thread and acceptance identity, exactly
+one `turn/start`, one explicit `thread/read` and one `thread/resume`. Refresh is
+checked separately and must leave Unknown without invoking readback. No replacement
+send, timer-based success or fabricated receipt is used. Codex output is still
+the existing synthetic protocol subprocess, not a model result.
+
+Rebuild `aster-host --example conversation_binding_fixture` and regenerate the
+actual native/macabi Swift bindings after the Rust API change. Start this suite's
+fixture with `ASTER_CONVERSATION_OWNER_CONTRACTS=1`; the normal smoke and original
+two-test suite do not require this variable. The opt-in fixture adds a private TLS
+endpoint and these handshake paths: `mobileConfiguration`, `calls`, `stopped`,
+`restartRequest`, `restarted`. The restart gate only opens the same daemon after
+its real failed owner/runtime/listener/storage drain. The consumer initiates
+reconciliation through generated product FFI. A successful three-test run records
+exactly two expected execution failures/restarts in the final fixture result.
+
+The central ignored harness selects only `ConversationOwnerFFIContracts` and
+requires exactly 3 passed, 0 failed/skipped/expected failures. Keep the existing
+15/60/15-second runner limits, 50-second XCTest limit and 15-second eventual
+assertion deadline. Run it separately from the unchanged original two-test suite,
+with a fresh App profile and fresh evidence directory; the checked-in
+`run-consumer.py` still selects the original two tests. Refresh the generated
+Apple project so its Tests glob includes the new source file.
+
+The native counterparts are the exact `mobile_execution` tests
+`daemon_commands::mobile_running_without_daemon_outbox_is_controlled_by_unix_owner_receipt`
+and `daemon_commands::unix_durable_explicit_reconcile_reads_original_thread_without_restarting_turn`.
+No compilation or test execution is claimed by this source repair.
 
 ## Validation commands
 
@@ -122,8 +186,9 @@ xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   -configuration Release -destination 'platform=macOS,variant=Mac Catalyst' \
   -derivedDataPath apps/apple/.build/DerivedData-catalyst -jobs 2 \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_TESTABILITY=YES CODE_SIGNING_ALLOWED=YES \
-  CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY="$ASTER_SIGNING_IDENTITY" build-for-testing
-cargo build --locked --offline -p aster-runtime --example conversation_binding_fixture
+  CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=988X5R3XCJ \
+  CODE_SIGN_IDENTITY="$ASTER_SIGNING_IDENTITY" build-for-testing
+cargo build --locked --offline -p aster-host --example conversation_binding_fixture
 ```
 
 The successful central run used an existing test build, then signed its products
@@ -132,6 +197,11 @@ command above selects the same identity directly; still verify the complete
 product before starting the fixture. This supersedes the ad-hoc signing line in
 the original frozen command handoff. This sequence applies only to the
 built-product copies below.
+
+Keep signing enabled during `build-for-testing`: Xcode emits the test host's
+development/test entitlements in that step. Signing a previously unsigned
+Release app afterward does not create those entitlements; such a host can
+launch without starting XCTest and exhaust the unchanged 50-second limit.
 
 Capture each bundle's entitlements before signing and require byte-identical
 entitlements afterward, plus Team `988X5R3XCJ` on all four signed bundles. Keep
@@ -189,9 +259,10 @@ runs and use a fresh evidence directory for each attempt.
 
 The two Catalyst contracts use the actual `ConversationModel`, generated Swift,
 production Connect, SQLite and execution owner owner. They cover create/send/double-click
-admission, exact-handle duplicate receipt, a typed Unicode body, window release,
+admission, refresh without resubmission, a typed Unicode body, window release,
 close/reopen and surviving owner receipts, running steer/interrupt, secret
-questions, original approval responses and rejected stale tokens. Their only
+questions, original approval responses and revoked stale tokens. The Rust and
+Swift smoke contracts separately verify explicit same-ID preparation deduplication. Their only
 assistant output comes from the existing **synthetic protocol subprocess**.
 The explicit `resolve-requests` file is that fixture's existing resolution gate;
 it is not a product API or model-execution assertion. The contracts do not prove

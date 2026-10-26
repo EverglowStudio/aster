@@ -38,6 +38,25 @@ final class ConversationDurablePresentationTests: XCTestCase {
         XCTAssertEqual(currentLiveObservation(replacement)?.observation.requests.count, 0)
     }
 
+    func testDirectDaemonHasNoLanRouteAndRevokesRequestsOnDisconnect() throws {
+        var value = snapshot()
+        value.route.route = .daemon
+        value.route.generation = 0
+        value.route.candidates = 0
+        value.route.connectedNodeId = value.route.targetNodeId
+        value.route.serviceGeneration = nil
+        value.live?.routeGeneration = 0
+        let live = try XCTUnwrap(currentLiveObservation(value))
+        let request = try XCTUnwrap(live.observation.requests.first)
+        XCTAssertTrue(hasLiveRequest(request, in: live))
+        XCTAssertEqual(commandRouteLabel(value.route), "Local daemon")
+        value.observationError = DocumentErrorInfo(code: "Unavailable", message: "Unix disconnected")
+        XCTAssertNil(currentLiveObservation(value))
+        value.observationError = nil
+        value.live?.observation.generation = "restarted-execution"
+        XCTAssertFalse(hasLiveRequest(request, in: currentLiveObservation(value)))
+    }
+
     func testRetiredRouteMissingRouteFailedObservationAndCloseRevokeLive() {
         var value = snapshot()
         value.route.generation += 1

@@ -22,14 +22,6 @@ struct ConversationCommandView: View {
                         Button("Dismiss submission notice") { commands.dismissSubmissionNotice() }.disabled(commands.busy)
                     }
                 }
-                if let pending = commands.pending {
-                    Section("Unconfirmed preparation") {
-                        Text(pending.id).font(.caption).textSelection(.enabled)
-                        Text("The original input and command identity are retained. A preparation error does not prove its write failed.")
-                        Button("Retry original preparation") { commands.retryPreparation() }.disabled(!commands.available || commands.busy)
-                        Button("Discard retry input") { commands.discardPreparation() }.disabled(commands.busy)
-                    }
-                }
                 Section("Requests") {
                     ForEach(commands.requests.filter { conversationID == nil || $0.conversationId == conversationID }, id: \.token) { value in
                         Button { request = value } label: {
@@ -40,61 +32,7 @@ struct ConversationCommandView: View {
                         }.accessibilityIdentifier("aster.chat.request.\(value.token.ordinal)")
                     }
                 }
-                if commands.usesDurableCommands {
-                    durableSections
-                } else {
-                    Section("Delivery observations") {
-                        ForEach(commands.states.filter { conversationID == nil || $0.conversationId == conversationID }, id: \.commandId) { state in
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(state.commandId).font(.caption).textSelection(.enabled)
-                                Text(deliveryLabel(state.phase)).accessibilityIdentifier("aster.chat.delivery.\(state.commandId)")
-                                if let relay = state.relay {
-                                    Text(relay.withdrawn ? "Relay withdrawal recorded; waiting for the owner." : "Relay accepted delivery. This is not an execution receipt.")
-                                        .font(.caption)
-                                }
-                                if state.withdrawal != .notRequested {
-                                    Text(withdrawalLabel(state.withdrawal)).foregroundStyle(.orange)
-                                        .accessibilityIdentifier("aster.chat.withdrawal.\(state.commandId)")
-                                }
-                                if let receipt = state.owner { receiptContent(receipt) }
-                                if let error = state.error { Text("\(error.code): \(error.message)").foregroundStyle(.red) }
-                                if let error = state.observationError { Text("Observation: \(error.message)").foregroundStyle(.orange) }
-                                if state.closed { Text("Observation closed. This does not stop execution.").font(.caption) }
-                                if !state.closed {
-                                    if state.owner == nil {
-                                        Button("Resubmit same command to owner") { commands.submit(id: state.commandId, relay: false) }
-                                            .buttonStyle(.borderless)
-                                        Button("Submit same command to relay") { commands.submit(id: state.commandId, relay: true) }
-                                            .buttonStyle(.borderless)
-                                    }
-                                    Button("Request owner withdrawal") { commands.withdraw(id: state.commandId, relay: false) }
-                                        .buttonStyle(.borderless)
-                                    Button("Request relay withdrawal") { commands.withdraw(id: state.commandId, relay: true) }
-                                        .buttonStyle(.borderless)
-                                }
-                                Button("Close this observation") { commands.forgetObservation(id: state.commandId) }
-                                    .buttonStyle(.borderless)
-                            }.disabled(commands.busy || !commands.available)
-                        }
-                        Text("Closing an observation leaves accepted work with the execution owner. Up to 64 observations can remain open.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Section("Owner receipts · current page") {
-                        ForEach(commands.receipts.filter { conversationID == nil || $0.conversationId == conversationID }, id: \.commandId) { receipt in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(receipt.commandId).font(.caption).textSelection(.enabled)
-                                receiptContent(receipt)
-                                if !commands.owns(receipt.commandId) {
-                                    Text("Delivery controls are unavailable for this restored receipt.").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        if commands.hasMoreReceipts {
-                            Button("Next receipt page") { commands.nextReceipts() }.disabled(commands.refreshing)
-                        }
-                        if commands.refreshing { ProgressView("Reading owner facts") }
-                    }
-                }
+                durableSections
             }
             .navigationTitle("Execution controls")
             #if targetEnvironment(macCatalyst)
@@ -174,7 +112,7 @@ struct ConversationCommandView: View {
                     Text("Live turn controls and requests are unavailable.")
                         .font(.caption).accessibilityIdentifier("aster.chat.live.unavailable")
                     if commands.available {
-                        Text("New tasks and normal messages can still be saved locally.").font(.caption)
+                        Text(snapshot.route.route == .daemon ? "New submissions require the original local daemon." : "New tasks and normal messages can still be saved locally.").font(.caption)
                     }
                 }
             }
@@ -220,7 +158,7 @@ struct ConversationCommandView: View {
                     }
                     if let error = entry.error { Text("Last local delivery error · \(error.code): \(error.message)").foregroundStyle(.orange) }
                     if !entry.withdrawRequested {
-                        Button("Request withdrawal") { commands.withdraw(id: entry.commandId, relay: false) }
+                        Button("Request withdrawal") { commands.withdraw(id: entry.commandId) }
                             .disabled(commands.busy || !commands.available)
                             .buttonStyle(.borderless)
                     }
@@ -233,6 +171,25 @@ struct ConversationCommandView: View {
             if commands.refreshing { ProgressView("Reading saved command facts") }
             Text("Saved commands continue delivery and recovery while the library is open. Closing this view does not withdraw them.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+        if commands.runtimeSnapshot?.route.route == .daemon {
+            Section("Execution owner · current page") {
+                // Local entries on this page already display their owner result.
+                // Other clients' commands have no local delivery or withdrawal intent.
+                ForEach(commands.ownerReceipts.filter { receipt in
+                    (conversationID == nil || receipt.conversationId == conversationID)
+                        && !commands.outbox.contains { $0.commandId == receipt.commandId }
+                }, id: \.commandId) { receipt in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(receipt.commandId).font(.caption).textSelection(.enabled)
+                        receiptContent(receipt)
+                    }
+                }
+                if commands.hasMoreOwnerReceipts {
+                    Button("Next owner receipt page") { commands.nextOwnerReceipts() }
+                        .disabled(commands.refreshing || !commands.available)
+                }
+            }
         }
     }
 
@@ -253,12 +210,18 @@ struct ConversationCommandView: View {
                 .disabled(!commands.canControl(target)).accessibilityIdentifier("aster.chat.stop.\(receipt.commandId)")
                 .buttonStyle(.borderless)
         }
-        if (receipt.status == .outcomeUnknown || receipt.status == .awaitingResolution), let conversation = receipt.conversationId {
+        if receipt.status == .outcomeUnknown || receipt.status == .awaitingResolution {
             Text("Do not start a replacement turn to retry this result. Ask the owner to reconcile it.").font(.caption)
-            Button(commands.usesDurableCommands ? "Refresh original command facts" : "Reconcile with owner") {
-                commands.reconcile(conversation: conversation)
-            }.disabled(commands.busy || !commands.available)
-                .buttonStyle(.borderless)
+            if commands.runtimeSnapshot?.route.route == .daemon, let conversation = receipt.conversationId {
+                Button("Reconcile original thread") { commands.reconcile(conversation: conversation) }
+                    .disabled(commands.busy || !commands.available)
+                    .accessibilityIdentifier("aster.chat.reconcile.\(receipt.commandId)")
+                    .buttonStyle(.borderless)
+            } else {
+                Button("Refresh original command facts") { commands.refresh() }
+                    .disabled(commands.busy || !commands.available)
+                    .buttonStyle(.borderless)
+            }
         }
     }
 }

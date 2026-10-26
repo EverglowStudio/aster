@@ -1,16 +1,20 @@
-//! Library-owned durable commands over the library's existing verified route.
+//! Owner-owned durable commands over an existing direct execution handle or route.
 //!
 //! Action handles borrow this runtime. Closing a view never stops preparation,
-//! delivery, or recovery. The library must await runtime close before closing
-//! its RouteSession or Owner, even when the original close observer was dropped.
+//! delivery, or recovery. The host drains this runtime before its execution
+//! owner, route or storage, even when the original close observer was dropped.
 mod actions;
+mod connection;
 mod delivery;
 mod observe;
 mod prepare;
 mod worker;
 
 use crate::{Result, UiError};
-use aster_client::{execution::ExecutionObservation, outgoing::OutgoingStore};
+use aster_client::{
+    execution::{ExecutionClient, ExecutionObservation},
+    outgoing::OutgoingStore,
+};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
 use weft_core::{
@@ -22,8 +26,9 @@ use weft_core::{
 pub use actions::RuntimeActions;
 pub use aster_client::outgoing::{DeliveryState, OutboxEntry, OutboxPage, PayloadAvailability};
 
-/// The bounded live observation belongs only to this verified route generation.
-/// It is revoked on route loss, replacement, observer failure, or runtime close.
+/// The bounded live observation belongs to the current connection. Direct uses
+/// generation zero; routed connections use the verified RouteSession generation.
+/// Execution generation remains the real owner's identity in the observation.
 #[derive(Clone)]
 pub struct RuntimeLive {
     pub route_generation: u64,
@@ -35,7 +40,9 @@ pub struct RuntimeLive {
 #[derive(Clone)]
 pub struct RuntimeSnapshot {
     pub sequence: u64,
-    pub route: RouteStatus,
+    /// None for the daemon's in-process execution binding.
+    pub route: Option<RouteStatus>,
+    pub target: RelayTarget,
     pub live: Option<RuntimeLive>,
     pub observation_error: Option<UiError>,
     /// The first background failure is also returned by runtime close.
@@ -76,12 +83,49 @@ impl CommandRuntime {
             .await
             .map_err(UiError::write)?;
         let store = OutgoingStore::open(owner.clone(), target.workspace_id.clone()).await?;
-        let (inner, done) = worker::start(owner, route, target, store)?;
+        let (inner, done) =
+            worker::start(owner, connection::Connection::Routed(route), target, store)?;
         Ok(Arc::new(Self {
             inner,
             done,
             closed: OnceLock::new(),
         }))
+    }
+
+    /// Reuses the daemon Owner and execution handle; no route or replica is opened.
+    pub async fn open_direct(
+        owner: Arc<Owner>,
+        execution: Arc<dyn aster_client::execution::ExecutionBackend>,
+    ) -> Result<Arc<Self>> {
+        let execution = ExecutionClient::direct(execution)?;
+        let target = execution.target();
+        if target.app_id != "aster" || target.node_id != owner.identity() {
+            return Err(UiError::new(
+                "PermissionDenied",
+                "direct command owner mismatch",
+            ));
+        }
+        execution.describe().await?;
+        OutgoingStore::initialize(owner.clone())
+            .await
+            .map_err(UiError::write)?;
+        let store = OutgoingStore::open(owner.clone(), target.workspace_id.clone()).await?;
+        let (inner, done) = worker::start(
+            owner,
+            connection::Connection::Direct(execution),
+            target,
+            store,
+        )?;
+        Ok(Arc::new(Self {
+            inner,
+            done,
+            closed: OnceLock::new(),
+        }))
+    }
+
+    /// Observes owned completion without initiating shutdown.
+    pub async fn wait(&self) -> Result<()> {
+        worker::completion(self.done.clone()).await
     }
 
     pub fn target(&self) -> RelayTarget {

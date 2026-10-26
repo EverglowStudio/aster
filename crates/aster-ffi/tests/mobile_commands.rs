@@ -64,7 +64,7 @@ async fn offline_preparing_is_durable_and_reopens_without_inventing_remote_recei
         .await
         .unwrap();
     let conversations = library.conversations().unwrap();
-    let actions = conversations.durable_commands().unwrap();
+    let actions = conversations.durable_commands().await.unwrap();
     assert!(actions.snapshot().live.is_none());
     assert_eq!(actions.snapshot().route.target_node_id, "offline-mac");
     assert!(matches!(conversations.commands("offline-mac".into()).await,
@@ -151,7 +151,7 @@ async fn offline_preparing_is_durable_and_reopens_without_inventing_remote_recei
         .await
         .unwrap();
     let view = reopened.conversations().unwrap();
-    let actions = view.durable_commands().unwrap();
+    let actions = view.durable_commands().await.unwrap();
     let recovered = actions
         .query("create-offline".into())
         .await
@@ -184,8 +184,8 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     .unwrap();
     let first = library.conversations().unwrap();
     let sibling = library.conversations().unwrap();
-    let actions = first.durable_commands().unwrap();
-    let other = sibling.durable_commands().unwrap();
+    let actions = first.durable_commands().await.unwrap();
+    let other = sibling.durable_commands().await.unwrap();
     let mut states = actions.watch();
     assert!(!states.next().await.unwrap().unwrap().closed);
     actions.close().await.unwrap();
@@ -203,7 +203,7 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     );
     assert!(other.query("rejected".into()).await.unwrap().is_none());
 
-    let borrowed = first.durable_commands().unwrap();
+    let borrowed = first.durable_commands().await.unwrap();
     let mut view_states = borrowed.watch();
     assert!(!view_states.next().await.unwrap().unwrap().closed);
     first.close().await.unwrap();
@@ -226,7 +226,7 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     drop(other);
     assert!(dropped.next().await.unwrap().unwrap().closed);
     assert!(dropped.next().await.is_none());
-    let surviving = sibling.durable_commands().unwrap();
+    let surviving = sibling.durable_commands().await.unwrap();
     assert!(surviving.query("sibling".into()).await.unwrap().is_some());
     assert!(!surviving.snapshot().closed);
     library.close().await.unwrap();

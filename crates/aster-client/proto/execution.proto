@@ -144,3 +144,55 @@ message PublishFacts {
   repeated OwnerDelivery deliveries = 4;
 }
 message PublishLive { PublisherSession session = 1; ExecutionObservation observation = 2; }
+
+// Private Unix service, never registered on LAN/cloud or forwarded. Reuses the
+// daemon's single CommandRuntime and outgoing store, not a second command queue.
+service DurableCommands {
+  rpc Describe(Scope) returns (Scope);
+  rpc Prepare(PrepareCommand) returns (OutboxEntry);
+  rpc Control(SubmitCommand) returns (OutboxEntry);
+  rpc Query(QueryCommand) returns (OptionalOutboxEntry);
+  rpc Page(PageCommands) returns (OutboxPage);
+  rpc Withdraw(QueryCommand) returns (OutboxEntry);
+  rpc Watch(Scope) returns (stream DurableSnapshot);
+}
+message PrepareCommand {
+  Scope scope = 1;
+  string command_id = 2;
+  // Canonical existing Preparation enum; bounded separately from envelopes.
+  bytes preparation = 3;
+}
+message OutboxEntry {
+  string command_id = 1;
+  Scope scope = 2;
+  optional bytes digest = 3;
+  optional string conversation_id = 4;
+  uint64 sequence = 5;
+  uint64 revision = 6;
+  string delivery = 7;
+  string payload = 8;
+  bool withdraw_requested = 9;
+  Receipt owner = 10;
+  RelayFact relay = 11;
+  Withdrawal withdrawal = 12;
+  Failure error = 13;
+}
+message RelayFact {
+  Identity identity = 1;
+  uint64 sequence = 2;
+  uint64 revision = 3;
+  bool withdrawn = 4;
+  uint64 acknowledged_revision = 5;
+}
+message OptionalOutboxEntry { OutboxEntry entry = 1; }
+message OutboxPage { repeated OutboxEntry entries = 1; uint64 through = 2; bool has_more = 3; }
+// A complete live observation. Sequence only invalidates durable page reads.
+// Errors here retain the runtime's typed UI category, including OutcomeUnknown.
+message DurableSnapshot {
+  Scope scope = 1;
+  uint64 sequence = 2;
+  ExecutionObservation live = 3;
+  Failure observation_error = 4;
+  Failure failure = 5;
+  bool closed = 6;
+}

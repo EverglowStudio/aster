@@ -1,14 +1,10 @@
 use super::*;
 use aster_client::execution::{
-    ExecutionClient,
     command::{MAX_PAGE, Withdrawal},
     facts::{ExecutionFactsClient, OwnerFact},
 };
 use futures::{StreamExt, stream::BoxStream};
-use weft_core::{
-    CancellationToken,
-    peer::{RouteKind, RouteLease},
-};
+use weft_core::CancellationToken;
 
 pub(super) fn subscribe(
     inner: Arc<worker::Inner>,
@@ -35,10 +31,15 @@ pub(super) fn subscribe(
 }
 
 pub(super) async fn routes(inner: Arc<worker::Inner>) -> Result<()> {
-    let mut changes = inner.route.watch();
+    let connection::Connection::Routed(route) = &inner.connection else {
+        tokio::select! {
+            _ = inner.stop.cancelled() => return Ok(()),
+            _ = inner.owner_stop.cancelled() => return Err(UiError::closed()),
+        }
+    };
+    let mut changes = route.watch();
     loop {
-        let client_stop = inner
-            .route
+        let client_stop = route
             .current()
             .map(|lease| lease.client().lifetime())
             .unwrap_or_default();
@@ -61,7 +62,7 @@ pub(super) async fn routes(inner: Arc<worker::Inner>) -> Result<()> {
             invalidate(&inner);
             return Ok(());
         };
-        let current = inner.route.current();
+        let current = route.current();
         let retired = current.as_ref().is_none_or(|lease| {
             inner
                 .state
@@ -77,10 +78,14 @@ pub(super) async fn routes(inner: Arc<worker::Inner>) -> Result<()> {
             if retired {
                 state.live = None;
             }
-            if state.route.generation != status.generation {
+            if state
+                .route
+                .as_ref()
+                .is_none_or(|old| old.generation != status.generation)
+            {
                 state.observation_error = None;
             }
-            state.route = status;
+            state.route = Some(status);
             state.sequence = state.sequence.saturating_add(1);
         });
         inner.wake.notify_one();
@@ -97,15 +102,16 @@ fn invalidate(inner: &worker::Inner) {
 }
 
 pub(super) async fn run(inner: Arc<worker::Inner>) -> Result<()> {
-    let mut routes = inner.route.watch();
+    let mut routes = inner.connection.changes();
     loop {
         if inner.stop.is_cancelled() {
             return Ok(());
         }
-        if let Some(lease) = inner.route.current() {
-            match lease.kind {
-                RouteKind::Lan => lan(&inner, &lease).await?,
-                RouteKind::Cloud => cloud(&inner, &lease).await?,
+        if let Some(lease) = inner.connection.current() {
+            if lease.cloud().is_some() {
+                cloud(&inner, &lease).await?;
+            } else {
+                execution(&inner, &lease).await?;
             }
         }
         tokio::select! {
@@ -114,7 +120,7 @@ pub(super) async fn run(inner: Arc<worker::Inner>) -> Result<()> {
             _ = routes.next() => {
                 // A terminal route can remain absent while local queuing stays
                 // available. Recreate no connection and do not busy-loop EOF.
-                if inner.route.current().is_none() {
+                if inner.connection.current().is_none() {
                     tokio::select! {
                         _ = inner.stop.cancelled() => return Ok(()),
                         _ = weft_core::sleep(worker::POLL_INTERVAL) => {},
@@ -125,14 +131,10 @@ pub(super) async fn run(inner: Arc<worker::Inner>) -> Result<()> {
     }
 }
 
-async fn lan(inner: &worker::Inner, lease: &RouteLease) -> Result<()> {
-    let execution = ExecutionClient::connect(
-        lease.client(),
-        inner.target.workspace_id.clone(),
-        inner.target.node_id.clone(),
-    )?;
+async fn execution(inner: &worker::Inner, lease: &connection::Lease) -> Result<()> {
+    let execution = lease.execution(&inner.target)?;
     let mut signals = execution.changes();
-    let mut routes = inner.route.watch();
+    let mut routes = inner.connection.changes();
     let mut cursor = None;
     loop {
         if !inner.current(lease) {
@@ -183,10 +185,13 @@ async fn lan(inner: &worker::Inner, lease: &RouteLease) -> Result<()> {
     }
 }
 
-async fn cloud(inner: &worker::Inner, lease: &RouteLease) -> Result<()> {
-    let facts = ExecutionFactsClient::connect(lease.client(), inner.target.clone())?;
+async fn cloud(inner: &worker::Inner, lease: &connection::Lease) -> Result<()> {
+    let facts = ExecutionFactsClient::connect(
+        lease.cloud().expect("cloud connection").client(),
+        inner.target.clone(),
+    )?;
     let mut signals = facts.watch();
-    let mut routes = inner.route.watch();
+    let mut routes = inner.connection.changes();
     let mut cursor = 0;
     loop {
         if !inner.current(lease) {
@@ -239,21 +244,25 @@ async fn cloud(inner: &worker::Inner, lease: &RouteLease) -> Result<()> {
     }
 }
 
-fn ended(inner: &worker::Inner, lease: &RouteLease) {
+fn ended(inner: &worker::Inner, lease: &connection::Lease) {
     inner.observation_error(
         lease,
         UiError::new("Unavailable", "execution observation ended"),
     );
 }
 
-fn live(inner: &worker::Inner, lease: &RouteLease, observation: Option<ExecutionObservation>) {
+fn live(
+    inner: &worker::Inner,
+    lease: &connection::Lease,
+    observation: Option<ExecutionObservation>,
+) {
     if !inner.current(lease) {
         return;
     }
     let live = observation
         .filter(|value| !value.state.closed && value.state.failure.is_none())
         .map(|observation| RuntimeLive {
-            route_generation: lease.generation,
+            route_generation: lease.generation(),
             observation,
         });
     inner.responses.lock().unwrap().retain(|_, response| {
