@@ -1,13 +1,13 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
 use weft_core::{
     client::Client,
     items::{
-        ApplyItems, GetItem, Item, ItemBodyKey, ItemBodyMutation, ItemBodySnapshot, ItemKind,
-        ItemMutation, ItemOrderTarget, ItemProperties, ItemRef, ItemSpaceKey, ListItems,
-        MutateItemBody,
+        ApplyItems, GetItem, Item, ItemBodyKey, ItemBodyMutation, ItemBodySnapshot,
+        ItemContentKind, ItemFilter, ItemMutation, ItemOrderTarget, ItemPropertyMutation,
+        ItemPropertyValue, ItemQuery, ItemQueryScope, ItemRef, ItemSpaceKey, MutateItemBody,
+        QueryItems,
     },
     service::Owner,
 };
@@ -88,13 +88,17 @@ impl Conversations {
                 space: self.space.clone(),
                 command_id: command("conversation", command_id)?,
                 expected_version: None,
-                mutations: vec![ItemMutation::Create {
-                    temp_id: "conversation".into(),
-                    kind: ItemKind::Folder,
-                    title,
-                    properties: properties("conversation", &metadata)?,
-                    file: None,
-                }],
+                mutations: vec![
+                    ItemMutation::Create {
+                        temp_id: "conversation".into(),
+                        kind: ItemContentKind::Metadata,
+                        types: vec![CONVERSATION_TYPE.into()],
+                        title,
+                        properties: BTreeMap::new(),
+                        file: None,
+                    },
+                    immutable_metadata("conversation", &metadata)?,
+                ],
             })
             .await?;
         acknowledged(&result.receipt)?;
@@ -113,8 +117,8 @@ impl Conversations {
         self.decode_conversation(item)
     }
 
-    /// One live root page. Other Aster Item kinds are skipped without draining
-    /// later pages; an empty page can still have `has_more == true`.
+    /// One live page of conversation identities. The database filters business
+    /// types before pagination, independently of directory or other relations.
     pub async fn conversations(
         &self,
         after: String,
@@ -123,22 +127,17 @@ impl Conversations {
         page_limit(limit)?;
         let page = self
             .client
-            .item_children(ListItems {
+            .item_query(QueryItems {
                 space: self.space.clone(),
-                item_id: None,
+                query: typed_query(ItemQueryScope::All, CONVERSATION_TYPE),
                 after,
                 limit,
             })
             .await?;
         let mut entries = Vec::new();
         for entry in page.entries {
-            if entry.item.kind != ItemKind::Folder {
-                continue;
-            }
             let item = self.item(&entry.item.id).await?;
-            if item.properties.get("aster_type").and_then(Json::as_str) == Some("conversation") {
-                entries.push(self.decode_conversation(item)?);
-            }
+            entries.push(self.decode_conversation(item)?);
         }
         Ok(Page {
             entries,
@@ -149,13 +148,39 @@ impl Conversations {
 
     pub async fn turn(&self, item_id: &str) -> ConversationResult<TurnRecord> {
         let item = self.item(item_id).await?;
-        if item.summary.kind != ItemKind::Message
+        let record = self.decode_turn(item)?;
+        self.validate_membership(&record).await?;
+        let cause = self.single_parent(item_id, CAUSES_RELATION).await?;
+        if cause != record.cause_item_id {
+            return Err(ConversationError::Conflict);
+        }
+        if let Some(cause) = cause {
+            if cause == item_id {
+                return Err(ConversationError::Conflict);
+            }
+            // Validate this endpoint and its membership without recursively
+            // walking causal history or loading any structured body.
+            let previous = self.decode_turn(self.item(&cause).await?)?;
+            self.validate_membership(&previous).await?;
+            if previous.conversation_id != record.conversation_id
+                || previous.execution_node_id != record.execution_node_id
+                || (record.role == TurnRole::Assistant && previous.role != TurnRole::User)
+            {
+                return Err(ConversationError::Conflict);
+            }
+        }
+        Ok(record)
+    }
+
+    fn decode_turn(&self, item: Item) -> ConversationResult<TurnRecord> {
+        let item_id = &item.summary.id;
+        if item.summary.kind != ItemContentKind::Structured
             || !item.summary.alive
             || item.body_ref.as_deref() != Some(item_id)
         {
             return Err(ConversationError::Schema);
         }
-        let metadata: TurnMetadata = metadata(&item, "turn")?;
+        let metadata: TurnMetadata = metadata(&item, TURN_TYPE)?;
         if metadata.schema_version != CONVERSATION_SCHEMA_VERSION {
             return Err(ConversationError::Schema);
         }
@@ -178,7 +203,7 @@ impl Conversations {
         Ok(TurnRecord {
             key: ItemBodyKey {
                 space: self.space.clone(),
-                item_id: item_id.into(),
+                item_id: item_id.clone(),
             },
             conversation_id: metadata.conversation_id,
             role: metadata.role,
@@ -201,9 +226,15 @@ impl Conversations {
         self.conversation(conversation_id).await?;
         let page = self
             .client
-            .item_children(ListItems {
+            .item_query(QueryItems {
                 space: self.space.clone(),
-                item_id: Some(conversation_id.into()),
+                query: typed_query(
+                    ItemQueryScope::Children {
+                        parent: conversation_id.into(),
+                        relation: CONTAINS_RELATION.into(),
+                    },
+                    TURN_TYPE,
+                ),
                 after,
                 limit,
             })
@@ -211,9 +242,6 @@ impl Conversations {
         let mut entries = Vec::new();
         for entry in page.entries {
             let edge = entry.edge.ok_or(ConversationError::Schema)?;
-            if edge.properties.get("aster_relation").and_then(Json::as_str) != Some("contains") {
-                continue;
-            }
             let record = self.turn(&entry.item.id).await?;
             if record.conversation_id != conversation_id {
                 return Err(ConversationError::Conflict);
@@ -424,11 +452,57 @@ impl Conversations {
             .await?)
     }
 
+    async fn validate_membership(&self, record: &TurnRecord) -> ConversationResult<()> {
+        let parent = self
+            .single_parent(&record.key.item_id, CONTAINS_RELATION)
+            .await?;
+        if parent.as_deref() != Some(record.conversation_id.as_str()) {
+            return Err(ConversationError::Conflict);
+        }
+        let conversation = self.conversation(&record.conversation_id).await?;
+        if conversation.execution_node_id != record.execution_node_id {
+            return Err(ConversationError::Conflict);
+        }
+        Ok(())
+    }
+
+    /// The graph is authoritative. Do not type-filter parents: an invalid or
+    /// second endpoint must conflict instead of disappearing from validation.
+    async fn single_parent(
+        &self,
+        item_id: &str,
+        relation: &str,
+    ) -> ConversationResult<Option<String>> {
+        let page = self
+            .client
+            .item_query(QueryItems {
+                space: self.space.clone(),
+                query: ItemQuery {
+                    scope: ItemQueryScope::Parents {
+                        child: item_id.into(),
+                        relation: relation.into(),
+                    },
+                    filter: ItemFilter::default(),
+                    edge_filter: ItemFilter::default(),
+                },
+                after: String::new(),
+                limit: 2,
+            })
+            .await?;
+        if page.has_more || page.entries.len() > 1 {
+            return Err(ConversationError::Conflict);
+        }
+        Ok(page.entries.into_iter().next().map(|entry| entry.item.id))
+    }
+
     fn decode_conversation(&self, item: Item) -> ConversationResult<Conversation> {
-        if item.summary.kind != ItemKind::Folder || !item.summary.alive || item.body_ref.is_some() {
+        if item.summary.kind != ItemContentKind::Metadata
+            || !item.summary.alive
+            || item.body_ref.is_some()
+        {
             return Err(ConversationError::Schema);
         }
-        let metadata: ConversationMetadata = metadata(&item, "conversation")?;
+        let metadata: ConversationMetadata = metadata(&item, CONVERSATION_TYPE)?;
         if metadata.schema_version != CONVERSATION_SCHEMA_VERSION {
             return Err(ConversationError::Schema);
         }
@@ -483,20 +557,21 @@ impl Conversations {
         let mut mutations = vec![
             ItemMutation::Create {
                 temp_id: "turn".into(),
-                kind: ItemKind::Message,
+                kind: ItemContentKind::Structured,
+                types: vec![TURN_TYPE.into()],
                 title: title.into(),
-                properties: properties("turn", &metadata)?,
+                properties: BTreeMap::new(),
                 file: None,
             },
+            immutable_metadata("turn", &metadata)?,
             ItemMutation::Link {
                 temp_id: "membership".into(),
                 parent: ItemRef::Id(conversation.item_id.clone()),
                 child: ItemRef::Temp("turn".into()),
+                relation: CONTAINS_RELATION.into(),
+                types: vec![],
                 name: title.into(),
-                properties: BTreeMap::from([(
-                    "aster_relation".into(),
-                    Json::String("contains".into()),
-                )]),
+                properties: BTreeMap::new(),
                 order: ItemOrderTarget::End,
             },
         ];
@@ -505,11 +580,10 @@ impl Conversations {
                 temp_id: "causal".into(),
                 parent: ItemRef::Id(cause.clone()),
                 child: ItemRef::Temp("turn".into()),
+                relation: CAUSES_RELATION.into(),
+                types: vec![],
                 name: title.into(),
-                properties: BTreeMap::from([(
-                    "aster_relation".into(),
-                    Json::String("causes".into()),
-                )]),
+                properties: BTreeMap::new(),
                 order: ItemOrderTarget::End,
             });
         }
@@ -621,18 +695,35 @@ fn command(kind: &str, value: &str) -> ConversationResult<String> {
     Ok(format!("aster.{kind}.{}", digest(&value)?))
 }
 
-fn properties(kind: &str, metadata: &impl Serialize) -> ConversationResult<ItemProperties> {
-    Ok(BTreeMap::from([
-        ("aster_type".into(), Json::String(kind.into())),
-        (
-            "aster".into(),
-            serde_json::to_value(metadata).map_err(|_| ConversationError::Schema)?,
-        ),
-    ]))
+fn typed_query(scope: ItemQueryScope, type_id: &str) -> ItemQuery {
+    ItemQuery {
+        scope,
+        filter: ItemFilter {
+            types: vec![type_id.into()],
+            properties: vec![],
+        },
+        edge_filter: ItemFilter::default(),
+    }
 }
 
-fn metadata<T: for<'de> Deserialize<'de>>(item: &Item, kind: &str) -> ConversationResult<T> {
-    if item.properties.get("aster_type").and_then(Json::as_str) != Some(kind) {
+fn immutable_metadata(
+    temp_id: &str,
+    metadata: &impl Serialize,
+) -> ConversationResult<ItemMutation> {
+    Ok(ItemMutation::EditProperties {
+        item: ItemRef::Temp(temp_id.into()),
+        mutations: vec![ItemPropertyMutation::MapSet {
+            path: vec![],
+            key: "aster".into(),
+            value: ItemPropertyValue::Atomic(
+                serde_json::to_value(metadata).map_err(|_| ConversationError::Schema)?,
+            ),
+        }],
+    })
+}
+
+fn metadata<T: for<'de> Deserialize<'de>>(item: &Item, type_id: &str) -> ConversationResult<T> {
+    if !item.summary.types.iter().any(|value| value == type_id) {
         return Err(ConversationError::Schema);
     }
     serde_json::from_value(

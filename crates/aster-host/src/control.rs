@@ -512,7 +512,7 @@ mod tests {
 
     #[tokio::test]
     async fn admitted_body_selection_survives_dropped_reply_and_close_drains_it() {
-        use weft_core::items::{ApplyItems, ItemKind, ItemMutation};
+        use weft_core::items::{ApplyItems, ItemContentKind, ItemMutation};
         let owner = Owner::open("sqlite::memory:").await.unwrap();
         let mut control = None;
         let first: Result<ItemBodyKey> = async {
@@ -528,11 +528,11 @@ mod tests {
                     expected_version: None,
                     mutations: vec![ItemMutation::Create {
                         temp_id: "published".into(),
-                        kind: ItemKind::Document,
+                        kind: ItemContentKind::Text,
+                        types: vec!["aster:document".into(), "aster:published_document".into()],
                         title: "Queued reader".into(),
                         file: None,
                         properties: [
-                            ("asterType".into(), serde_json::json!("publishedDocument")),
                             ("sourceId".into(), serde_json::json!("source")),
                             ("projectId".into(), serde_json::json!("remote-project")),
                             ("sourceNodeId".into(), serde_json::json!("remote-node")),

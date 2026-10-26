@@ -19,6 +19,15 @@ describe("native conversation windows", () => {
     expect(() => validateView({ ...view, window: { ...view.window, total: -1 } })).toThrow();
   });
 
+  it("keeps graph classification outside the typed display envelope", () => {
+    const view = { ...conversation(), window: { start: 0, total: null, before: null, after: null } };
+    expect(validateView(view).kind).toBe("conversation");
+    expect(() => validateView({ ...view, kind: "metadata" })).toThrow();
+    expect(() => validateView({ ...view, types: ["aster:conversation"] })).toThrow();
+    expect(() => validateView({ ...view, turns: [{ ...view.turns[0]!, relation: "aster:contains" }] })).toThrow();
+    expect(() => validateView({ ...view, body: { state: "ready", blocks: [] } })).toThrow();
+  });
+
   it("transfers pending bodies and tags display actions with the committed position", () => {
     const events: RendererEvent[] = [];
     const store = new RendererStore("native", (event) => events.push(event));

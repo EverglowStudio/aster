@@ -8,7 +8,7 @@ final class ConversationPresentationTests: XCTestCase {
 
     private func row() -> ChatTurnRow {
         ChatTurnRow(turn: ChatTurn(identity: DocumentIdentity(workspaceId: "workspace", itemId: "turn-item"),
-            conversationId: "conversation", role: .assistant, executionNodeId: "node", causeItemId: nil,
+            conversationId: "conversation", role: .assistant, executionNodeId: "node", causeItemId: "input-item",
             threadId: "thread", turnId: "turn"), edgeId: "edge", position: "position",
             body: ChatBodyHeader(availability: .awaitingInitialization, version: [], head: 0, pending: 0, selected: true))
     }
@@ -20,6 +20,10 @@ final class ConversationPresentationTests: XCTestCase {
         let turns = try XCTUnwrap(display.view["turns"] as? [[String: Any]])
         XCTAssertEqual(turns.count, 1)
         XCTAssertEqual(turns[0]["id"] as? String, "turn-item")
+        XCTAssertEqual(display.view["kind"] as? String, "conversation")
+        XCTAssertNil(turns[0]["relation"])
+        XCTAssertNil(turns[0]["types"])
+        XCTAssertNil(display.view["body"])
         XCTAssertEqual(turns[0]["state"] as? String, "pending")
         let body = try XCTUnwrap(turns[0]["body"] as? [String: Any])
         XCTAssertEqual(body["state"] as? String, "pending")

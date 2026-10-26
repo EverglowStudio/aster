@@ -2,6 +2,13 @@
 
 A display-only React surface for the Apple host. It renders conversation windows, Markdown documents, plain text, code, and collapsible tool output. Swift owns navigation, input, IME, approval forms, send/stop/retract controls, and the WebView lifetime. Rust owns the business state. This package has no WASM business bridge, database, independent Web product, or Electron app.
 
+`ConversationView` receives the validated turn projection from Rust through Swift.
+Its `conversation`/`document` discriminants name display views; Weft's Metadata,
+Text and Structured content kinds, dynamic business types, and contains/causes
+relations stay in Rust. A conversation has no embedded body in this protocol;
+each turn retains its own pending or ready body. The typed window tests cover
+this boundary without adding another graph model or query API to the renderer.
+
 The root Bun workspace, React 18, Vite 8, and Tailwind 4 setup follows the inspected `siuper-core` shared UI. Markdown uses [react-markdown 10.1.0](https://github.com/remarkjs/react-markdown/tree/10.1.0) and [remark-gfm 4.0.1](https://github.com/remarkjs/remark-gfm/tree/4.0.1). The existing local dependencies had no Markdown parser. No renderer code or generated bindings are copied from the demo.
 
 ## Build and validation

@@ -37,6 +37,12 @@ private enum ContractError: Error { case missingFact(String) }
             _ = try await actions.createTask(commandId: "swift-create", title: "Synthetic binding task", projectId: fixture.project, model: nil)
             let create = try await completed(actions, id: "swift-create")
             guard let conversation = create.conversationId else { throw ContractError.missingFact("conversation identity") }
+            let conversations = try await view.page(after: "", limit: 1)
+            guard conversations.entries.count == 1,
+                  conversations.entries[0].itemId == conversation,
+                  conversations.nextCursor == nil else {
+                throw ContractError.missingFact("conversation type filtering before pagination")
+            }
             _ = try await actions.send(commandId: "swift-send", conversationId: conversation,
                 causeItemId: nil, text: "quick", documentIds: [])
             let original = try await completed(actions, id: "swift-send")
@@ -47,16 +53,22 @@ private enum ContractError: Error { case missingFact(String) }
             guard duplicate.owner?.acceptedSequence == receipt.acceptedSequence,
                   duplicate.digest == original.digest else { throw ContractError.missingFact("durable idempotency") }
             var after = ""
+            var user: ChatTurnRow?
             var assistant: ChatTurnRow?
             repeat {
                 let page = try await view.turns(conversationId: conversation, after: after, limit: 1)
+                guard page.entries.count == 1 else { throw ContractError.missingFact("typed contains page") }
                 for row in page.entries {
+                    guard row.turn.conversationId == conversation else { throw ContractError.missingFact("validated membership") }
+                    if case .user = row.turn.role { user = row }
                     if case .assistant = row.turn.role { assistant = row }
                 }
                 guard let next = page.nextCursor else { break }
                 after = next
             } while true
-            guard let assistant else { throw ContractError.missingFact("assistant metadata") }
+            guard let user, let assistant,
+                  assistant.turn.causeItemId == user.turn.identity.itemId,
+                  assistant.edgeId != user.edgeId else { throw ContractError.missingFact("validated causes metadata") }
             let reader = try await view.openTurn(itemId: assistant.turn.identity.itemId, limit: 1)
             let stream = reader.states()
             var sawText = false

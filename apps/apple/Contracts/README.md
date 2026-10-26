@@ -27,7 +27,9 @@ last four rows; typed execution client has no reverse/tail API. This scan is own
 opens no historical bodies and adds no history cache. Its cost for large histories
 must be measured centrally; it is not claimed as a constant-time tail query.
 No total count is inferred from a partial page. Entry/block pairs have stable
-display IDs; each Message Item remains one renderer turn.
+display IDs; each Structured `aster:turn` Item remains one renderer turn. Rust
+validates `aster:contains` and `aster:causes` before producing the typed DTO;
+Swift consumes those facts and keeps graph classification outside the renderer.
 
 `ConversationCommands` retains native drafts and a possible unconfirmed command
 ID. Both Apple hosts use async `durableCommands()`, with no prepared handles or

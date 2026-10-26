@@ -7,7 +7,8 @@ real SQLite execution owner owner, while reusing execution owner's synthetic pro
 an ABI/typed-consumer contract, not an installed-model or Apple UI/IME test.
 
 The consumer creates a task, sends immutable input, repeats the same command,
-reads one-entry metadata pages and a typed assistant entry/body, then closes
+reads one-entry metadata pages, checks the typed membership/cause identities and
+SQL-filtered conversation page, then reads a typed assistant entry/body and closes
 streams, readers and actions. The runner signals the fixture to drain/reap before
 its temporary database/project are removed. Failure exits nonzero and leaves
 only synthetic evidence. Existing Apple document app product files are not changed.

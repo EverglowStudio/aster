@@ -1,4 +1,4 @@
-//! Conversation directories and independently persisted role turns.
+//! Conversation metadata graphs and independently persisted role turns.
 //!
 //! Source events must be durably assigned an ID and a consecutive per-record
 //! sequence by the execution owner before publication. Adapter delivery order is
@@ -17,6 +17,11 @@ pub use model::*;
 pub use reducer::{PreparedEvents, prepare_events};
 pub use schema::project_body;
 pub use store::Conversations;
+
+pub const CONVERSATION_TYPE: &str = "aster:conversation";
+pub const TURN_TYPE: &str = "aster:turn";
+pub const CONTAINS_RELATION: &str = "aster:contains";
+pub const CAUSES_RELATION: &str = "aster:causes";
 
 use std::fmt;
 use weft_core::{

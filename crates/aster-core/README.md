@@ -1,5 +1,43 @@
 # Aster Core
 
+`conversation::Conversations` uses Metadata content with `aster:conversation` and
+Structured content with `aster:turn`. `aster:contains` and `aster:causes` are formal Edge relations.
+Conversation listings query all matching identities; turn listings query contains
+children with the turn type. Both use `Client::item_query(QueryItems)` so SQL
+applies type and relation filters before pagination. Neither listing reads bodies.
+
+The graph is authoritative. Every turn read checks one contains parent, zero or
+one causes parent, and agreement with the immutable conversation/cause/node
+metadata. A causes endpoint must itself have matching conversation membership;
+assistant turns require a user cause. The checks read bounded parent pages,
+without recursively traversing causal history. Conflicts are explicit and do not
+repair or recreate edges during a retry. The `aster` property group is initialized
+as Atomic in the same organization transaction as the Item and edges.
+All graph facts selected by a query participate in validation, including facts
+with schema issues. Aster applies no schema-issue exclusion to these queries.
+
+`tests/conversation.rs` includes `support/metadata_graph.rs`: real SQLite and the
+production Connect byte endpoints exercise type/relation filtering, unrelated
+edges, header-only reads despite an invalid body, missing/duplicate/moved edges,
+metadata conflicts, cross-conversation causes, immutable input replay, and Atomic
+metadata. Existing conversation tests cover file-backed SQLite reopen and raw
+organization/body replication. Documents and publisher tests retain their own
+text-body and directory contracts. Focused commands from this repository root:
+
+```sh
+cargo test --locked -p aster-core --test conversation --test documents --lib
+cargo test --locked -p aster-client --lib
+cargo test --locked -p aster-ui --test conversation_views
+cargo test --locked -p aster-runtime --test conversation_ui
+cargo test --locked -p aster-host --lib
+cargo test --locked -p aster-ffi --test documents --test library --test daemon_reader
+```
+
+Generated Swift execution uses the [official consumer](../aster-ffi/tests/swift/README.md).
+Its one-entry pages validate membership and causes metadata over private Unix
+Connect before opening the independent typed body. These contract entry points
+do not imply model-provider, PostgreSQL or rendered-device validation.
+
 `publisher::Publisher::queue_observer()` returns a cloneable, local
 `PublisherQueueObserver` for its existing 128-slot notify hint queue. Each
 successful enqueue and receive updates the counts under the same short mutex
@@ -30,7 +68,7 @@ observers. Publisher contracts additionally retain an observer through native
 notification/close and verify drop releases queued hints and Owner references.
 
 Conversation organization metadata remains version 1. Conversation bodies use
-version 2, independently of Weft's unchanged Item and body storage schemas.
+version 2, independently of Weft's organization and body storage schemas.
 Version 1 conversation bodies are rejected with `ConversationError::Schema`.
 There is no migration, compatibility reader or implicit upgrade. Existing live
 databases and pending commands must remain preserved without automatic replay;

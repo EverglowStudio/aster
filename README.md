@@ -17,7 +17,7 @@ On Unix, `aster_core::publisher::Publisher` publishes explicitly selected Markdo
 
 The publisher scans at most 64 sources per batch, tracks bounded filesystem hints and reconciles after overflow or restart. It preserves identity across observed renames, keeps the last good body on missing, binary, unstable, oversized or inaccessible sources, and does not follow symlinks. Deselect and close cancel the previous scan generation and await its work. Selection is explicit; it does not start a daemon, upload arbitrary directories or turn filesystem events into a durable queue.
 
-Published document Entries use the selected source's filename as their explicit initial name. Item and Entry IDs are canonical UUID strings; the Entry name is independent of the document title and local path metadata.
+Projects are Metadata Items with `weft:directory` and `aster:project` types. Published documents use Text content with `aster:document` and `aster:published_document` types. Their `weft:directory_entry` edges use the selected source's filename as the explicit initial name. Item and Edge IDs are canonical UUID strings; the Entry name is independent of the document title and local path metadata.
 
 ## Document hosts
 
@@ -27,9 +27,11 @@ The native [`aster-host`](crates/aster-host/README.md) provides an explicitly in
 
 ## Conversation records
 
-`aster_core::conversation::Conversations` stores a conversation as a Folder and each role turn as an independent Message Item. Small organization metadata supports lists without reading bodies; stable internal entry/block IDs preserve reasoning, tool calls/results and text deltas in typed Map/List/Text containers. Membership and causal edges are separate. Missing bodies and partially published bodies remain explicit states.
+`aster_core::conversation::Conversations` stores a conversation as a Metadata Item with type `aster:conversation`, and each role turn as a Structured Item with type `aster:turn`. Conversations have no directory type or body. Small organization metadata supports lists without reading bodies; stable internal entry/block IDs preserve reasoning, tool calls/results and text deltas in independent Map/List/Text bodies. Missing bodies and partially published bodies remain explicit states.
 
-Membership and causal Entries use the child turn's existing `User` or `Assistant` display label as their explicit name. Relations remain identified by typed metadata and canonical Item/Entry UUIDs; names do not determine conversation or turn identity.
+Membership uses `aster:contains` edges from conversation to turn; causality uses `aster:causes` edges from the preceding turn to the new turn. Edges retain the child turn's `User` or `Assistant` display label, but names do not determine identity. The graph is authoritative: every turn read checks that its unique membership and optional unique cause agree with its immutable metadata and execution node. Missing, duplicate, moved or cross-conversation relations fail explicitly. The immutable metadata group is an Atomic property; structured body edits remain independent.
+
+Conversation lists use `QueryItems` with the conversation type, and turn lists use the contains relation and turn type. SQL filters before applying the page limit, so unrelated graph types and relations do not consume pages. There is no old-kind, property-tag or organization-format compatibility path. Swift consumes the validated product DTOs; the Web renderer's `conversation`/`document` discriminants remain display view names.
 
 The native [`aster-runtime`](crates/aster-runtime/README.md) converts actual Codex adapter events into typed source events. Its execution owner persists a bounded command inbox, per-conversation dispatch ownership and each normalized event before publication. Exact replay is idempotent; changed contents conflict. Large events and terminal sealing use bounded resumable commands, retaining the event digest until final publication. Reopening classifies uncertain external outcomes and requires explicit reconciliation without blindly resending commands. Close drains owned work and reaps the adapter. The native host mounts this owner on authenticated transports and publishes owner facts before acknowledging relay delivery; an acknowledgement is not execution success, and external effects are not claimed to be exactly once.
 

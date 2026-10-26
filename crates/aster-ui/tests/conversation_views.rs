@@ -34,7 +34,7 @@ async fn next(
 }
 
 #[tokio::test]
-async fn small_pages_preserve_empty_continuations_and_do_not_decode_bodies() {
+async fn small_pages_filter_business_types_before_pagination_and_do_not_decode_bodies() {
     let temp = tempfile::tempdir().unwrap();
     let owner = owner(&temp, "pages.db").await;
     let client = Client::direct(owner.clone());
@@ -47,7 +47,8 @@ async fn small_pages_preserve_empty_continuations_and_do_not_decode_bodies() {
             mutations: (0..3)
                 .map(|i| ItemMutation::Create {
                     temp_id: format!("other-{i}"),
-                    kind: ItemKind::Folder,
+                    kind: ItemContentKind::Metadata,
+                    types: vec!["aster:project".into()],
                     title: format!("Other {i}"),
                     properties: Default::default(),
                     file: None,
@@ -104,7 +105,7 @@ async fn small_pages_preserve_empty_continuations_and_do_not_decode_bodies() {
         }
     }
     assert_eq!(found, vec![conversation.item_id.clone()]);
-    assert!(empty_continuations > 0);
+    assert_eq!(empty_continuations, 0);
     let page = ui
         .turns(conversation.item_id, String::new(), 1)
         .await

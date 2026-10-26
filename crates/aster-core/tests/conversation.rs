@@ -1,5 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/metadata_graph.rs"]
+mod metadata_graph;
 #[path = "support/receipt_segments.rs"]
 mod receipt_segments;
 mod support;
@@ -12,8 +14,9 @@ use weft_core::{
     client::Client,
     items::{
         GetItem, ImportItemBody, ItemBodyAvailability, ItemBodyImport, ItemBodyKey,
-        ItemBodyMutation, ItemBodyPathSegment, ItemBodyValue, ItemKind, ListItems,
-        MAX_ITEM_BODY_MUTATIONS, MutateItemBody, PageItemBody,
+        ItemBodyMutation, ItemBodyPathSegment, ItemBodyValue, ItemContentKind, ItemFilter,
+        ItemQuery, ItemQueryScope, MAX_ITEM_BODY_MUTATIONS, MutateItemBody, PageItemBody,
+        QueryItems,
     },
     service::Owner,
 };
@@ -251,9 +254,19 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
     assert!(!second.has_more);
     let causal = f
         .client
-        .item_children(ListItems {
+        .item_query(QueryItems {
             space: f.repo.space().clone(),
-            item_id: Some(f.input.turn.snapshot.record.key.item_id.clone()),
+            query: ItemQuery {
+                scope: ItemQueryScope::Children {
+                    parent: f.input.turn.snapshot.record.key.item_id.clone(),
+                    relation: CAUSES_RELATION.into(),
+                },
+                filter: ItemFilter {
+                    types: vec![TURN_TYPE.into()],
+                    properties: vec![],
+                },
+                edge_filter: ItemFilter::default(),
+            },
             after: String::new(),
             limit: 8,
         })
@@ -263,14 +276,24 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
     assert_eq!(causal.entries[0].item.id, f.key().item_id);
     assert_eq!(causal.entries[0].edge.as_ref().unwrap().name, "Assistant");
     assert_eq!(
-        causal.entries[0].edge.as_ref().unwrap().properties["aster_relation"],
-        "causes"
+        causal.entries[0].edge.as_ref().unwrap().relation,
+        CAUSES_RELATION
     );
     let membership = f
         .client
-        .item_children(ListItems {
+        .item_query(QueryItems {
             space: f.repo.space().clone(),
-            item_id: Some(f.conversation.item_id.clone()),
+            query: ItemQuery {
+                scope: ItemQueryScope::Children {
+                    parent: f.conversation.item_id.clone(),
+                    relation: CONTAINS_RELATION.into(),
+                },
+                filter: ItemFilter {
+                    types: vec![TURN_TYPE.into()],
+                    properties: vec![],
+                },
+                edge_filter: ItemFilter::default(),
+            },
             after: String::new(),
             limit: 8,
         })
@@ -328,7 +351,19 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
         })
         .await
         .unwrap();
-    assert_eq!(metadata.summary.kind, ItemKind::Message);
+    assert_eq!(metadata.summary.kind, ItemContentKind::Structured);
+    assert_eq!(metadata.summary.types, vec![TURN_TYPE]);
+    let conversation = f
+        .client
+        .item_get(GetItem {
+            space: f.repo.space().clone(),
+            item_id: f.conversation.item_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(conversation.summary.kind, ItemContentKind::Metadata);
+    assert_eq!(conversation.summary.types, vec![CONVERSATION_TYPE]);
+    assert!(conversation.body_ref.is_none());
     assert_eq!(metadata.body_ref.as_deref(), Some(f.key().item_id.as_str()));
     assert!(!metadata.properties.contains_key("entries"));
     assert!(!metadata.properties.contains_key("history"));
@@ -919,9 +954,18 @@ async fn completed_turn_retains_running_tool_facts_without_allowing_more_events(
         panic!("tool entry")
     };
     entry.insert("status".into(), ItemBodyValue::Text("completed".into()));
+    // Projection validates persisted data, so it retains the domain reason as
+    // the source of DataLoss instead of rejecting new caller input.
+    let error = project_body(&finished.snapshot.record, &invalid).unwrap_err();
+    let ConversationError::Platform(error) = error else {
+        panic!("stored tool validation failure: {error:?}");
+    };
+    assert_eq!(error.code, weft_core::ErrorCode::DataLoss);
     assert!(matches!(
-        project_body(&finished.snapshot.record, &invalid),
-        Err(ConversationError::Invalid("tool state"))
+        std::error::Error::source(&error)
+            .unwrap()
+            .downcast_ref::<ConversationError>(),
+        Some(ConversationError::Invalid("tool state"))
     ));
     f.owner.close().await.unwrap();
 }

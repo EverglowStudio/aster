@@ -3,7 +3,11 @@ use futures::stream::BoxStream;
 use weft_core::{
     ConnectError,
     client::Client,
-    items::{GetItem, Item, ItemKind, ItemSpaceKey, ItemSpaceState, ListItems},
+    items::{
+        DIRECTORY_RELATION, DIRECTORY_TYPE, GetItem, Item, ItemContentKind, ItemFilter,
+        ItemPropertyFilter, ItemPropertyOperator, ItemQuery, ItemQueryScope, ItemScalar,
+        ItemSpaceKey, ItemSpaceState, QueryItems,
+    },
 };
 
 mod links;
@@ -41,18 +45,25 @@ impl DocumentCatalog {
         page_limit(limit)?;
         let page = self
             .client
-            .item_children(ListItems {
+            .item_query(QueryItems {
                 space: self.space(),
-                item_id: None,
+                query: ItemQuery {
+                    scope: ItemQueryScope::Roots {
+                        relation: DIRECTORY_RELATION.into(),
+                    },
+                    filter: ItemFilter {
+                        types: vec![DIRECTORY_TYPE.into(), "aster:project".into()],
+                        properties: vec![],
+                    },
+                    edge_filter: ItemFilter::default(),
+                },
                 after,
                 limit,
             })
             .await?;
         let mut entries = Vec::new();
         for entry in page.entries {
-            if entry.item.kind == ItemKind::Folder
-                && let Some(project) = project_from_item(&self.item(entry.item.id).await?)?
-            {
+            if let Some(project) = project_from_item(&self.item(entry.item.id).await?)? {
                 entries.push(project);
             }
         }
@@ -82,17 +93,29 @@ impl DocumentCatalog {
     ) -> Result<Page<SourceDTO>> {
         let page = self
             .client
-            .item_children(ListItems {
+            .item_query(QueryItems {
                 space: self.space(),
-                item_id: Some(project.item_id.clone()),
+                query: ItemQuery {
+                    scope: ItemQueryScope::Children {
+                        parent: project.item_id.clone(),
+                        relation: DIRECTORY_RELATION.into(),
+                    },
+                    filter: ItemFilter {
+                        types: vec!["aster:published_document".into()],
+                        properties: vec![
+                            equal_property("projectId", &project.project_id),
+                            equal_property("sourceNodeId", &project.execution_node_id),
+                        ],
+                    },
+                    edge_filter: ItemFilter::default(),
+                },
                 after,
                 limit,
             })
             .await?;
         let mut entries = Vec::new();
         for entry in page.entries {
-            if entry.item.kind == ItemKind::Document
-                && let Some(source) = source_from_item(&self.item(entry.item.id).await?)?
+            if let Some(source) = source_from_item(&self.item(entry.item.id).await?)?
                 && source.project_id == project.project_id
                 && source.source_node_id == project.execution_node_id
             {
@@ -118,6 +141,13 @@ impl DocumentCatalog {
 fn metadata() -> ConnectError {
     ConnectError::failed_precondition("invalid published document metadata")
 }
+fn equal_property(key: &str, value: &str) -> ItemPropertyFilter {
+    ItemPropertyFilter {
+        path: vec![key.into()],
+        operator: ItemPropertyOperator::Eq,
+        value: ItemScalar::String(value.into()),
+    }
+}
 fn field(item: &Item, key: &str) -> Result<String> {
     let value = item
         .properties
@@ -130,8 +160,17 @@ fn field(item: &Item, key: &str) -> Result<String> {
 
 pub fn project_from_item(item: &Item) -> Result<Option<ProjectRef>> {
     if !item.summary.alive
-        || item.summary.kind != ItemKind::Folder
-        || item.properties.get("asterType").and_then(|v| v.as_str()) != Some("project")
+        || item.summary.kind != ItemContentKind::Metadata
+        || !item
+            .summary
+            .types
+            .iter()
+            .any(|value| value == DIRECTORY_TYPE)
+        || !item
+            .summary
+            .types
+            .iter()
+            .any(|value| value == "aster:project")
     {
         return Ok(None);
     }
@@ -145,8 +184,12 @@ pub fn project_from_item(item: &Item) -> Result<Option<ProjectRef>> {
 
 pub fn source_from_item(item: &Item) -> Result<Option<SourceDTO>> {
     if !item.summary.alive
-        || item.summary.kind != ItemKind::Document
-        || item.properties.get("asterType").and_then(|v| v.as_str()) != Some("publishedDocument")
+        || item.summary.kind != ItemContentKind::Text
+        || !item
+            .summary
+            .types
+            .iter()
+            .any(|value| value == "aster:published_document")
     {
         return Ok(None);
     }

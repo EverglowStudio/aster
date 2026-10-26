@@ -2,7 +2,9 @@ import AsterFfiApple
 import CryptoKit
 import Foundation
 
-/// Pure display mapping. The renderer never receives execution capabilities or input drafts.
+/// Pure display mapping of Rust-validated contains/causes projections. Display
+/// kinds describe views; storage content kinds and graph filters remain in Rust.
+/// The renderer never receives execution capabilities or input drafts.
 struct ConversationDisplay {
     let conversation: ChatConversation
     let rows: [ChatTurnRow]

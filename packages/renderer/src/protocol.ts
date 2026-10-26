@@ -50,6 +50,8 @@ interface ViewBase {
   appearance: Appearance;
 }
 
+// View discriminants belong to the display protocol. Rust resolves dynamic Item
+// types and contains/causes relations before passing these bounded turn rows.
 export interface ConversationView extends ViewBase {
   kind: "conversation";
   window: TurnWindow;

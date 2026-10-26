@@ -12,6 +12,14 @@
 - `resolve_document_link(item_id, relative_href)` returns an existing, selected Document `ItemBodyKey` in the same project. It does not fetch a URL or open a filesystem path. Traversal is bounded by platform graph budgets and reads one bounded page at a time.
 - `watch()` is the existing organization stream. `limit` must be 1–128. Filtering may yield an empty page with a next cursor; follow it until `None`. Restart pagination after invalidation. Queries are live views, not a transaction spanning pages.
 
+Projects require Metadata content with `weft:directory` and `aster:project` types;
+published documents require Text content with `aster:published_document`.
+Project/source pages use formal `QueryItems` over `weft:directory_entry` and
+business types. Source project/node property filters also run in SQL before the
+page limit. Incomplete publication metadata may still produce an empty page;
+unrelated types no longer consume these page limits. Relative-link parent walks
+retain the platform's explicit directory view and bounded continuation contract.
+
 Private IPC control methods are `register_project(command_id, title, root)`, `select(project_id, relative_path, kind)`, `deselect(selection_id)`, `selections()` and `local_sources(project_id, after, limit)`. A project registration selects no files. Register retries must preserve the command ID and exact payload. Selecting/deselecting uses Publisher's persistent selection identity. Source metadata never exposes the absolute root. `local_sources` includes failures before a Document exists; these are absent from the replicated catalog. `source_changes()` emits coalesced `SourceChange { revision }` invalidations, initially zero for each subscription. It is not a durable receipt or a publication-success signal.
 
 `select_body(item_id).await` selects an existing published document on this daemon's

@@ -14,46 +14,55 @@ async fn fixture() -> (
     let catalog = DocumentCatalog::new(Client::direct(owner.clone()), "catalog".into()).unwrap();
     let mut mutations = Vec::new();
     for (temp, kind, properties) in [
-        ("unrelated", ItemKind::Folder, serde_json::json!({})),
+        (
+            "unrelated",
+            ItemContentKind::Metadata,
+            serde_json::json!({}),
+        ),
         (
             "project",
-            ItemKind::Folder,
-            serde_json::json!({"asterType":"project","projectId":"project-one","executionNodeId":"mac-one"}),
+            ItemContentKind::Metadata,
+            serde_json::json!({"projectId":"project-one","executionNodeId":"mac-one"}),
         ),
         (
             "other",
-            ItemKind::Folder,
-            serde_json::json!({"asterType":"project","projectId":"project-two","executionNodeId":"mac-two"}),
+            ItemContentKind::Metadata,
+            serde_json::json!({"projectId":"project-two","executionNodeId":"mac-two"}),
         ),
         (
             "from",
-            ItemKind::Document,
-            serde_json::json!({"asterType":"publishedDocument","projectId":"project-one","sourceNodeId":"mac-one","sourceId":"from","sourcePath":"docs/start.md","sourceStatus":"Ready"}),
+            ItemContentKind::Text,
+            serde_json::json!({"projectId":"project-one","sourceNodeId":"mac-one","sourceId":"from","sourcePath":"docs/start.md","sourceStatus":"Ready"}),
         ),
         (
             "target",
-            ItemKind::Document,
-            serde_json::json!({"asterType":"publishedDocument","projectId":"project-one","sourceNodeId":"mac-one","sourceId":"target","sourcePath":"read me.md","sourceStatus":"Ready"}),
+            ItemContentKind::Text,
+            serde_json::json!({"projectId":"project-one","sourceNodeId":"mac-one","sourceId":"target","sourcePath":"read me.md","sourceStatus":"Ready"}),
         ),
         (
             "history",
-            ItemKind::Document,
-            serde_json::json!({"asterType":"publishedDocument","projectId":"project-one","sourceNodeId":"mac-one","sourceId":"history","sourcePath":"old.md","sourceStatus":"Deselected"}),
+            ItemContentKind::Text,
+            serde_json::json!({"projectId":"project-one","sourceNodeId":"mac-one","sourceId":"history","sourcePath":"old.md","sourceStatus":"Deselected"}),
         ),
         (
             "incomplete",
-            ItemKind::Document,
-            serde_json::json!({"asterType":"publishedDocument","projectId":"project-one","sourceNodeId":"mac-one","sourceId":"incomplete"}),
+            ItemContentKind::Text,
+            serde_json::json!({"projectId":"project-one","sourceNodeId":"mac-one","sourceId":"incomplete"}),
         ),
         (
             "foreign",
-            ItemKind::Document,
-            serde_json::json!({"asterType":"publishedDocument","projectId":"project-two","sourceNodeId":"mac-two","sourceId":"foreign","sourcePath":"elsewhere.md","sourceStatus":"Ready"}),
+            ItemContentKind::Text,
+            serde_json::json!({"projectId":"project-two","sourceNodeId":"mac-two","sourceId":"foreign","sourcePath":"elsewhere.md","sourceStatus":"Ready"}),
         ),
     ] {
         mutations.push(ItemMutation::Create {
             temp_id: temp.into(),
             kind,
+            types: match temp {
+                "project" | "other" => vec![DIRECTORY_TYPE.into(), "aster:project".into()],
+                "unrelated" => vec![DIRECTORY_TYPE.into()],
+                _ => vec!["aster:document".into(), "aster:published_document".into()],
+            },
             title: temp.into(),
             file: None,
             properties: serde_json::from_value(properties).unwrap(),
@@ -64,6 +73,8 @@ async fn fixture() -> (
             temp_id: format!("edge-{child}"),
             parent: ItemRef::Temp("project".into()),
             child: ItemRef::Temp(child.into()),
+            relation: DIRECTORY_RELATION.into(),
+            types: vec![],
             name: child.into(),
             properties: Default::default(),
             order: ItemOrderTarget::End,
@@ -86,21 +97,20 @@ async fn catalog_paginates_replicated_metadata_without_local_roots() {
     let (owner, catalog, ids) = fixture().await;
     let mut cursor = String::new();
     let mut projects = Vec::new();
-    let mut empty_filtered = false;
     loop {
         let page = catalog.projects(cursor, 1).await.unwrap();
         assert!(page.entries.len() <= 1);
-        empty_filtered |= page.entries.is_empty();
+        assert_eq!(
+            page.entries.len(),
+            1,
+            "types are filtered before pagination"
+        );
         projects.extend(page.entries);
         match page.next_cursor {
             Some(next) => cursor = next,
             None => break,
         }
     }
-    assert!(
-        empty_filtered,
-        "unrelated roots must not be fabricated into projects"
-    );
     assert_eq!(projects.len(), 2);
     let mut cursor = String::new();
     let mut sources = Vec::new();

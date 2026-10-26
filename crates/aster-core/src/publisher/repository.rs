@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::watch;
 use weft_core::{
     ConnectError,
-    items::{ApplyItems, ItemBodyKey, ItemKind, ItemMutation, ItemRef, ItemSpaceKey},
+    items::{ApplyItems, ItemBodyKey, ItemContentKind, ItemMutation, ItemRef, ItemSpaceKey},
     service::Owner,
 };
 
@@ -226,11 +226,14 @@ impl ProjectRepository {
                     expected_version: None,
                     mutations: vec![ItemMutation::Create {
                         temp_id: "project".into(),
-                        kind: ItemKind::Folder,
+                        kind: ItemContentKind::Metadata,
+                        types: vec![
+                            weft_core::items::DIRECTORY_TYPE.into(),
+                            "aster:project".into(),
+                        ],
                         title: row.title.clone(),
                         file: None,
                         properties: [
-                            ("asterType".into(), serde_json::json!("project")),
                             ("projectId".into(), serde_json::json!(row.id)),
                             ("executionNodeId".into(), serde_json::json!(row.node)),
                         ]

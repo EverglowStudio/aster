@@ -62,10 +62,17 @@ impl Loopback {
     }
 }
 
-fn create(temp: &str, kind: ItemKind, properties: serde_json::Value) -> ItemMutation {
+fn create(temp: &str, kind: ItemContentKind, properties: serde_json::Value) -> ItemMutation {
     ItemMutation::Create {
         temp_id: temp.into(),
         kind,
+        types: match kind {
+            ItemContentKind::Metadata => vec![DIRECTORY_TYPE.into()],
+            ItemContentKind::Text => {
+                vec!["aster:document".into(), "aster:published_document".into()]
+            }
+            _ => vec![],
+        },
         title: temp.into(),
         file: None,
         properties: serde_json::from_value(properties).unwrap(),
@@ -77,6 +84,8 @@ fn link(temp: &str, parent: ItemRef, child: ItemRef) -> ItemMutation {
         temp_id: temp.into(),
         parent,
         child,
+        relation: DIRECTORY_RELATION.into(),
+        types: vec![],
         name: temp.into(),
         properties: Default::default(),
         order: ItemOrderTarget::End,
@@ -84,7 +93,7 @@ fn link(temp: &str, parent: ItemRef, child: ItemRef) -> ItemMutation {
 }
 
 fn published(source: &str, path: &str) -> serde_json::Value {
-    serde_json::json!({"asterType":"publishedDocument","projectId":"project-one",
+    serde_json::json!({"projectId":"project-one",
         "sourceNodeId":"mac-one","sourceId":source,"sourcePath":path,"sourceStatus":"Ready"})
 }
 
@@ -98,12 +107,16 @@ async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_childr
     let space = rpc.catalog.space();
     let mut mutations = vec![create(
         "from",
-        ItemKind::Document,
+        ItemContentKind::Text,
         published("from", "docs/start.md"),
     )];
     for i in 0..PARENTS {
         let id = format!("parent-{i}");
-        mutations.push(create(&id, ItemKind::Folder, serde_json::json!({})));
+        mutations.push(create(
+            &id,
+            ItemContentKind::Metadata,
+            serde_json::json!({}),
+        ));
         mutations.push(link(
             &format!("parent-edge-{i}"),
             ItemRef::Temp(id),
@@ -143,12 +156,11 @@ async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_childr
     }
     assert_eq!(parents.len(), PARENTS);
     let project = parents.last().unwrap().item.id.clone();
-    let mut mutations = Vec::new();
-    for (key, value) in [
-        ("asterType", "project"),
-        ("projectId", "project-one"),
-        ("executionNodeId", "mac-one"),
-    ] {
+    let mut mutations = vec![ItemMutation::AddType {
+        item: ItemRef::Id(project.clone()),
+        type_id: "aster:project".into(),
+    }];
+    for (key, value) in [("projectId", "project-one"), ("executionNodeId", "mac-one")] {
         mutations.push(ItemMutation::SetProperty {
             item: ItemRef::Id(project.clone()),
             key: key.into(),
@@ -157,7 +169,11 @@ async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_childr
     }
     for i in 0..NOISE {
         let id = format!("noise-{i}");
-        mutations.push(create(&id, ItemKind::Folder, serde_json::json!({})));
+        mutations.push(create(
+            &id,
+            ItemContentKind::Metadata,
+            serde_json::json!({}),
+        ));
         mutations.push(link(
             &format!("noise-edge-{i}"),
             ItemRef::Id(project.clone()),
@@ -166,7 +182,7 @@ async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_childr
     }
     mutations.push(create(
         "target",
-        ItemKind::Document,
+        ItemContentKind::Text,
         published("target", "read me.md"),
     ));
     mutations.push(link(
@@ -185,7 +201,8 @@ async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_childr
         .unwrap()
         .created_items["target"]
         .clone();
-    let pages = PARENTS - 1 + (NOISE + 2).div_ceil(LIMIT as usize);
+    // All unrelated children are excluded in SQL before the first child page.
+    let pages = PARENTS;
     let mut after = String::new();
     for step in 0..pages {
         let before = rpc.completed_queries();
@@ -354,7 +371,9 @@ async fn link_cursor_is_replayable_query_scoped_and_invalidated_without_a_watch(
 async fn link_pagination_reports_not_found_only_after_the_last_filtered_child_page() {
     let (owner, catalog, ids) = fixture().await;
     let mut after = String::new();
-    for step in 0..5 {
+    // QueryItems excludes `foreign` before pagination. The four remaining rows
+    // are `from`, `target`, `history` (deselected), and `incomplete` (no source DTO).
+    for step in 0..4 {
         let page = catalog
             .resolve_document_link(
                 ids["from"].clone(),
@@ -365,12 +384,12 @@ async fn link_pagination_reports_not_found_only_after_the_last_filtered_child_pa
             .await
             .unwrap();
         assert!(page.entries.is_empty());
-        if step == 4 {
+        if step == 3 {
             assert!(page.next_cursor.is_none());
         } else {
             let next = page
                 .next_cursor
-                .expect("incomplete/deselected/foreign rows do not end the search");
+                .expect("matching child pages remain until the final incomplete source");
             assert_ne!(after, next);
             after = next;
         }

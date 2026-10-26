@@ -157,7 +157,7 @@ pub async fn freeze(
         .await)?;
     ensure(
         item.summary.alive
-            && item.summary.kind == ItemKind::Document
+            && item.summary.kind == ItemContentKind::Text
             && item.body_ref.as_deref() == Some(source.item_id.as_str()),
         "publisher_item_shape_invalid",
     )?;

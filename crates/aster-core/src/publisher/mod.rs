@@ -34,8 +34,8 @@ use tokio::{task::JoinHandle, time::Instant};
 use weft_core::{
     ConnectError,
     items::{
-        ApplyItems, EditItemBody, ItemBodyKey, ItemKind, ItemMutation, ItemOrderTarget, ItemRef,
-        SelectItemBody,
+        ApplyItems, EditItemBody, ItemBodyKey, ItemContentKind, ItemMutation, ItemOrderTarget,
+        ItemRef, SelectItemBody,
     },
     service::Owner,
 };
@@ -619,11 +619,11 @@ impl Publisher {
                     mutations: vec![
                         ItemMutation::Create {
                             temp_id: "document".into(),
-                            kind: ItemKind::Document,
+                            kind: ItemContentKind::Text,
+                            types: vec!["aster:document".into(), "aster:published_document".into()],
                             title: file_title(&row.initial_path),
                             file: None,
                             properties: [
-                                ("asterType".into(), serde_json::json!("publishedDocument")),
                                 ("projectId".into(), serde_json::json!(row.project_id)),
                                 ("sourceNodeId".into(), serde_json::json!(row.node)),
                                 ("sourceId".into(), serde_json::json!(row.id)),
@@ -634,6 +634,8 @@ impl Publisher {
                             temp_id: "project-source".into(),
                             parent: ItemRef::Id(project.item_id),
                             child: ItemRef::Temp("document".into()),
+                            relation: weft_core::items::DIRECTORY_RELATION.into(),
+                            types: vec![],
                             name: file_title(&row.initial_path),
                             properties: Default::default(),
                             order: ItemOrderTarget::End,

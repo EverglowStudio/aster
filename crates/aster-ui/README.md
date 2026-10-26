@@ -10,8 +10,9 @@ or second persistent command queue in this crate. Apple can use this crate and
 `ConversationUi::new(Client, workspace)` borrows a platform owner/connection and
 owns an independent view client. `conversations(after, limit)` and
 `turns(conversation, after, limit)` read small organization projections; turn rows
-use one `item_body_states` batch and never read a body. Empty filtered pages can
-have a next cursor. Follow it, and restart a live listing when `changes()` reports
+use one `item_body_states` batch and never read a body. Conversation types and
+turn types/contains relations are filtered by SQL before pagination. Follow the
+opaque continuation, and restart a live listing when `changes()` reports
 a different organization epoch/change head. A list is not a frozen transaction.
 
 `open_turn(item_id, select_body, limit)` opens a shared `TurnReader`. Select only
@@ -107,7 +108,7 @@ those calls. It neither owns nor closes the execution owner.
 | Live requests | 128; 4 MiB each, 16 MiB total; Connect response 24 MiB |
 
 `tests/conversation_views.rs` uses real SQLite and manifest/chunk/body replication
-for header-only lists, empty continuations, late bodies, ready raw prefixes,
+for header-only lists, type filtering before pagination, late bodies, ready raw prefixes,
 versioned entry pages, Unicode deltas, multiple subscribers and active lease
 release. `aster-runtime/tests/conversation_ui.rs` composes the production Connect
 service, execution owner owner and original protocol subprocess fixture. It checks duplicate
