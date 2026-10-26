@@ -113,6 +113,15 @@ def handle(message):
         item = {"id": "answer-" + turn["id"], "type": "agentMessage", "text": ""}
         turn["items"].append(item)
         notify("item/started", {"threadId": thread["id"], "turnId": turn["id"], "item": item})
+        if text in ("oversized-output", "invalid-output"):
+            # Every frame fits the real adapter limit. Only the aggregate body
+            # or its supplied content is rejected by the real domain reducer.
+            reply(message, {"turn": turn})
+            deltas = ["x" * (1024 * 1024)] * 5 if text == "oversized-output" else ["invalid\0text"]
+            for delta in deltas:
+                notify("item/agentMessage/delta", {"threadId": thread["id"], "turnId": turn["id"], "itemId": item["id"], "delta": delta})
+            save()
+            return
         if mode == "event-burst":
             # Admit the original RPC before the SQL consumer publishes this
             # larger-than-capacity burst. Its request deadline is unchanged.
@@ -205,6 +214,10 @@ def handle(message):
             waiting["control-terminal"] = [thread, turn, False]
             return
         reply(message, {})
+        if mode == "publication-no-terminal":
+            # The interrupt ACK alone cannot prove the external turn ended.
+            save()
+            return
         finish(thread, turn, "interrupted")
     elif method is None:
         waiting[message["id"]][2] = True

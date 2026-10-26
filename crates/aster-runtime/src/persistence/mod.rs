@@ -2,6 +2,7 @@
 //! Body publication is deliberately outside every transaction in this module.
 mod changes;
 mod entities;
+mod publication_failure;
 #[cfg(test)]
 mod tests;
 use crate::command::*;
@@ -988,7 +989,13 @@ impl Repository {
                         .is_some();
                     if let Some(status) = event.terminal_status {
                         command.status = status;
-                        command.failure = None;
+                        // A locally failed publication stays failed even when
+                        // its external turn later completes successfully.
+                        if command.failure.as_deref().map(decode).transpose()?
+                            != Some(CommandFailure::Publication)
+                        {
+                            command.failure = None;
+                        }
                         release(s, &mut command);
                         clear_active(tx, s, &command).await?;
                     }

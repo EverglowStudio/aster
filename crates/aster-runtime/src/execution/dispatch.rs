@@ -19,6 +19,9 @@ use crate::{
 
 type RpcResult<T> = std::result::Result<T, CallError>;
 pub(super) enum Completion {
+    PublicationInterrupt {
+        result: RpcResult<()>,
+    },
     Created {
         command: String,
         conversation: String,
@@ -456,6 +459,12 @@ impl Worker {
 
     pub async fn complete(&mut self, completion: Completion) -> Result<()> {
         match completion {
+            Completion::PublicationInterrupt { result } => {
+                // Neither an ACK nor a failed/ambiguous interrupt settles the
+                // Send. Its persisted Unknown remains until terminal readback
+                // or a matching turn/completed fact; never retry this call.
+                drop(result);
+            }
             Completion::Created {
                 command,
                 conversation,
@@ -479,15 +488,22 @@ impl Worker {
                 result,
             } => match result {
                 Ok(response) => {
-                    if self
+                    let fact = self
                         .repository
                         .get(&command)
                         .await?
                         .as_ref()
                         .map(receipt)
                         .transpose()?
-                        .is_some_and(|r| r.status.terminal())
-                    {
+                        .ok_or_else(schema)?;
+                    if fact.status.terminal() {
+                        return Ok(());
+                    }
+                    if fact.failure == Some(CommandFailure::Publication) {
+                        if fact.turn_id.as_deref() != Some(&response.turn.id) {
+                            return Err(conflict());
+                        }
+                        self.readback_turn(&conversation, response.turn).await?;
                         return Ok(());
                     }
                     let session = self
@@ -636,6 +652,17 @@ impl Worker {
     }
 
     async fn failed(&mut self, command: &str, error: CallError, release: bool) -> Result<()> {
+        if self
+            .repository
+            .get(command)
+            .await?
+            .as_ref()
+            .map(receipt)
+            .transpose()?
+            .is_some_and(|fact| fact.failure == Some(CommandFailure::Publication))
+        {
+            return Ok(());
+        }
         let (status, failure) = match error.outcome {
             Outcome::NotSent => (CommandStatus::Failed, CommandFailure::NotSent),
             Outcome::Rejected => (CommandStatus::Failed, CommandFailure::Rejected),

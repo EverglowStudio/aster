@@ -133,9 +133,22 @@ content, paths, answers, diagnostics or credentials.
 | Document references per Send | 32 |
 
 Existing conversation record body/event limits and Codex adapter 4 MiB frames / 16 MiB queues also apply.
-Exceeding a bound fails explicitly; it does not drop a terminal event and claim
-success. An outbox publication failure stops execution and remains recoverable
-as the saved intent; no unbounded retry loop is introduced.
+Exceeding a bound fails explicitly. Known content/validation and body-capacity
+rejections settle only that turn's publication. The last acknowledged body is
+preserved; a bounded failed-body event replaces its rejected outbox suffix in the
+same transaction that records `CommandFailure::Publication`. Running bodies
+reserve space inside the unchanged tree/text budgets for this failure event and
+its publication cursor. Storage, schema, identity, sequence and uncertain write
+failures still stop execution and retain the original recovery intent.
+
+The local failed body does not prove that external work stopped. The original
+Send stays `OutcomeUnknown` with `Publication` until a matching terminal source
+fact or public readback is observed, at which point it becomes `Failed` and
+releases its active slot. A single owned interrupt may be sent after persisting
+the failure; its RPC result alone cannot settle the Send, and reopen never
+retries it. Other conversations and document services remain available. Failure
+publication itself must succeed or propagate to supervision; there is no retry
+loop or exception swallowing.
 
 ## Durable publication contract
 

@@ -560,3 +560,62 @@ async fn whole_body_projection_capacity_rejects_the_batch_without_a_prefix() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn running_body_reserves_a_durable_failure_without_losing_acknowledged_text() {
+    let f = Fixture::open("sqlite::memory:").await;
+    let first = upsert(
+        1,
+        &"x".repeat(MAX_ITEM_BODY_BYTES - 4096),
+        TurnStatus::Running,
+    );
+    f.repo
+        .publish_events(&f.key().item_id, &[first])
+        .await
+        .unwrap();
+    let before = f.client.item_body_get(f.key().clone()).await.unwrap();
+    let (_, used) = tree_budget(before.structured.as_ref().unwrap());
+    // The next content plus its own short ID/digest fits; it leaves too little
+    // for a bounded failure's receipt and possible multi-command seal cursor.
+    let near_full = delta(2, &"x".repeat(MAX_ITEM_BODY_BYTES - used - 192));
+    assert!(matches!(
+        f.repo.publish_events(&f.key().item_id, &[near_full]).await,
+        Err(ConversationError::Capacity)
+    ));
+    assert_eq!(
+        f.client.item_body_get(f.key().clone()).await.unwrap(),
+        before
+    );
+    let failure = SourceEvent {
+        event_id: "aster.failure:2".into(),
+        source: source(),
+        sequence: 2,
+        changes: vec![TurnChange::Finish {
+            status: TurnStatus::Failed,
+            error: Some("ResourceExhausted".into()),
+        }],
+    };
+    f.repo
+        .publish_events(&f.key().item_id, std::slice::from_ref(&failure))
+        .await
+        .unwrap();
+    let after = f.repo.read_turn(&f.key().item_id).await.unwrap();
+    let body = ready(&after);
+    assert_eq!(body.status, TurnStatus::Failed);
+    assert_eq!(body.error.as_deref(), Some("ResourceExhausted"));
+    assert_eq!(
+        body.entries[0].blocks[0].content,
+        BlockContent::Text {
+            text: "x".repeat(MAX_ITEM_BODY_BYTES - 4096)
+        }
+    );
+    assert_eq!(
+        f.repo
+            .publish_events(&f.key().item_id, &[failure])
+            .await
+            .unwrap()
+            .snapshot,
+        after
+    );
+    f.owner.close().await.unwrap();
+}

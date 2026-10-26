@@ -65,8 +65,18 @@ cursor and publication markers share each existing body transaction. Large
 events still resume through the original durable pending-event cursor; earlier
 successful commands are not described as an atomic multi-command transaction.
 The runtime continues to stage original events before publication and ACK the
-original outbox rows only afterward. No schema, queue, retry policy or deadline
-in the execution runtime changes with this body layout.
+original outbox rows only afterward. Running-body validation reserves space under
+the same limits for one bounded failure receipt, diagnostic and publication
+cursor. The cursor is checked against the unsealed Running entries, including
+its largest entry index; the final receipt and diagnostic are checked separately.
+An oversized candidate still fails before any prefix writes; the saved
+content can subsequently be sealed as Failed without deleting acknowledged text.
+The body schema and publication command limits remain unchanged.
+
+Metadata and body decoding distinguish invalid persisted data from validation of
+new caller input. A stored validation failure is `DataLoss` with the original
+domain error retained as its source; preparation cannot turn it into an input
+rejection or discard its durable intent.
 
 Direct contracts in `tests/support/receipt_segments.rs` cover the actual
 4070-plus-32 boundary, unchanged sealed receipts, full identity/digest replay

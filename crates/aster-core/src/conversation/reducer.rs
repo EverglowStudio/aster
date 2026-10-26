@@ -47,6 +47,9 @@ pub fn prepare_events(
         .encode(record)
         .validate()
         .map_err(structure_error)?;
+    if !final_body.projection.status.is_terminal() {
+        validate_failure_reserve(record, &mut final_body)?;
+    }
     let mut plan = reduce_events(record, &mut body, events, true)?;
     if plan.mutations.is_empty() && !plan.has_more {
         return Ok(PreparedEvents {
@@ -91,6 +94,50 @@ pub fn prepare_events(
         duplicate_events: plan.duplicates,
         has_more: plan.has_more,
     })
+}
+
+/// A running body must still fit one bounded failure receipt and diagnostic.
+/// Reserve against the same tree/text limits instead of raising those limits
+/// or deleting already acknowledged content when the next event is rejected.
+fn validate_failure_reserve(record: &TurnRecord, body: &mut Body) -> ConversationResult<()> {
+    let mut suffix = body.projection.next_sequence;
+    let event_id = loop {
+        let id = format!("failure-reserve:{suffix:0112}");
+        if !body.events.contains_key(&id) {
+            break id;
+        }
+        suffix = suffix.checked_add(1).ok_or(ConversationError::Capacity)?;
+    };
+    let event = SourceEvent {
+        event_id,
+        source: record
+            .source
+            .clone()
+            .ok_or(ConversationError::WrongSource)?,
+        sequence: body.projection.next_sequence,
+        changes: vec![TurnChange::Finish {
+            status: TurnStatus::Failed,
+            error: Some("x".repeat(64)),
+        }],
+    };
+    body.pending_event = Some(PendingEvent {
+        event_id: event.event_id.clone(),
+        receipt: EventReceipt {
+            sequence: event.sequence,
+            digest: digest(&event)?,
+        },
+        next_change: 0,
+        next_entry: body.projection.entries.len(),
+    });
+    // The cursor is persisted while entries are still being sealed. Failed
+    // statuses are shorter than Running, so the unsealed body plus this cursor
+    // bounds every intermediate command, including a seal split by mutations.
+    // Use the largest entry index to bound its serialized cursor size as well.
+    body.encode(record).validate().map_err(structure_error)?;
+    body.pending_event = None;
+    reduce_events(record, body, &[event], false)?;
+    // The final command drops the cursor and adds the receipt and diagnostic.
+    body.encode(record).validate().map_err(structure_error)
 }
 
 #[derive(Default)]

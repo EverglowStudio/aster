@@ -64,7 +64,14 @@ impl fmt::Display for ConversationError {
     }
 }
 
-impl std::error::Error for ConversationError {}
+impl std::error::Error for ConversationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Platform(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 impl From<ConnectError> for ConversationError {
     fn from(value: ConnectError) -> Self {
         Self::Platform(value)
@@ -72,6 +79,22 @@ impl From<ConnectError> for ConversationError {
 }
 
 pub type ConversationResult<T> = Result<T, ConversationError>;
+
+/// Retain the original validation failure at the persisted-data boundary.
+/// Schema and incomplete publication errors already have distinct semantics.
+pub(super) fn stored_validation(error: ConversationError) -> ConversationError {
+    match error {
+        ConversationError::Invalid(_)
+        | ConversationError::Capacity
+        | ConversationError::Conflict => ConversationError::Platform(
+            ConnectError::data_loss(format!(
+                "stored conversation data failed validation: {error}"
+            ))
+            .with_source(error),
+        ),
+        error => error,
+    }
+}
 
 pub(super) fn id(value: &str) -> ConversationResult<()> {
     if value.is_empty() || value.len() > 128 || value.contains('\0') {

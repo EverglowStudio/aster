@@ -159,10 +159,10 @@ impl Conversations {
         if metadata.schema_version != CONVERSATION_SCHEMA_VERSION {
             return Err(ConversationError::Schema);
         }
-        id(&metadata.conversation_id)?;
-        id(&metadata.execution_node_id)?;
+        id(&metadata.conversation_id).map_err(stored_validation)?;
+        id(&metadata.execution_node_id).map_err(stored_validation)?;
         if let Some(cause) = &metadata.cause_item_id {
-            id(cause)?;
+            id(cause).map_err(stored_validation)?;
         }
         match (metadata.role, &metadata.source) {
             (TurnRole::User, None) if metadata.input_digest.as_deref().is_some_and(is_digest) => {}
@@ -170,8 +170,8 @@ impl Conversations {
                 if metadata.input_digest.is_some() {
                     return Err(ConversationError::Schema);
                 }
-                id(&source.thread_id)?;
-                id(&source.turn_id)?;
+                id(&source.thread_id).map_err(stored_validation)?;
+                id(&source.turn_id).map_err(stored_validation)?;
             }
             _ => return Err(ConversationError::Schema),
         }
@@ -432,8 +432,8 @@ impl Conversations {
         if metadata.schema_version != CONVERSATION_SCHEMA_VERSION {
             return Err(ConversationError::Schema);
         }
-        id(&metadata.project_id)?;
-        id(&metadata.execution_node_id)?;
+        id(&metadata.project_id).map_err(stored_validation)?;
+        id(&metadata.execution_node_id).map_err(stored_validation)?;
         Ok(Conversation {
             space: self.space.clone(),
             item_id: item.summary.id,

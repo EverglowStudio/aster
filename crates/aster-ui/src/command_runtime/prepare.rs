@@ -3,13 +3,89 @@ use aster_client::{
     execution::command::{Command, CommandEnvelope, CommandPayload, InputReference},
     outgoing::{OutboxLoad, Preparation},
 };
+use aster_core::conversation::{ConversationError, ConversationResult};
 use std::collections::btree_map::Entry;
+use weft_core::ErrorCode;
 
 pub(super) async fn finish(
     inner: &worker::Inner,
     id: String,
     preparation: Preparation,
 ) -> Result<()> {
+    let envelope = match build(inner, &id, preparation).await {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            if let Some(code) = rejection(&error) {
+                inner
+                    .store
+                    .fail_prepare(&id, code)
+                    .await
+                    .map_err(UiError::write)?;
+                inner.changed();
+                return Ok(());
+            }
+            return Err(crate::commands::preparation_write(error));
+        }
+    };
+    match inner.store.finish_prepare(envelope).await {
+        Ok(_) => inner.changed(),
+        Err(error) => {
+            // A withdrawal committed while core was preparing wins.
+            let withdrawn = inner
+                .store
+                .query(&id)
+                .await?
+                .is_some_and(|entry| entry.withdraw_requested);
+            if error.code == ErrorCode::FailedPrecondition && withdrawn {
+                return Ok(());
+            }
+            // Only the envelope budget is a local rejection here. A schema or
+            // identity failure in the outbox is a supervision failure.
+            if error.code == ErrorCode::ResourceExhausted {
+                inner
+                    .store
+                    .fail_prepare(&id, error.code)
+                    .await
+                    .map_err(UiError::write)?;
+                inner.changed();
+            } else {
+                return Err(UiError::write(error));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rejection(error: &ConversationError) -> Option<ErrorCode> {
+    match error {
+        // Core turns failed validation of persisted metadata/body into DataLoss
+        // with the original source. Only operation validation reaches this arm.
+        ConversationError::Invalid(_) => Some(ErrorCode::InvalidArgument),
+        ConversationError::Capacity => Some(ErrorCode::ResourceExhausted),
+        ConversationError::WrongWriter => Some(ErrorCode::PermissionDenied),
+        ConversationError::Conflict => Some(ErrorCode::Aborted),
+        ConversationError::Platform(error)
+            if matches!(
+                error.code,
+                ErrorCode::InvalidArgument
+                    | ErrorCode::ResourceExhausted
+                    | ErrorCode::NotFound
+                    | ErrorCode::PermissionDenied
+                    | ErrorCode::AlreadyExists
+                    | ErrorCode::Aborted
+            ) =>
+        {
+            Some(error.code)
+        }
+        _ => None,
+    }
+}
+
+async fn build(
+    inner: &worker::Inner,
+    id: &str,
+    preparation: Preparation,
+) -> ConversationResult<CommandEnvelope> {
     // Only the serial worker prepares bodies. Recovery replays the original
     // persisted arguments with core's original idempotency key.
     let payload = match preparation {
@@ -20,9 +96,8 @@ pub(super) async fn finish(
         } => {
             let value = inner
                 .conversations
-                .create_conversation(&id, title, project_id, inner.target.node_id.clone())
-                .await
-                .map_err(crate::commands::preparation_write)?;
+                .create_conversation(id, title, project_id, inner.target.node_id.clone())
+                .await?;
             CommandPayload {
                 conversation_id: value.conversation.item_id,
                 command: Command::CreateTask { model },
@@ -34,7 +109,7 @@ pub(super) async fn finish(
             text,
             document_ids,
         } => {
-            let input = input(inner, &id, &conversation_id, cause_item_id, text).await?;
+            let input = input(inner, id, &conversation_id, cause_item_id, text).await?;
             CommandPayload {
                 conversation_id,
                 command: Command::Send {
@@ -49,35 +124,19 @@ pub(super) async fn finish(
             text,
             target,
         } => {
-            let input = input(inner, &id, &conversation_id, cause_item_id, text).await?;
+            let input = input(inner, id, &conversation_id, cause_item_id, text).await?;
             CommandPayload {
                 conversation_id,
                 command: Command::Steer { input, target },
             }
         }
     };
-    let envelope = CommandEnvelope::new(
+    Ok(CommandEnvelope::new(
         inner.target.workspace_id.clone(),
         inner.target.node_id.clone(),
-        id.clone(),
+        id.into(),
         payload,
-    )?;
-    match inner.store.finish_prepare(envelope).await {
-        Ok(_) => inner.changed(),
-        Err(error) => {
-            // A withdrawal committed while core was preparing wins. No late
-            // envelope may resurrect it or invent a digest for its tombstone.
-            let withdrawn = inner
-                .store
-                .query(&id)
-                .await?
-                .is_some_and(|entry| entry.withdraw_requested);
-            if error.code != weft_core::ErrorCode::FailedPrecondition || !withdrawn {
-                return Err(UiError::write(error));
-            }
-        }
-    }
-    Ok(())
+    )?)
 }
 
 async fn input(
@@ -86,23 +145,15 @@ async fn input(
     conversation_id: &str,
     cause_item_id: Option<String>,
     text: String,
-) -> Result<InputReference> {
-    let conversation = inner
-        .conversations
-        .conversation(conversation_id)
-        .await
-        .map_err(crate::domain)?;
+) -> ConversationResult<InputReference> {
+    let conversation = inner.conversations.conversation(conversation_id).await?;
     if conversation.execution_node_id != inner.target.node_id {
-        return Err(UiError::new(
-            "PermissionDenied",
-            "conversation execution node mismatch",
-        ));
+        return Err(ConversationError::WrongWriter);
     }
     let value = inner
         .conversations
         .submit_input(id, conversation_id, cause_item_id, text)
-        .await
-        .map_err(crate::commands::preparation_write)?;
+        .await?;
     Ok(InputReference {
         item_id: value.turn.snapshot.record.key.item_id,
         version: value.turn.snapshot.state.applied_version,

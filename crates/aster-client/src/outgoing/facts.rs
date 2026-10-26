@@ -89,7 +89,14 @@ pub(super) fn snapshot(row: &record::Model) -> Result<OutboxEntry> {
         state.error = Some(if state.delivery == DeliveryState::InputNotReady {
             crate::execution::input_not_ready()
         } else {
-            ConnectError::new(decode(code)?, "outgoing transport attempt failed")
+            ConnectError::new(
+                decode(code)?,
+                if state.delivery == DeliveryState::Failed && state.digest.is_none() {
+                    "outgoing preparation failed"
+                } else {
+                    "outgoing transport attempt failed"
+                },
+            )
         });
     }
     if state.delivery == DeliveryState::Attempted {
@@ -143,7 +150,10 @@ fn update_pending(row: &mut record::Model) -> Result<()> {
     row.pending = withdrawal_pending
         || match &state.owner {
             Some(owner) => !owner.status.terminal() || owner.publication_pending,
-            None => !state.withdraw_requested || state.digest.is_some(),
+            None => {
+                state.delivery != DeliveryState::Failed
+                    && (!state.withdraw_requested || state.digest.is_some())
+            }
         };
     Ok(())
 }

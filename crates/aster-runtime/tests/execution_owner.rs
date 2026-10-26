@@ -2,6 +2,8 @@
 
 #[path = "support/execution_batching.rs"]
 mod execution_batching;
+#[path = "support/execution_failures.rs"]
+mod execution_failures;
 #[path = "support/execution_observation.rs"]
 mod execution_observation;
 #[path = "support/execution_receipt_segments.rs"]

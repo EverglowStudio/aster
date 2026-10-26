@@ -128,6 +128,54 @@ pub(super) fn from_stored(text: &str) -> Result<Preparation> {
 }
 
 impl OutgoingStore {
+    /// Settle a definite local preparation rejection, without inventing a
+    /// transport identity or remote result. Storage/uncertain errors must not
+    /// enter this path. The original preparation digest still fences replays.
+    pub async fn fail_prepare(
+        &self,
+        command_id: &str,
+        code: weft_core::ErrorCode,
+    ) -> Result<OutboxEntry> {
+        use weft_core::ErrorCode;
+        if !matches!(
+            code,
+            ErrorCode::InvalidArgument
+                | ErrorCode::ResourceExhausted
+                | ErrorCode::NotFound
+                | ErrorCode::PermissionDenied
+                | ErrorCode::AlreadyExists
+                | ErrorCode::Aborted
+        ) {
+            return Err(invalid("preparation failure"));
+        }
+        identifier(command_id)?;
+        let id = key(&self.workspace, command_id);
+        self.write(move |tx, meta| {
+            Box::pin(async move {
+                let mut row = sql!(record::Entity::find_by_id(&id).one(tx))
+                    .map_err(database)?
+                    .ok_or_else(missing)?;
+                if row.withdrawal_requested
+                    || decode::<DeliveryState>(&row.delivery)? == DeliveryState::Failed
+                {
+                    return snapshot(&row);
+                }
+                if decode::<PayloadAvailability>(&row.payload_state)?
+                    != PayloadAvailability::Preparing
+                    || row.digest.is_some()
+                {
+                    return Err(conflict());
+                }
+                release(tx, meta, &mut row).await?;
+                row.delivery = json(&DeliveryState::Failed)?;
+                row.error_code = Some(json(&code)?);
+                row.pending = false;
+                save(tx, meta, row).await
+            })
+        })
+        .await
+    }
+
     /// Commit these exact arguments before invoking any conversation/body write.
     /// Exact replays return the existing state, including withdrawal intent.
     pub async fn begin_prepare(

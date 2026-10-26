@@ -126,6 +126,58 @@ fn ready(snapshot: &TurnSnapshot) -> &TurnProjection {
     }
 }
 
+#[tokio::test]
+async fn stored_body_validation_is_not_an_input_rejection() {
+    let f = Fixture::open("sqlite::memory:").await;
+    let key = f.input.turn.snapshot.record.key.clone();
+    let raw = f.client.item_body_get(key.clone()).await.unwrap();
+    let corrupted = f
+        .client
+        .item_body_mutate(MutateItemBody {
+            key: key.clone(),
+            command_id: "invalid-stored-block".into(),
+            expected_version: Some(raw.state.applied_version),
+            mutations: vec![ItemBodyMutation::MapSet {
+                path: vec![
+                    ItemBodyPathSegment::Key("entries".into()),
+                    ItemBodyPathSegment::Index(0),
+                    ItemBodyPathSegment::Key("blocks".into()),
+                    ItemBodyPathSegment::Index(0),
+                ],
+                key: "block_id".into(),
+                value: ItemBodyValue::Text(String::new()),
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(corrupted.receipt.durable && corrupted.receipt.applied);
+    // Both an ordinary read and the original preparation replay retain the
+    // storage failure, instead of classifying it as new invalid input.
+    for error in [
+        f.repo.read_turn(&key.item_id).await.unwrap_err(),
+        f.repo
+            .submit_input("input", &f.conversation.item_id, None, "解释🙂".into())
+            .await
+            .unwrap_err(),
+    ] {
+        let ConversationError::Platform(error) = error else {
+            panic!("stored validation failure");
+        };
+        assert_eq!(error.code, weft_core::ErrorCode::DataLoss);
+        assert!(matches!(
+            std::error::Error::source(&error)
+                .unwrap()
+                .downcast_ref::<ConversationError>(),
+            Some(ConversationError::Invalid("identifier"))
+        ));
+    }
+    assert_eq!(
+        f.client.item_body_get(key).await.unwrap(),
+        corrupted.snapshot
+    );
+    f.owner.close().await.unwrap();
+}
+
 fn answer(snapshot: &TurnSnapshot) -> &str {
     match &ready(snapshot).entries[0].blocks[0].content {
         BlockContent::Text { text } => text,

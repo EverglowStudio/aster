@@ -341,6 +341,7 @@ pub(super) fn conversation_error(error: ConversationError) -> ConnectError {
     match error {
         ConversationError::Platform(error) => error,
         ConversationError::Capacity => capacity(),
+        ConversationError::Invalid(_) | ConversationError::Terminal => invalid("turn content"),
         ConversationError::Preparing | ConversationError::NotReady(_) => {
             ConnectError::failed_precondition("execution body is not ready")
         }

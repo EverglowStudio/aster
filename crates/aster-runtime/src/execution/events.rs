@@ -7,6 +7,7 @@ use weft_core::ConnectError;
 
 use super::{
     MAX_LIVE_REQUEST_BYTES, MAX_LIVE_REQUESTS, PendingRequest,
+    publication_failure::rejection,
     worker::{LiveRequest, Worker, conversation_error, request_size},
 };
 use crate::{
@@ -102,9 +103,15 @@ impl Worker {
                 }
                 Ok(false) => self.flush_appends().await?,
                 Err(error) => {
-                    // Keep accepted predecessors owned by finish, together with
-                    // the original typed failure from this notification.
-                    return Err(error);
+                    let session = batch.session.clone();
+                    let reason = match error.code {
+                        weft_core::ErrorCode::ResourceExhausted => "ResourceExhausted",
+                        weft_core::ErrorCode::InvalidArgument => "InvalidArgument",
+                        _ => return Err(error),
+                    };
+                    self.flush_appends().await?;
+                    self.fail_output(&session, reason, false).await?;
+                    return self.publish_pending().await;
                 }
             }
         }
@@ -119,15 +126,28 @@ impl Worker {
                 else {
                     return Ok(());
                 };
+                if self.publication_failed(&session).await? {
+                    return Ok(());
+                }
                 if self.request_index(token).is_some() {
                     return Ok(());
                 }
-                let bytes = request_size(request)?;
+                let bytes = match request_size(request) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.code == weft_core::ErrorCode::ResourceExhausted => {
+                        self.fail_output(&session, "ResourceExhausted", false)
+                            .await?;
+                        return self.publish_pending().await;
+                    }
+                    Err(error) => return Err(error),
+                };
                 if self.requests.len() >= MAX_LIVE_REQUESTS
                     || self.requests.iter().map(|r| r.bytes).sum::<usize>() + bytes
                         > MAX_LIVE_REQUEST_BYTES
                 {
-                    return Err(capacity());
+                    self.fail_output(&session, "ResourceExhausted", false)
+                        .await?;
+                    return self.publish_pending().await;
                 }
                 let kind = match request.as_ref() {
                     ServerRequest::CommandApproval(_) => "command",
@@ -135,9 +155,18 @@ impl Worker {
                     ServerRequest::PermissionsApproval(_) => "permissions",
                     ServerRequest::UserInput(_) => "input",
                 };
-                self.repository
+                if let Err(error) = self
+                    .repository
                     .request(&session.conversation_id, token, kind)
-                    .await?;
+                    .await
+                {
+                    if error.code != weft_core::ErrorCode::ResourceExhausted {
+                        return Err(error);
+                    }
+                    self.fail_output(&session, "ResourceExhausted", false)
+                        .await?;
+                    return self.publish_pending().await;
+                }
                 if let Some(command) = &session.active_command {
                     self.repository
                         .status(command, CommandStatus::WaitingForUser, None, false)
@@ -199,6 +228,12 @@ impl Worker {
         let Some(session) = self.source_session(thread, turn).await? else {
             return Ok(());
         };
+        if self.publication_failed(&session).await? {
+            if terminal_status(&event).is_some() {
+                self.output_terminal(&session).await?;
+            }
+            return Ok(());
+        }
         if let Notification::Error(error) = notification {
             if !error.will_retry
                 && let Some(command) = &session.active_command
@@ -327,17 +362,24 @@ impl Worker {
         if current.status.is_terminal() {
             return Ok(());
         }
-        let Some(mut source) = normalize_event(record, &current, current.next_sequence, event)
-            .map_err(conversation_error)?
-        else {
-            return Ok(());
+        let terminal = terminal_status(event);
+        let mut session = session.clone();
+        session.assistant_item_id = Some(record.key.item_id.clone());
+        let mut source = match normalize_event(record, &current, current.next_sequence, event) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                let Some(reason) = rejection(&error) else {
+                    return Err(conversation_error(error));
+                };
+                self.fail_output(&session, reason, terminal.is_some())
+                    .await?;
+                return self.publish_pending().await;
+            }
         };
         if readback {
             source.event_id = format!("readback:{}", uuid::Uuid::new_v4());
         }
-        let terminal = terminal_status(event);
-        let mut session = session.clone();
-        session.assistant_item_id = Some(record.key.item_id.clone());
         if !readback && append_only(&source) {
             let mut batch = AppendBatch {
                 session,
@@ -346,15 +388,34 @@ impl Worker {
                 events: Vec::new(),
                 bytes: 0,
             };
-            if batch.accepts(event) && batch.push(source.clone())? {
-                self.append_batch = Some(batch);
-                return Ok(());
+            if batch.accepts(event) {
+                match batch.push(source.clone()) {
+                    Ok(true) => {
+                        self.append_batch = Some(batch);
+                        return Ok(());
+                    }
+                    Ok(false) => {}
+                    Err(error) if error.code == weft_core::ErrorCode::ResourceExhausted => {
+                        self.fail_output(&batch.session, "ResourceExhausted", false)
+                            .await?;
+                        return self.publish_pending().await;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             session = batch.session;
         }
-        self.repository
+        if let Err(error) = self
+            .repository
             .stage_event(&session, &source, terminal)
-            .await?;
+            .await
+        {
+            if error.code != weft_core::ErrorCode::ResourceExhausted {
+                return Err(error);
+            }
+            self.fail_output(&session, "ResourceExhausted", terminal.is_some())
+                .await?;
+        }
         self.publish_pending().await
     }
 
@@ -363,9 +424,18 @@ impl Worker {
             // Retain the exact normalized events until the stage transaction
             // succeeds. On failure, owned finish retries these same identities;
             // once staged, the existing durable outbox owns every replay.
-            self.repository
+            if let Err(error) = self
+                .repository
                 .stage_events(&batch.session, &batch.events, None)
-                .await?;
+                .await
+            {
+                if error.code != weft_core::ErrorCode::ResourceExhausted {
+                    return Err(error);
+                }
+                let session = batch.session.clone();
+                self.fail_output(&session, "ResourceExhausted", false)
+                    .await?;
+            }
             self.append_batch = None;
             self.publish_pending().await?;
         }
@@ -375,7 +445,8 @@ impl Worker {
     pub async fn publish_pending(&mut self) -> Result<()> {
         // SQL pages retain the original outbox count/byte limits. Only adjacent
         // appends for the same source share a bounded body publication and ACK.
-        for _ in 0..MAX_PUBLICATIONS {
+        // Each original intent may additionally require one failure intent.
+        for _ in 0..MAX_PUBLICATIONS * 2 {
             let intents = self.repository.publications().await?;
             let Some(intent) = intents.first() else {
                 return Ok(());
@@ -409,10 +480,28 @@ impl Worker {
                     ids.push(next.id.clone());
                 }
             }
-            self.conversations
+            if let Err(error) = self
+                .conversations
                 .publish_events(&intent.item_id, &sources)
                 .await
-                .map_err(conversation_error)?;
+            {
+                let Some(reason) = rejection(&error) else {
+                    return Err(conversation_error(error));
+                };
+                let session = self
+                    .repository
+                    .session(&intent.conversation_id)
+                    .await?
+                    .ok_or_else(schema)?;
+                // The fallback must itself publish successfully. Corruption or
+                // insufficient reserved space must remain a supervision error.
+                if self.publication_failed(&session).await? {
+                    return Err(conversation_error(error));
+                }
+                self.fail_output(&session, reason, intent.terminal_status.is_some())
+                    .await?;
+                continue;
+            }
             if ids.len() == 1 {
                 self.repository.published(&ids[0]).await?;
             } else {
@@ -436,6 +525,22 @@ impl Worker {
         }
         if !self.repository.publications().await?.is_empty() {
             return Err(capacity());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn resolve_turn_requests(&mut self, session: &session::Model) -> Result<()> {
+        let tokens: Vec<_> = self
+            .requests
+            .iter()
+            .filter(|request| {
+                Some(&request.view.token.thread_id) == session.thread_id.as_ref()
+                    && Some(&request.view.token.turn_id) == session.turn_id.as_ref()
+            })
+            .map(|request| request.view.token.clone())
+            .collect();
+        for token in tokens {
+            self.resolved(&token).await?;
         }
         Ok(())
     }
@@ -475,10 +580,11 @@ impl Worker {
             .iter()
             .any(|r| !r.resolved && r.view.conversation_id == conversation)
             && let Some(session) = self.repository.session(&conversation).await?
-            && let Some(command) = session.active_command
+            && let Some(command) = &session.active_command
+            && !self.publication_failed(&session).await?
         {
             self.repository
-                .status(&command, CommandStatus::Running, None, false)
+                .status(command, CommandStatus::Running, None, false)
                 .await?;
         }
         Ok(())
@@ -520,6 +626,9 @@ impl Worker {
         if receipt(&command)?.status.terminal() {
             return Ok(());
         }
+        if self.failed_readback(&session, turn.status).await? {
+            return Ok(());
+        }
         let record = self.ensure_assistant(&session).await?;
         let thread_id = session.thread_id.clone().ok_or_else(schema)?;
         if turn.status == TurnStatus::InProgress {
@@ -535,6 +644,9 @@ impl Worker {
                     }),
                 };
                 self.publish_event(&session, &record, &event, true).await?;
+                if self.publication_failed(&session).await? {
+                    return Ok(());
+                }
             }
             self.repository
                 .bind_turn(conversation, turn.id, self.codex.generation())

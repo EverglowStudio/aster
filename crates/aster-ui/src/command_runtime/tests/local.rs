@@ -256,3 +256,128 @@ async fn a_fixed_target_cannot_read_or_withdraw_another_targets_local_command() 
     mobile.close().await;
     mac.close().await;
 }
+
+#[tokio::test]
+async fn rejected_preparations_settle_and_allow_later_commands_across_reopen() {
+    let mac = Mac::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mobile = Mobile::open(directory.path(), &mac).await;
+    mobile
+        .actions
+        .create_task("task".into(), "Local".into(), mac.project.clone(), None)
+        .await
+        .unwrap();
+    let task = prepared(&mobile, "task").await;
+    let conversation = task.payload.conversation_id;
+    // These fit the outgoing preparation budget but fail the real core's
+    // structured content validation, including aggregate metadata overhead.
+    for (id, text, code) in [
+        (
+            "invalid",
+            "bad\0input".into(),
+            weft_core::ErrorCode::InvalidArgument,
+        ),
+        (
+            "capacity",
+            "x".repeat(weft_core::items::MAX_ITEM_BODY_BYTES),
+            weft_core::ErrorCode::ResourceExhausted,
+        ),
+    ] {
+        mobile
+            .actions
+            .send(id.into(), conversation.clone(), None, text, vec![])
+            .await
+            .unwrap();
+        let failed = entry(&mobile.actions, id, |entry| {
+            entry.delivery == DeliveryState::Failed
+        })
+        .await;
+        assert_eq!(failed.error.as_ref().unwrap().code, code);
+        assert_eq!(failed.payload, PayloadAvailability::Released);
+        assert!(failed.identity().is_none() && failed.owner.is_none() && failed.relay.is_none());
+    }
+    mobile
+        .actions
+        .send(
+            "missing".into(),
+            "74abf84a-d84f-46f3-9d1c-caf402329317".into(),
+            None,
+            "question".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    let missing = entry(&mobile.actions, "missing", |entry| {
+        entry.delivery == DeliveryState::Failed
+    })
+    .await;
+    assert_eq!(missing.error.unwrap().code, weft_core::ErrorCode::NotFound);
+    mobile
+        .actions
+        .send(
+            "healthy".into(),
+            conversation.clone(),
+            None,
+            "original".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    let healthy = prepared(&mobile, "healthy").await.to_relay().unwrap();
+    assert!(!mobile.runtime.snapshot().closed && mobile.runtime.snapshot().failure.is_none());
+    let withdrawn = mobile.actions.withdraw("invalid".into()).await.unwrap();
+    assert!(withdrawn.withdraw_requested && withdrawn.withdrawal.is_none());
+    assert_eq!(withdrawn.delivery, DeliveryState::Failed);
+    mobile.close().await;
+
+    let reopened = Mobile::open(directory.path(), &mac).await;
+    assert_eq!(
+        prepared(&reopened, "healthy").await.to_relay().unwrap(),
+        healthy
+    );
+    for id in ["invalid", "capacity", "missing"] {
+        let failed = reopened.actions.query(id.into()).await.unwrap().unwrap();
+        assert_eq!(failed.delivery, DeliveryState::Failed);
+        assert_eq!(failed.payload, PayloadAvailability::Released);
+        assert!(
+            !reopened
+                .runtime
+                .inner
+                .store
+                .pending_page(0, 64)
+                .await
+                .unwrap()
+                .entries
+                .iter()
+                .any(|entry| entry.command_id == id)
+        );
+    }
+    // Exact re-admission cannot revive the released preparation.
+    let replay = reopened
+        .actions
+        .send(
+            "capacity".into(),
+            conversation.clone(),
+            None,
+            "x".repeat(weft_core::items::MAX_ITEM_BODY_BYTES),
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.delivery, DeliveryState::Failed);
+    reopened
+        .actions
+        .send(
+            "after-reopen".into(),
+            conversation,
+            None,
+            "still usable".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    prepared(&reopened, "after-reopen").await;
+    assert_eq!(mac.count("turn/start"), 0);
+    reopened.close().await;
+    mac.close().await;
+}

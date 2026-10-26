@@ -1,6 +1,7 @@
 use super::*;
 use aster_core::conversation::Conversations;
 use weft_core::items::{ItemBodyMutation, ItemBodyValue, MutateItemBody};
+use weft_storage::sea_orm::EntityTrait;
 
 #[tokio::test]
 async fn real_preparation_reopens_with_same_id_body_frontier_and_sealed_envelope() {
@@ -408,6 +409,101 @@ async fn prepared_and_before_envelope_withdrawals_never_resurrect() {
     assert_eq!(
         outgoing.query("ghost").await.unwrap().unwrap().identity(),
         Some(ghost.identity)
+    );
+    owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn preparation_failure_releases_budget_and_cannot_override_withdrawal_or_success() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}", temp.path().join("failed.db").display());
+    let (owner, outgoing) = open(&url).await;
+    for id in ["failed", "withdrawn", "success"] {
+        outgoing
+            .begin_prepare(id.into(), target("execution-node"), preparation())
+            .await
+            .unwrap();
+    }
+    let failed = outgoing
+        .fail_prepare("failed", ErrorCode::ResourceExhausted)
+        .await
+        .unwrap();
+    assert_eq!(failed.delivery, DeliveryState::Failed);
+    assert_eq!(failed.payload, PayloadAvailability::Released);
+    assert!(failed.digest.is_none());
+    assert_eq!(
+        outgoing
+            .fail_prepare("failed", ErrorCode::InvalidArgument)
+            .await
+            .unwrap()
+            .revision,
+        failed.revision
+    );
+    assert_eq!(
+        outgoing
+            .finish_prepare(create("failed"))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Aborted
+    );
+    let withdrawn = outgoing.request_withdraw("withdrawn").await.unwrap();
+    assert_eq!(
+        outgoing
+            .fail_prepare("withdrawn", ErrorCode::InvalidArgument)
+            .await
+            .unwrap()
+            .revision,
+        withdrawn.revision
+    );
+    outgoing.finish_prepare(create("success")).await.unwrap();
+    assert_eq!(
+        outgoing
+            .fail_prepare("success", ErrorCode::InvalidArgument)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Aborted
+    );
+    assert_eq!(
+        outgoing
+            .fail_prepare("success", ErrorCode::Unavailable)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    outgoing.request_withdraw("success").await.unwrap();
+    let meta = owner
+        .storage(|store| {
+            Box::pin(async move {
+                Ok(super::super::entities::metadata::Entity::find_by_id(1)
+                    .one(store.connection())
+                    .await
+                    .unwrap()
+                    .unwrap())
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(meta.preparation_bytes, 0);
+    assert_eq!(meta.payload_bytes, 0);
+    owner.close().await.unwrap();
+    let owner = Owner::open_existing(&url).await.unwrap();
+    let outgoing = OutgoingStore::open(owner.clone(), WORKSPACE.into())
+        .await
+        .unwrap();
+    let restored = outgoing.query("failed").await.unwrap().unwrap();
+    assert_eq!(restored.revision, failed.revision);
+    assert_eq!(restored.error.unwrap().code, ErrorCode::ResourceExhausted);
+    assert!(
+        !outgoing
+            .pending_page(0, 64)
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.command_id == "failed")
     );
     owner.close().await.unwrap();
 }

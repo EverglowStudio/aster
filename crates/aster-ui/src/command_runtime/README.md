@@ -91,10 +91,18 @@ clients, route, and Owner. The supervisor and joins are started when the runtime
 opens; close/drop only stop admission and signal them. Dropping a close observer
 does not cancel accepted operations or cleanup, and no new task is spawned from
 Drop. The worker completes its current core/storage/transport operation, both
-observers exit, started UI operations drain, and the local client closes. A
-background preparation/storage/join failure stops admission, appears as typed
-`failure`, and remains the first error returned by every close observer. A
+observers exit, started UI operations drain, and the local client closes.
+
+A definite content, validation, permission or capacity rejection during preparation
+commits `DeliveryState::Failed` with its original error code, releases the private
+payload budget, and leaves later commands runnable. It creates no transport digest
+or owner/relay fact. Exact admission, withdrawal and reopen cannot revive it.
+Storage, schema, uncertain writes and join failures still stop admission, appear
+as typed `failure`, and remain the first error returned by every close observer. A
 library must not interpret an error as permission to skip its remaining cleanup.
+Core decoding reports validation of persisted metadata/body as `DataLoss` while
+retaining the original validation source. Only validation of supplied input is
+eligible for the local rejected-preparation terminal state.
 
 The existing eight UI operation, 64 observer, 64 entry page, 256 KiB envelope,
 outgoing aggregate, and execution/relay request limits remain in force. The

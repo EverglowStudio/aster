@@ -3,6 +3,7 @@
 
 mod dispatch;
 mod events;
+mod publication_failure;
 #[cfg(test)]
 mod tests;
 mod worker;

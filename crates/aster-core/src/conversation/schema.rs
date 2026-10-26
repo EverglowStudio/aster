@@ -371,6 +371,13 @@ pub(super) fn decode_body(
     record: &TurnRecord,
     snapshot: &ItemBodySnapshot,
 ) -> ConversationResult<Option<Body>> {
+    decode_stored_body(record, snapshot).map_err(stored_validation)
+}
+
+fn decode_stored_body(
+    record: &TurnRecord,
+    snapshot: &ItemBodySnapshot,
+) -> ConversationResult<Option<Body>> {
     if snapshot.state.key != record.key || record.key.space.app_id != "aster" {
         return Err(ConversationError::Conflict);
     }
