@@ -218,6 +218,21 @@ impl ProjectRepository {
 
     async fn publish_project(&self, mut row: project::Model) -> Result<ProjectRef> {
         if row.item_id.is_none() {
+            // Only a real local publication declares schema. Opening a daemon
+            // just to read replicated sources must not create competing facts.
+            // Lost results replay the same command through Owner; replicas also
+            // reuse its synchronized receipt before starting local publication.
+            let schema = self
+                .owner
+                .item_apply(crate::publication_schema::source_query_schema_command(
+                    self.space(),
+                )?)
+                .await?;
+            if !schema.receipt.applied || !schema.receipt.durable {
+                return Err(ConnectError::unavailable(
+                    "source query schema was not durably acknowledged",
+                ));
+            }
             let result = self
                 .owner
                 .item_apply(ApplyItems {

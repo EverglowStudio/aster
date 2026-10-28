@@ -520,6 +520,14 @@ mod tests {
                 app_id: "aster".into(),
                 workspace_id: "body-close".into(),
             };
+            let schema = owner
+                .item_apply(aster_core::publication_schema::source_query_schema_command(
+                    space.clone(),
+                )?)
+                .await?;
+            if !schema.receipt.applied || !schema.receipt.durable {
+                return Err(unavailable("source query schema was not acknowledged"));
+            }
             // Stored metadata exercises the same SourceDTO projection as the real Publisher contract.
             let mut created = owner
                 .item_apply(ApplyItems {

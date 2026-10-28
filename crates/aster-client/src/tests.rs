@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use weft_core::{client::Client, items::*, service::Owner};
 
 mod links;
+#[cfg(unix)]
+mod publication;
 
 async fn fixture() -> (
     std::sync::Arc<Owner>,
@@ -12,6 +14,12 @@ async fn fixture() -> (
 ) {
     let owner = Owner::open("sqlite::memory:").await.unwrap();
     let catalog = DocumentCatalog::new(Client::direct(owner.clone()), "catalog".into()).unwrap();
+    owner
+        .item_apply(
+            aster_core::publication_schema::source_query_schema_command(catalog.space()).unwrap(),
+        )
+        .await
+        .unwrap();
     let mut mutations = Vec::new();
     for (temp, kind, properties) in [
         (

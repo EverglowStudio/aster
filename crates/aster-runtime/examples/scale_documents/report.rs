@@ -62,8 +62,26 @@ impl From<ConnectError> for Failure {
 }
 impl From<weft_core::items::ItemError> for Failure {
     fn from(value: weft_core::items::ItemError) -> Self {
+        use weft_core::items::ItemError;
+        let code = match value {
+            ItemError::InvalidKey => "InvalidKey",
+            ItemError::InvalidMutation => "InvalidMutation",
+            ItemError::InvalidVersion => "InvalidVersion",
+            ItemError::InvalidBatch => "InvalidBatch",
+            ItemError::InvalidPage => "InvalidPage",
+            ItemError::NotFound => "NotFound",
+            ItemError::Conflict => "Conflict",
+            ItemError::BodyNotReady => "BodyNotReady",
+            ItemError::StaleVersion => "StaleVersion",
+            ItemError::Capacity => "Capacity",
+            ItemError::Schema => "Schema",
+            ItemError::SchemaViolation => "SchemaViolation",
+            ItemError::PropertyNotIndexed { .. } => "PropertyNotIndexed",
+            ItemError::Crdt => "Crdt",
+            ItemError::Database(_) => "Database",
+        };
         Self {
-            code: Some(format!("{value:?}")),
+            code: Some(code.into()),
             ..Self::check("store", "item_store")
         }
     }
@@ -183,4 +201,37 @@ pub fn not_measured() -> Value {
         "multi_endpoint_sync": "not_measured", "os_page_cache_cold": "not_measured",
         "long_term_leaks": "not_measured: bounded open/close experiment only",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weft_core::items::ItemError;
+
+    #[test]
+    fn item_error_reports_keep_only_fixed_categories() {
+        for (code, error) in [
+            (
+                "PropertyNotIndexed",
+                ItemError::PropertyNotIndexed {
+                    property: "private-property-name".into(),
+                },
+            ),
+            (
+                "Database",
+                sea_orm::DbErr::Custom("private-database-detail".into()).into(),
+            ),
+            ("SchemaViolation", ItemError::SchemaViolation),
+        ] {
+            assert_eq!(
+                serde_json::to_value(Failure::from(error)).unwrap(),
+                json!({
+                    "phase": "store",
+                    "category": "item_store",
+                    "code": code,
+                    "cleanup": [],
+                })
+            );
+        }
+    }
 }

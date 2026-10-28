@@ -5,8 +5,8 @@ use weft_core::{
     client::Client,
     items::{
         DIRECTORY_RELATION, DIRECTORY_TYPE, GetItem, Item, ItemContentKind, ItemFilter,
-        ItemPropertyFilter, ItemPropertyOperator, ItemQuery, ItemQueryScope, ItemScalar,
-        ItemSpaceKey, ItemSpaceState, QueryItems,
+        ItemPropertyFilter, ItemPropertyOperator, ItemQuery, ItemQueryOrder, ItemQueryScope,
+        ItemScalar, ItemSpaceKey, ItemSpaceState, QueryItems,
     },
 };
 
@@ -56,6 +56,8 @@ impl DocumentCatalog {
                         properties: vec![],
                     },
                     edge_filter: ItemFilter::default(),
+                    relations: vec![],
+                    order: ItemQueryOrder::ScopeDefault,
                 },
                 after,
                 limit,
@@ -108,6 +110,8 @@ impl DocumentCatalog {
                         ],
                     },
                     edge_filter: ItemFilter::default(),
+                    relations: vec![],
+                    order: ItemQueryOrder::ScopeDefault,
                 },
                 after,
                 limit,

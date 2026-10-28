@@ -223,7 +223,8 @@ async fn scenario(
     report.timing("publisher_to_full_bytes_versions_receipts", started)?;
     let mut organization = api(hosts.local()?.item_state(space.clone()).await)?;
     ensure(
-        organization.pending == 0 && organization.item_count == corpus.documents.len() as u64 + 1,
+        // The publisher also persists projectId/sourceNodeId schema Items.
+        organization.pending == 0 && organization.item_count == corpus.documents.len() as u64 + 3,
         "published_organization_count_mismatch",
     )?;
     proof::verify_catalog(hosts.local()?, &project, &organization, &frozen).await?;

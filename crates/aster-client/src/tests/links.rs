@@ -3,8 +3,8 @@ use std::sync::{Arc, atomic::Ordering};
 use tokio::task::JoinHandle;
 use weft_core::{ConnectError, port::Endpoint};
 
-struct Loopback {
-    catalog: DocumentCatalog,
+pub(super) struct Loopback {
+    pub(super) catalog: DocumentCatalog,
     caller: Arc<Endpoint>,
     server: Arc<Endpoint>,
     requests: JoinHandle<()>,
@@ -12,7 +12,7 @@ struct Loopback {
 }
 
 impl Loopback {
-    fn new(owner: Arc<Owner>, workspace: &str) -> Self {
+    pub(super) fn new(owner: Arc<Owner>, workspace: &str) -> Self {
         let (caller, mut outgoing) = Endpoint::new(None, 101).unwrap();
         let (server, mut incoming) = Endpoint::new(Some(owner), 101).unwrap();
         let weak_server = Arc::downgrade(&server);
@@ -52,7 +52,7 @@ impl Loopback {
             - self.caller.stats.sent.load(Ordering::Relaxed)
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         assert!(self.catalog.platform_client().close().await);
         assert!(self.caller.close().await);
         self.requests.await.unwrap();
@@ -98,6 +98,107 @@ fn published(source: &str, path: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn catalog_requires_explicit_source_query_schema_on_direct_and_connect() {
+    let owner = Owner::open("sqlite::memory:").await.unwrap();
+    let catalog = DocumentCatalog::new(Client::direct(owner.clone()), "unindexed".into()).unwrap();
+    // Deliberately omit the writer's declaration to verify the read-side error.
+    let created = owner
+        .item_apply(ApplyItems {
+            space: catalog.space(),
+            command_id: "unindexed-publication".into(),
+            expected_version: None,
+            mutations: vec![
+                create(
+                    "project",
+                    ItemContentKind::Metadata,
+                    serde_json::json!({"projectId":"project-one","executionNodeId":"mac-one"}),
+                ),
+                ItemMutation::AddType {
+                    item: ItemRef::Temp("project".into()),
+                    type_id: "aster:project".into(),
+                },
+                create(
+                    "from",
+                    ItemContentKind::Text,
+                    published("from", "docs/start.md"),
+                ),
+                link(
+                    "source-edge",
+                    ItemRef::Temp("project".into()),
+                    ItemRef::Temp("from".into()),
+                ),
+            ],
+        })
+        .await
+        .unwrap();
+    let rpc = Loopback::new(owner.clone(), "unindexed");
+    let before = owner.item_state(catalog.space()).await.unwrap();
+    let mut failures = Vec::new();
+    for reader in [&catalog, &rpc.catalog] {
+        assert_eq!(
+            reader
+                .projects(String::new(), 1)
+                .await
+                .unwrap()
+                .entries
+                .len(),
+            1
+        );
+        failures.push(
+            reader
+                .sources(created.created_items["project"].clone(), String::new(), 1)
+                .await
+                .unwrap_err()
+                .code,
+        );
+        failures.push(
+            reader
+                .resolve_document_link(
+                    created.created_items["from"].clone(),
+                    "start.md".into(),
+                    String::new(),
+                    1,
+                )
+                .await
+                .unwrap_err()
+                .code,
+        );
+    }
+    assert_eq!(failures, vec![connectrpc::ErrorCode::FailedPrecondition; 4]);
+    assert_eq!(owner.item_state(catalog.space()).await.unwrap(), before);
+    owner
+        .item_apply(
+            aster_core::publication_schema::source_query_schema_command(catalog.space()).unwrap(),
+        )
+        .await
+        .unwrap();
+    for reader in [&catalog, &rpc.catalog] {
+        let page = reader
+            .sources(created.created_items["project"].clone(), String::new(), 1)
+            .await
+            .unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].item_id, created.created_items["from"]);
+        assert!(page.next_cursor.is_none());
+        let link = reader
+            .resolve_document_link(
+                created.created_items["from"].clone(),
+                "start.md".into(),
+                String::new(),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(link.entries.len(), 1);
+        assert_eq!(link.entries[0].item_id, created.created_items["from"]);
+        assert!(link.next_cursor.is_none());
+    }
+    catalog.platform_client().close().await;
+    rpc.close().await;
+    owner.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_children() {
     const PARENTS: usize = 130;
     const NOISE: usize = 129;
@@ -105,6 +206,12 @@ async fn link_pages_bound_real_connect_queries_and_reach_late_parents_and_childr
     let owner = Owner::open("sqlite::memory:").await.unwrap();
     let rpc = Loopback::new(owner.clone(), "late-links");
     let space = rpc.catalog.space();
+    owner
+        .item_apply(
+            aster_core::publication_schema::source_query_schema_command(space.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
     let mut mutations = vec![create(
         "from",
         ItemContentKind::Text,

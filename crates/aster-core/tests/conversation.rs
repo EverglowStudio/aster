@@ -15,8 +15,8 @@ use weft_core::{
     items::{
         GetItem, ImportItemBody, ItemBodyAvailability, ItemBodyImport, ItemBodyKey,
         ItemBodyMutation, ItemBodyPathSegment, ItemBodyValue, ItemContentKind, ItemFilter,
-        ItemQuery, ItemQueryScope, MAX_ITEM_BODY_MUTATIONS, MutateItemBody, PageItemBody,
-        QueryItems,
+        ItemQuery, ItemQueryOrder, ItemQueryScope, MAX_ITEM_BODY_MUTATIONS, MutateItemBody,
+        PageItemBody, QueryItems,
     },
     service::Owner,
 };
@@ -266,6 +266,8 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
                     properties: vec![],
                 },
                 edge_filter: ItemFilter::default(),
+                relations: vec![],
+                order: ItemQueryOrder::ScopeDefault,
             },
             after: String::new(),
             limit: 8,
@@ -293,6 +295,8 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
                     properties: vec![],
                 },
                 edge_filter: ItemFilter::default(),
+                relations: vec![],
+                order: ItemQueryOrder::ScopeDefault,
             },
             after: String::new(),
             limit: 8,

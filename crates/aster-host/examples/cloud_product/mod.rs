@@ -660,8 +660,9 @@ async fn organization(
 ) -> Result<ItemSpaceState> {
     let state = api(client.item_state(space.clone()).await)?;
     ensure(
-        state.pending == 0 && state.item_count == 2,
-        "single_project_single_document_required",
+        // One project, one document, and the two publisher query definitions.
+        state.pending == 0 && state.item_count == 4,
+        "single_project_document_and_source_query_schema_required",
     )?;
     Ok(state)
 }

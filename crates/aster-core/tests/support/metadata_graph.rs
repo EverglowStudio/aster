@@ -46,6 +46,8 @@ async fn incoming(f: &Fixture, item_id: &str, relation: &str) -> ItemEdge {
                 },
                 filter: ItemFilter::default(),
                 edge_filter: ItemFilter::default(),
+                relations: vec![],
+                order: ItemQueryOrder::ScopeDefault,
             },
             after: String::new(),
             limit: 2,

@@ -6,8 +6,8 @@ use weft_core::{
     items::{
         ApplyItems, GetItem, Item, ItemBodyKey, ItemBodyMutation, ItemBodySnapshot,
         ItemContentKind, ItemFilter, ItemMutation, ItemOrderTarget, ItemPropertyMutation,
-        ItemPropertyValue, ItemQuery, ItemQueryScope, ItemRef, ItemSpaceKey, MutateItemBody,
-        QueryItems,
+        ItemPropertyValue, ItemQuery, ItemQueryOrder, ItemQueryScope, ItemRef, ItemSpaceKey,
+        MutateItemBody, QueryItems,
     },
     service::Owner,
 };
@@ -484,6 +484,8 @@ impl Conversations {
                     },
                     filter: ItemFilter::default(),
                     edge_filter: ItemFilter::default(),
+                    relations: vec![],
+                    order: ItemQueryOrder::ScopeDefault,
                 },
                 after: String::new(),
                 limit: 2,
@@ -703,6 +705,8 @@ fn typed_query(scope: ItemQueryScope, type_id: &str) -> ItemQuery {
             properties: vec![],
         },
         edge_filter: ItemFilter::default(),
+        relations: vec![],
+        order: ItemQueryOrder::ScopeDefault,
     }
 }
 
