@@ -409,13 +409,13 @@ async fn synced_publisher_reuses_schema_receipt_before_publishing_local_project(
                 space: catalog.space(),
                 query: ItemQuery {
                     scope: ItemQueryScope::All,
-                    filter: ItemFilter {
-                        types: vec![PROPERTY_SCHEMA_TYPE.into()],
-                        properties: vec![],
+                    predicate: ItemPredicate::Filter {
+                        filter: ItemFilter {
+                            types: vec![PROPERTY_SCHEMA_TYPE.into()],
+                            properties: vec![],
+                        },
                     },
-                    edge_filter: ItemFilter::default(),
-                    relations: vec![],
-                    order: ItemQueryOrder::ScopeDefault,
+                    order: vec![],
                 },
                 after: String::new(),
                 limit: 128,

@@ -5,8 +5,8 @@ use weft_core::{
     client::Client,
     items::{
         ApplyItems, GetItem, Item, ItemBodyKey, ItemBodyMutation, ItemBodySnapshot,
-        ItemContentKind, ItemFilter, ItemMutation, ItemOrderTarget, ItemPropertyMutation,
-        ItemPropertyValue, ItemQuery, ItemQueryOrder, ItemQueryScope, ItemRef, ItemSpaceKey,
+        ItemContentKind, ItemFilter, ItemMutation, ItemOrderTarget, ItemPredicate,
+        ItemPropertyMutation, ItemPropertyValue, ItemQuery, ItemQueryScope, ItemRef, ItemSpaceKey,
         MutateItemBody, QueryItems,
     },
     service::Owner,
@@ -482,10 +482,8 @@ impl Conversations {
                         child: item_id.into(),
                         relation: relation.into(),
                     },
-                    filter: ItemFilter::default(),
-                    edge_filter: ItemFilter::default(),
-                    relations: vec![],
-                    order: ItemQueryOrder::ScopeDefault,
+                    predicate: ItemPredicate::default(),
+                    order: vec![],
                 },
                 after: String::new(),
                 limit: 2,
@@ -700,13 +698,13 @@ fn command(kind: &str, value: &str) -> ConversationResult<String> {
 fn typed_query(scope: ItemQueryScope, type_id: &str) -> ItemQuery {
     ItemQuery {
         scope,
-        filter: ItemFilter {
-            types: vec![type_id.into()],
-            properties: vec![],
+        predicate: ItemPredicate::Filter {
+            filter: ItemFilter {
+                types: vec![type_id.into()],
+                properties: vec![],
+            },
         },
-        edge_filter: ItemFilter::default(),
-        relations: vec![],
-        order: ItemQueryOrder::ScopeDefault,
+        order: vec![],
     }
 }
 

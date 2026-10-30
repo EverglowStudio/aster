@@ -5,7 +5,7 @@ use weft_core::{
     client::Client,
     items::{
         DIRECTORY_RELATION, DIRECTORY_TYPE, GetItem, Item, ItemContentKind, ItemFilter,
-        ItemPropertyFilter, ItemPropertyOperator, ItemQuery, ItemQueryOrder, ItemQueryScope,
+        ItemPredicate, ItemPropertyFilter, ItemPropertyOperator, ItemQuery, ItemQueryScope,
         ItemScalar, ItemSpaceKey, ItemSpaceState, QueryItems,
     },
 };
@@ -51,13 +51,13 @@ impl DocumentCatalog {
                     scope: ItemQueryScope::Roots {
                         relation: DIRECTORY_RELATION.into(),
                     },
-                    filter: ItemFilter {
-                        types: vec![DIRECTORY_TYPE.into(), "aster:project".into()],
-                        properties: vec![],
+                    predicate: ItemPredicate::Filter {
+                        filter: ItemFilter {
+                            types: vec![DIRECTORY_TYPE.into(), "aster:project".into()],
+                            properties: vec![],
+                        },
                     },
-                    edge_filter: ItemFilter::default(),
-                    relations: vec![],
-                    order: ItemQueryOrder::ScopeDefault,
+                    order: vec![],
                 },
                 after,
                 limit,
@@ -102,16 +102,16 @@ impl DocumentCatalog {
                         parent: project.item_id.clone(),
                         relation: DIRECTORY_RELATION.into(),
                     },
-                    filter: ItemFilter {
-                        types: vec!["aster:published_document".into()],
-                        properties: vec![
-                            equal_property("projectId", &project.project_id),
-                            equal_property("sourceNodeId", &project.execution_node_id),
-                        ],
+                    predicate: ItemPredicate::Filter {
+                        filter: ItemFilter {
+                            types: vec!["aster:published_document".into()],
+                            properties: vec![
+                                equal_property("projectId", &project.project_id),
+                                equal_property("sourceNodeId", &project.execution_node_id),
+                            ],
+                        },
                     },
-                    edge_filter: ItemFilter::default(),
-                    relations: vec![],
-                    order: ItemQueryOrder::ScopeDefault,
+                    order: vec![],
                 },
                 after,
                 limit,

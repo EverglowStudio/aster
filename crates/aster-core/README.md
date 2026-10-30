@@ -5,6 +5,12 @@ Structured content with `aster:turn`. `aster:contains` and `aster:causes` are fo
 Conversation listings query all matching identities; turn listings query contains
 children with the turn type. Both use `Client::item_query(QueryItems)` so SQL
 applies type and relation filters before pagination. Neither listing reads bodies.
+Queries use `ItemQuery { scope, predicate, order }`, with a typed
+`ItemPredicate::Filter` and an empty ordered key list for scope-default ordering.
+Parent validation uses the always-true predicate so every assertion remains
+visible, including invalid or duplicate endpoints. Query cursors use the current
+canonical query format; rebuild consumers and hosts together and restart lists
+instead of resuming cursors from an earlier interface.
 
 The graph is authoritative. Every turn read checks one contains parent, zero or
 one causes parent, and agreement with the immutable conversation/cause/node

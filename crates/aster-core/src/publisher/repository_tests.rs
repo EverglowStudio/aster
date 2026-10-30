@@ -2,7 +2,7 @@ use super::*;
 use crate::publication_schema::source_query_schema_command;
 use tokio::sync::Notify;
 use weft_core::items::{
-    GetItem, ItemFilter, ItemPropertyDefinition, ItemQuery, ItemQueryOrder, ItemQueryScope,
+    GetItem, ItemFilter, ItemPredicate, ItemPropertyDefinition, ItemQuery, ItemQueryScope,
     ItemSchemaCardinality, ItemSchemaValueType, PROPERTY_SCHEMA_TYPE, QueryItems,
     SCHEMA_DEFINITION_PROPERTY,
 };
@@ -96,13 +96,13 @@ async fn source_query_schema_publication_replays_after_lost_receipt_and_owner_re
             space,
             query: ItemQuery {
                 scope: ItemQueryScope::All,
-                filter: ItemFilter {
-                    types: vec![PROPERTY_SCHEMA_TYPE.into()],
-                    properties: vec![],
+                predicate: ItemPredicate::Filter {
+                    filter: ItemFilter {
+                        types: vec![PROPERTY_SCHEMA_TYPE.into()],
+                        properties: vec![],
+                    },
                 },
-                edge_filter: ItemFilter::default(),
-                relations: vec![],
-                order: ItemQueryOrder::ScopeDefault,
+                order: vec![],
             },
             after: String::new(),
             limit: 3,

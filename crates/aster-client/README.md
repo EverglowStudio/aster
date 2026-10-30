@@ -16,7 +16,11 @@ Projects require Metadata content with `weft:directory` and `aster:project` type
 published documents require Text content with `aster:published_document`.
 Project/source pages use formal `QueryItems` over `weft:directory_entry` and
 business types. Source project/node property filters also run in SQL before the
-page limit. Incomplete publication metadata may still produce an empty page;
+page limit. Each `ItemQuery` carries a canonical `ItemPredicate::Filter` and an
+empty ordered key list, retaining root identity order and source edge order.
+Query cursors bind the whole canonical query; rebuild clients and hosts together
+and restart pagination when adopting the query interface or after invalidation.
+Incomplete publication metadata may still produce an empty page;
 unrelated types no longer consume these page limits. Relative-link parent walks
 retain the platform's explicit directory view and bounded continuation contract.
 

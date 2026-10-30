@@ -15,7 +15,7 @@ use weft_core::{
     items::{
         GetItem, ImportItemBody, ItemBodyAvailability, ItemBodyImport, ItemBodyKey,
         ItemBodyMutation, ItemBodyPathSegment, ItemBodyValue, ItemContentKind, ItemFilter,
-        ItemQuery, ItemQueryOrder, ItemQueryScope, MAX_ITEM_BODY_MUTATIONS, MutateItemBody,
+        ItemPredicate, ItemQuery, ItemQueryScope, MAX_ITEM_BODY_MUTATIONS, MutateItemBody,
         PageItemBody, QueryItems,
     },
     service::Owner,
@@ -261,13 +261,13 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
                     parent: f.input.turn.snapshot.record.key.item_id.clone(),
                     relation: CAUSES_RELATION.into(),
                 },
-                filter: ItemFilter {
-                    types: vec![TURN_TYPE.into()],
-                    properties: vec![],
+                predicate: ItemPredicate::Filter {
+                    filter: ItemFilter {
+                        types: vec![TURN_TYPE.into()],
+                        properties: vec![],
+                    },
                 },
-                edge_filter: ItemFilter::default(),
-                relations: vec![],
-                order: ItemQueryOrder::ScopeDefault,
+                order: vec![],
             },
             after: String::new(),
             limit: 8,
@@ -290,13 +290,13 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
                     parent: f.conversation.item_id.clone(),
                     relation: CONTAINS_RELATION.into(),
                 },
-                filter: ItemFilter {
-                    types: vec![TURN_TYPE.into()],
-                    properties: vec![],
+                predicate: ItemPredicate::Filter {
+                    filter: ItemFilter {
+                        types: vec![TURN_TYPE.into()],
+                        properties: vec![],
+                    },
                 },
-                edge_filter: ItemFilter::default(),
-                relations: vec![],
-                order: ItemQueryOrder::ScopeDefault,
+                order: vec![],
             },
             after: String::new(),
             limit: 8,
