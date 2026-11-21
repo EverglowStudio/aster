@@ -1,5 +1,5 @@
 //! Product conversation bindings. Native execution is supplied by a real client, never embedded.
-mod durable;
+pub mod durable;
 pub use durable::*;
 
 use crate::*;

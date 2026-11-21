@@ -27,6 +27,22 @@ uniffi = { git = "https://github.com/EverglowStudio/weft.git", rev = "89af02adad
 debug = 0
 [profile.test]
 debug = 0
+
+[profile.test.package.blake3]
+opt-level = 2
+
+[profile.test.package.loro-common]
+opt-level = 2
+
+[profile.test.package.loro-internal]
+opt-level = 2
+
+[profile.test.package.loro_fractional_index]
+opt-level = 2
+
+[profile.test.package.serde_json]
+opt-level = 2
+
 [profile.release]
 debug = 0
 strip = "debuginfo"

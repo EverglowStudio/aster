@@ -1,5 +1,5 @@
 //! Typed conversation projections. Bodies never cross the binding as JSON strings.
-mod durable;
+pub mod durable;
 pub use durable::*;
 
 use crate::{DocumentErrorInfo, DocumentIdentity, DocumentPeerVersion, DocumentPhase};

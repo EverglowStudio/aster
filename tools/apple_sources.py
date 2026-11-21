@@ -92,7 +92,11 @@ def sources(offline: bool = False) -> dict:
         if (Path(package["manifest_path"]).resolve() != fork / name / "Cargo.toml"
                 or package["source"] is not None):
             raise RuntimeError(f"生成器 {name} 与运行时源码不一致")
-    inputs = {name: digest(ROOT / name) for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")}
+    inputs = {
+        name: digest(ROOT / name)
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")
+        if (ROOT / name).is_file()
+    }
     # Include every actual local dependency of the FFI, including the typed
     # product client. Unrelated daemon/runtime members do not invalidate Swift.
     ffi = unique(data, "aster-ffi")
