@@ -215,10 +215,30 @@ impl OutgoingStore {
     /// Persist before sending. After losing this observer, query projects the
     /// Attempted marker as Uncertain and recovery must reconcile the same ID.
     pub async fn mark_attempt(&self, identity: RelayCommand) -> Result<OutboxEntry> {
-        self.mutate_identity(identity, |_, _, row| {
+        self.claim_attempt(identity, DeliveryState::Pending, None)
+            .await
+    }
+
+    /// A confirmed prerequisite rejection permits a retry of this exact
+    /// revision. An observer of an older rejection cannot claim a later attempt.
+    pub async fn retry_input(&self, identity: RelayCommand, revision: u64) -> Result<OutboxEntry> {
+        self.claim_attempt(identity, DeliveryState::InputNotReady, Some(revision))
+            .await
+    }
+
+    async fn claim_attempt(
+        &self,
+        identity: RelayCommand,
+        expected: DeliveryState,
+        revision: Option<u64>,
+    ) -> Result<OutboxEntry> {
+        self.mutate_identity(identity, move |_, _, row| {
             Box::pin(async move {
                 if row.withdrawal_requested
                     || row.owner_receipt.is_some()
+                    || row.relay_sequence.is_some()
+                    || decode::<DeliveryState>(&row.delivery)? != expected
+                    || revision.is_some_and(|value| value != row.revision as u64)
                     || decode::<PayloadAvailability>(&row.payload_state)?
                         == PayloadAvailability::Preparing
                 {

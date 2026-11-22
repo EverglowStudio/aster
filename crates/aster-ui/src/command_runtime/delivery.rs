@@ -230,16 +230,18 @@ async fn ready(
     {
         return Ok(None);
     }
-    match inner
-        .store
-        .mark_attempt(payload.envelope.identity.clone())
-        .await
-    {
+    let identity = payload.envelope.identity.clone();
+    let claim = if entry.delivery == aster_client::outgoing::DeliveryState::InputNotReady {
+        inner.store.retry_input(identity, entry.revision).await
+    } else {
+        inner.store.mark_attempt(identity).await
+    };
+    match claim {
         Ok(_) => inner.changed(),
         Err(error) => {
             let latest = current_entry(inner, &payload.envelope.identity).await?;
             if error.code == ErrorCode::FailedPrecondition
-                && (latest.withdraw_requested || latest.owner.is_some())
+                && (latest.revision != entry.revision || !may_send(&latest))
             {
                 return Ok(None);
             }

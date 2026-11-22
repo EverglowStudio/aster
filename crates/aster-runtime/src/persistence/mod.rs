@@ -197,6 +197,7 @@ impl Repository {
                         scope::Column::Id,
                         scope_id,
                         ledger_error,
+                        rollback_error,
                         action,
                     )
                     .await

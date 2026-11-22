@@ -29,7 +29,9 @@ pub use repository::OutgoingStore;
 pub use types::*;
 
 use crate::Result;
-use crate::execution::command::{capacity, conflict, identifier, invalid, ledger_error};
+use crate::execution::command::{
+    capacity, conflict, identifier, invalid, ledger_error, rollback_error,
+};
 use weft_core::ConnectError;
 
 fn database(_: weft_storage::sea_orm::DbErr) -> ConnectError {

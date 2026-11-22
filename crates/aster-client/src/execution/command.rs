@@ -314,6 +314,13 @@ pub fn identifier(value: &str) -> Result<()> {
         Ok(())
     }
 }
+pub fn rollback_error(failure: weft_storage::ledger::Rollback<ConnectError>) -> ConnectError {
+    weft_core::task::TaskFailures::combine(
+        *failure.operation,
+        ConnectError::unavailable("command ledger rollback failed").with_source(failure.rollback),
+    )
+}
+
 pub fn ledger_error(error: weft_storage::ledger::LedgerError) -> ConnectError {
     use weft_storage::ledger::LedgerError;
     match error {
@@ -321,7 +328,9 @@ pub fn ledger_error(error: weft_storage::ledger::LedgerError) -> ConnectError {
         LedgerError::Capacity => capacity(),
         LedgerError::Corrupt => schema(),
         LedgerError::InvalidRevision => invalid("receipt revision"),
-        LedgerError::Database(_) => ConnectError::unavailable("command ledger storage failed"),
+        LedgerError::Database(error) => ConnectError::unavailable("command ledger storage failed")
+            .with_source(weft_storage::DatabaseError::from(error)),
+        LedgerError::Rollback(failure) => rollback_error(failure.map(ledger_error)),
     }
 }
 #[doc(hidden)]

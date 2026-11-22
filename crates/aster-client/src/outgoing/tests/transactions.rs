@@ -114,6 +114,182 @@ async fn explicit_initialization_rejects_missing_old_and_partial_layouts_without
     owner.close().await.unwrap();
 }
 
+async fn one_dispatch_claim(url: &str) {
+    let (first, one) = open(url).await;
+    let second = Owner::open_existing(url).await.unwrap();
+    let two = OutgoingStore::open(second.clone(), WORKSPACE.into())
+        .await
+        .unwrap();
+    let envelope = create("exclusive-attempt");
+    let id = &envelope.identity;
+    one.enqueue(envelope.clone()).await.unwrap();
+    let pending = two.query(&id.command_id).await.unwrap().unwrap();
+    assert_eq!(pending.delivery, DeliveryState::Pending);
+    let (left, right) = tokio::join!(one.mark_attempt(id.clone()), two.mark_attempt(id.clone()));
+    let attempts = [left, right];
+    assert_eq!(attempts.iter().filter(|attempt| attempt.is_ok()).count(), 1);
+    assert_eq!(
+        attempts
+            .into_iter()
+            .find_map(|attempt| attempt.err())
+            .unwrap()
+            .code,
+        ErrorCode::FailedPrecondition
+    );
+    assert_eq!(
+        one.query(&id.command_id).await.unwrap().unwrap().delivery,
+        DeliveryState::Uncertain
+    );
+    assert_eq!(
+        two.mark_attempt(id.clone()).await.unwrap_err().code,
+        ErrorCode::FailedPrecondition
+    );
+    let rejected = one
+        .record_attempt_error(id.clone(), crate::execution::input_not_ready())
+        .await
+        .unwrap();
+    assert_eq!(
+        one.mark_attempt(id.clone()).await.unwrap_err().code,
+        ErrorCode::FailedPrecondition
+    );
+    // Only the observer of this explicit rejection can retry the exact envelope.
+    two.retry_input(id.clone(), rejected.revision)
+        .await
+        .unwrap();
+    let next_rejection = two
+        .record_attempt_error(id.clone(), crate::execution::input_not_ready())
+        .await
+        .unwrap();
+    assert_eq!(
+        one.retry_input(id.clone(), rejected.revision)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::FailedPrecondition
+    );
+    one.retry_input(id.clone(), next_rejection.revision)
+        .await
+        .unwrap();
+    one.record_attempt_error(id.clone(), ConnectError::unknown("reply lost"))
+        .await
+        .unwrap();
+    first.close().await.unwrap();
+    second.close().await.unwrap();
+    let reopened = Owner::open_existing(url).await.unwrap();
+    let out = OutgoingStore::open(reopened.clone(), WORKSPACE.into())
+        .await
+        .unwrap();
+    assert_eq!(
+        out.mark_attempt(id.clone()).await.unwrap_err().code,
+        ErrorCode::FailedPrecondition
+    );
+    assert_eq!(
+        out.retry_input(id.clone(), next_rejection.revision)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::FailedPrecondition
+    );
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_dispatch_is_claimed_once_across_owners_and_restarts() {
+    let temp = tempfile::tempdir().unwrap();
+    one_dispatch_claim(&format!(
+        "sqlite:{}",
+        temp.path().join("claim.db").display()
+    ))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated WEFT_TEST_DATABASE_URL and weft-core/postgres"]
+async fn postgres_dispatch_is_claimed_once_across_owners_and_restarts() {
+    let url = std::env::var("WEFT_TEST_DATABASE_URL").unwrap();
+    Owner::migrate(&url).await.unwrap();
+    one_dispatch_claim(&url).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated WEFT_TEST_DATABASE_URL and weft-core/postgres"]
+async fn postgres_load_sees_one_snapshot_during_withdrawal() {
+    use weft_storage::sea_orm::{Database, DbBackend, Statement};
+
+    let url = std::env::var("WEFT_TEST_DATABASE_URL").unwrap();
+    Owner::migrate(&url).await.unwrap();
+    let (writer, outgoing) = open(&url).await;
+    let reader = Owner::open_existing(&url).await.unwrap();
+    let read = OutgoingStore::open(reader.clone(), WORKSPACE.into())
+        .await
+        .unwrap();
+    let original = create("withdraw-during-read");
+    outgoing.enqueue(original.clone()).await.unwrap();
+    let (locked, wait_for_lock) = oneshot::channel();
+    let (commit, wait_for_commit) = oneshot::channel();
+    let writing = tokio::spawn(async move {
+        outgoing
+            .write(move |tx, meta| {
+                Box::pin(async move {
+                    // Hold the content table while a second pool reads. Two separate
+                    // SELECTs could read the old header before waiting on this lock.
+                    tx.execute_unprepared(
+                        "LOCK TABLE aster_outgoing_content IN ACCESS EXCLUSIVE MODE",
+                    )
+                    .await
+                    .map_err(database)?;
+                    let mut row =
+                        record::Entity::find_by_id(key(WORKSPACE, "withdraw-during-read"))
+                            .one(tx)
+                            .await
+                            .map_err(database)?
+                            .unwrap();
+                    row.withdrawal_requested = true;
+                    super::super::repository::release(tx, meta, &mut row).await?;
+                    save(tx, meta, row).await?;
+                    locked.send(()).unwrap();
+                    wait_for_commit.await.unwrap();
+                    Ok(())
+                })
+            })
+            .await
+    });
+    tokio::time::timeout(WAIT, wait_for_lock)
+        .await
+        .unwrap()
+        .unwrap();
+    let reading = tokio::spawn({
+        let read = read.clone();
+        async move { read.load("withdraw-during-read").await }
+    });
+    let monitor = Database::connect(&url).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let waiting = monitor.query_one_raw(Statement::from_string(DbBackend::Postgres,
+                "SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = 'aster_outgoing_content'::regclass AND NOT granted"))
+                .await.unwrap().is_some();
+            if waiting { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    commit.send(()).unwrap();
+    writing.await.unwrap().unwrap();
+    match reading.await.unwrap().unwrap() {
+        OutboxLoad::Prepared(envelope) => {
+            assert_eq!(envelope.to_relay().unwrap(), original.to_relay().unwrap())
+        }
+        OutboxLoad::WithdrawalRequested => {}
+        other => panic!("inconsistent outgoing load: {other:?}"),
+    }
+    assert!(matches!(
+        read.load("withdraw-during-read").await.unwrap(),
+        OutboxLoad::WithdrawalRequested
+    ));
+    monitor.close().await.unwrap();
+    reader.close().await.unwrap();
+    writer.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn same_identity_is_serialized_across_two_real_sqlite_owners() {
     let temp = tempfile::tempdir().unwrap();

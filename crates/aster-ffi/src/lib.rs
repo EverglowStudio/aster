@@ -49,9 +49,13 @@ pub enum AsterError {
 }
 
 impl AsterError {
-    fn failure(value: aster_core::UiError, cause: &str) -> Self {
+    fn failure(
+        value: aster_core::UiError,
+        diagnostic: weft_host_logging::diagnostic::Diagnostic,
+    ) -> Self {
         let error_id = aster_core::ErrorId::new().to_string();
-        tracing::warn!(target: "aster::ffi", %error_id, cause, "Aster API request failed");
+        tracing::warn!(target: "aster::ffi", %error_id, cause = %diagnostic.primary,
+            cleanup = %diagnostic.cleanup, truncated = diagnostic.truncated, "Aster API request failed");
         Self::Failure {
             error_id,
             code: value.code,
@@ -62,14 +66,20 @@ impl AsterError {
 
 impl From<aster_core::UiError> for AsterError {
     fn from(value: aster_core::UiError) -> Self {
-        Self::failure(value, "ui")
+        Self::failure(
+            value,
+            weft_host_logging::diagnostic::Diagnostic {
+                primary: "ui".into(),
+                ..Default::default()
+            },
+        )
     }
 }
 
 impl From<weft_core::ConnectError> for AsterError {
     fn from(value: weft_core::ConnectError) -> Self {
         let diagnostic = weft_host_logging::diagnostic::Diagnostic::classify(&value, &[]);
-        Self::failure(aster_core::project_error(value), &diagnostic.primary)
+        Self::failure(aster_core::project_error(value), diagnostic)
     }
 }
 
@@ -210,6 +220,27 @@ impl AsterDocumentSession {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod error_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_ffi_error_id_logs_both_task_failures_without_private_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let logging = weft_host_logging::Logging::open(directory.path(), "warn").unwrap();
+        let error = weft_core::task::TaskFailures::combine(
+            weft_core::ConnectError::invalid_argument("private-business"),
+            weft_core::ConnectError::unavailable("private-cleanup"),
+        );
+        let AsterError::Failure { code, error_id, .. } =
+            tracing::dispatcher::with_default(&logging.dispatch(), || AsterError::from(error));
+        assert_eq!(code, "InvalidArgument");
+        logging.close().await.unwrap();
+        let line =
+            std::fs::read_to_string(directory.path().join(weft_host_logging::ACTIVE_FILE)).unwrap();
+        assert!(!line.contains("private-business") && !line.contains("private-cleanup"));
+        let record: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(record["fields"]["error_id"], error_id);
+        assert_eq!(record["fields"]["cause"], "connect/invalid_argument");
+        assert_eq!(record["fields"]["cleanup"], "task=connect/unavailable");
+    }
 
     #[tokio::test]
     async fn invalid_input_has_a_stable_category_and_correlatable_error_id() {

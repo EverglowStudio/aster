@@ -356,7 +356,7 @@ final class ConversationModel: ObservableObject {
 }
 
 func conversationError(_ error: Error) -> String {
-    if let value = error as? AsterError, case let .Failure(code, message) = value {
+    if let value = error as? AsterError, case let .Failure(code, message, _) = value {
         if code == "OutcomeUnknown" {
             return "Outcome unknown. Keep this command identity; check the owner before explicitly retrying."
         }

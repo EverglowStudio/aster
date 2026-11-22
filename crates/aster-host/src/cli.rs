@@ -151,18 +151,7 @@ async fn finish_logging(result: Result<()>, logging: Logging) -> Result<()> {
     weft_core::diagnostics::emit_snapshot();
     if let Err(error) = &result {
         // These finite fields cannot contain a DB URL, selected root, token or body.
-        let diagnostic =
-            weft_host_logging::diagnostic::Diagnostic::classify_with(error, &[], |cause| {
-                cause
-                    .downcast_ref::<weft_core::task::TaskFailures>()
-                    .map(|failures| {
-                        weft_host_logging::diagnostic::Step::Pair(
-                            &failures.business as &(dyn std::error::Error + 'static),
-                            "host",
-                            &failures.cleanup,
-                        )
-                    })
-            });
+        let diagnostic = weft_host_logging::diagnostic::Diagnostic::classify(error, &[]);
         let error_id = weft_host_logging::ErrorId::new();
         tracing::error!(target: "aster::host", %error_id, cause = %diagnostic.primary, cleanup = %diagnostic.cleanup, truncated = diagnostic.truncated, "document host stopped with an error");
     }

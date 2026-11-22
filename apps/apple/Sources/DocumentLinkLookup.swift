@@ -29,7 +29,7 @@ final class DocumentLinkLookup {
                 after = next
             } catch {
                 try Task.checkCancellation()
-                if let failure = error as? AsterError, case let .Failure(code, _) = failure,
+                if let failure = error as? AsterError, case let .Failure(code, _, _) = failure,
                    code == "CatalogChanged" {
                     after = ""
                     observed = revision

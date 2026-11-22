@@ -4709,7 +4709,6 @@ name = "weft-host-logging"
 version = "0.1.0"
 source = "git+https://github.com/EverglowStudio/weft.git?rev=89af02adad3cbff70f4534b46e9670460b37f6d2#89af02adad3cbff70f4534b46e9670460b37f6d2"
 dependencies = [
- "connectrpc",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -4717,6 +4716,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "weft-core",
 ]
 
 [[package]]

@@ -75,7 +75,7 @@ impl Repository {
                         Ok(())
                     }
                     .await;
-                    ledger::finish(tx, result, db).await
+                    ledger::finish(tx, result, db, rollback_error).await
                 })
             })
             .await
@@ -229,6 +229,7 @@ impl Repository {
                         meta::Column::Id,
                         1,
                         ledger_error,
+                        rollback_error,
                         move |tx, row| {
                             Box::pin(async move {
                                 check_scope(row, &expected)?;

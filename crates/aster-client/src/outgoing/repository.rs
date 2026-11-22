@@ -16,7 +16,7 @@ use weft_core::{
 };
 use weft_storage::sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, QueryFilter, TransactionTrait,
+    IntoActiveModel, JoinType, QueryFilter, QuerySelect,
 };
 
 #[derive(Clone)]
@@ -47,7 +47,7 @@ impl OutgoingStore {
                 Box::pin(async move {
                     let tx = ledger::begin(store.connection()).await.map_err(database)?;
                     let result = schema::initialize(&tx, local_node).await;
-                    ledger::finish(tx, result, database).await
+                    ledger::finish(tx, result, database, rollback_error).await
                 })
             })
             .await
@@ -91,6 +91,7 @@ impl OutgoingStore {
                         metadata::Column::Id,
                         1,
                         ledger_error,
+                        rollback_error,
                         action,
                     )
                     .await
@@ -175,23 +176,25 @@ impl OutgoingStore {
         identifier(command_id)?;
         let id = key(&self.workspace, command_id);
         self.owner
-            .storage(move |store| {
-                Box::pin(async move {
-                    // Header and content must share a read snapshot even when
-                    // another Owner uses a connection to this same SQLite file.
-                    let tx = sql!(store.connection().begin()).map_err(database)?;
-                    let result = load(&tx, id).await;
-                    ledger::finish(tx, result, database).await
-                })
-            })
+            .storage(move |store| Box::pin(async move { load(store.connection(), id).await }))
             .await
     }
 }
 
 async fn load(conn: &impl ConnectionTrait, id: String) -> Result<OutboxLoad> {
-    let row = sql!(record::Entity::find_by_id(&id).one(conn))
-        .map_err(database)?
-        .ok_or_else(missing)?;
+    // A single statement sees the same committed withdrawal for both tables.
+    let relation = record::Entity::belongs_to(content::Entity)
+        .from(record::Column::Id)
+        .to(content::Column::Id)
+        .into();
+    let (row, content) = sql!(
+        record::Entity::find_by_id(id)
+            .join(JoinType::LeftJoin, relation)
+            .select_also(content::Entity)
+            .one(conn)
+    )
+    .map_err(database)?
+    .ok_or_else(missing)?;
     let state = super::facts::snapshot(&row)?;
     if state.withdraw_requested {
         return Ok(OutboxLoad::WithdrawalRequested);
@@ -201,7 +204,7 @@ async fn load(conn: &impl ConnectionTrait, id: String) -> Result<OutboxLoad> {
             Ok(OutboxLoad::PayloadUnavailable)
         }
         PayloadAvailability::Preparing => {
-            let content = content(conn, id).await?;
+            let content = content.ok_or_else(schema_error)?;
             let text = content.preparation.ok_or_else(schema_error)?;
             let preparation = super::preparation::from_stored(&text)?;
             if Some(blake3::hash(text.as_bytes()).as_bytes().to_vec()) != row.preparation_digest {
@@ -210,7 +213,7 @@ async fn load(conn: &impl ConnectionTrait, id: String) -> Result<OutboxLoad> {
             Ok(OutboxLoad::Preparing(preparation))
         }
         PayloadAvailability::Retained => {
-            let content = content(conn, id).await?;
+            let content = content.ok_or_else(schema_error)?;
             let envelope = CommandEnvelope::from_relay(RelayEnvelope {
                 command: state.identity().ok_or_else(schema_error)?,
                 context: vec![],

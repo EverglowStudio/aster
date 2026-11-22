@@ -116,7 +116,6 @@ pub(crate) type CloseResult = weft_core::task::Owned<Result<(), AsterError>>;
 
 /// Spawn while opening on the Rust executor. Foreign destructors only signal it.
 pub(crate) struct LibraryClose {
-    stop: CancellationToken,
     result: CloseResult,
 }
 
@@ -127,22 +126,26 @@ impl LibraryClose {
         let stop = CancellationToken::new();
         let closing = stop.clone();
         let operation = Box::pin(operation);
-        let result = own_close(async move {
-            closing.cancelled().await;
-            operation.await
-        });
-        Arc::new(Self { stop, result })
+        let result = CloseResult::spawn(
+            stop,
+            async move {
+                closing.cancelled().await;
+                operation.await
+            },
+            cleanup_lost,
+        );
+        Arc::new(Self { result })
     }
 
     pub fn start(&self) -> CloseResult {
-        self.stop.cancel();
+        self.result.shutdown();
         self.result.clone()
     }
 }
 
 impl Drop for LibraryClose {
     fn drop(&mut self) {
-        self.stop.cancel();
+        self.result.shutdown();
     }
 }
 
@@ -150,12 +153,14 @@ impl Drop for LibraryClose {
 pub(crate) fn own_close(
     operation: impl std::future::Future<Output = Result<(), AsterError>> + Send + 'static,
 ) -> CloseResult {
-    CloseResult::spawn(CancellationToken::new(), operation, || {
-        Err(failure(
-            "Internal",
-            "Library cleanup ended without a result.",
-        ))
-    })
+    CloseResult::observe(operation, cleanup_lost)
+}
+
+fn cleanup_lost() -> Result<(), AsterError> {
+    Err(failure(
+        "Internal",
+        "Library cleanup ended without a result.",
+    ))
 }
 
 pub(crate) async fn close_result(result: CloseResult) -> Result<(), AsterError> {

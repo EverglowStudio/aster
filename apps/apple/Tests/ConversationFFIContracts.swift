@@ -128,7 +128,8 @@ final class ConversationFFIContracts: XCTestCase {
             _ = try await reader.pageAfterEntry(entryId: anchor, limit: ConversationModel.entryPageSize)
             XCTFail("A real entry without a successor must fail without publishing another page")
         } catch {
-            guard let error = error as? AsterError, case let .Failure(code, _) = error else { throw error }
+            guard let error = error as? AsterError, case let .Failure(code, _, errorId) = error else { throw error }
+            XCTAssertNotNil(UUID(uuidString: errorId))
             XCTAssertEqual(code, "OutOfRange")
         }
         XCTAssertEqual(reader.current().sequence, page.sequence)
@@ -159,7 +160,8 @@ final class ConversationFFIContracts: XCTestCase {
             _ = try await reader.pageAfterEntry(entryId: anchor, limit: ConversationModel.entryPageSize)
             XCTFail("The captured reader must keep its typed closed boundary")
         } catch {
-            guard let error = error as? AsterError, case let .Failure(code, _) = error else { throw error }
+            guard let error = error as? AsterError, case let .Failure(code, _, errorId) = error else { throw error }
+            XCTAssertNotNil(UUID(uuidString: errorId))
             XCTAssertEqual(code, "Closed")
         }
     }

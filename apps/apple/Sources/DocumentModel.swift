@@ -478,7 +478,7 @@ final class DocumentModel: ObservableObject {
     }
 
     static func describe(_ error: Error) -> String {
-        if let failure = error as? AsterError, case let .Failure(code, message) = failure {
+        if let failure = error as? AsterError, case let .Failure(code, message, _) = failure {
             if code == "OutcomeUnknown" {
                 return "The source change may have completed. Refresh Sources to check before trying again."
             }

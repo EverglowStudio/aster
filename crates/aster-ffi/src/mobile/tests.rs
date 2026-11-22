@@ -2,6 +2,31 @@ use super::*;
 use std::{sync::atomic::Ordering, time::Duration};
 
 #[tokio::test]
+async fn lost_close_has_one_error_id_across_concurrent_observers() {
+    let close = LibraryClose::new(async {
+        uniffi::async_runtime::current_context()
+            .unwrap()
+            .defer_cleanup(async {
+                panic!("cleanup lost");
+            })
+            .unwrap();
+        Ok(())
+    });
+    let task = close.start();
+    let (a, b) = tokio::join!(close_result(task.clone()), task.close());
+    let mut ids = [a, b, task.completed().unwrap()]
+        .map(|result| {
+            let AsterError::Failure { code, error_id, .. } = result.unwrap_err();
+            assert_eq!(code, "Internal");
+            error_id
+        })
+        .into_iter();
+    let first = ids.next().unwrap();
+    assert_eq!(first.len(), 36);
+    assert!(ids.all(|id| id == first));
+}
+
+#[tokio::test]
 async fn cache_failure_is_retained_after_runtime_client_route_and_owner_are_closed() {
     let root = tempfile::tempdir().unwrap();
     let database = format!(
