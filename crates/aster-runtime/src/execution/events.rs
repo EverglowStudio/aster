@@ -378,7 +378,7 @@ impl Worker {
             }
         };
         if readback {
-            source.event_id = format!("readback:{}", uuid::Uuid::new_v4());
+            source.event_id = format!("readback:{}", uuid::Uuid::now_v7());
         }
         if !readback && append_only(&source) {
             let mut batch = AppendBatch {

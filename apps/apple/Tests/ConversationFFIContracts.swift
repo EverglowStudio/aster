@@ -307,7 +307,7 @@ final class ConversationFFIContracts: XCTestCase {
             XCTAssertEqual(model.commands.outbox.count, beforeStale)
             // Exercise the actual Rust boundary too; a stale token cannot become a new answer.
             let actions = try await view.durableCommands()
-            let stale = try await actions.respondInput(commandId: UUID().uuidString.lowercased(),
+            let stale = try await actions.respondInput(commandId: makeUUIDv7().uuidString.lowercased(),
                 conversationId: conversation.itemId, token: question.token,
                 answers: [ChatAnswer(questionId: questions[0].id, answers: ["late answer"])])
             XCTAssertEqual(stale.payload, .notRetained)

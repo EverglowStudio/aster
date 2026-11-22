@@ -1,3 +1,4 @@
+import { uuidv7 } from "../src/uuid.ts";
 import { RendererStore } from "../src/bridge.ts";
 import { applyPatch } from "../src/patch.ts";
 import { PROTOCOL, utf8Bytes, type Ack, type Appearance, type DisplayAction, type DisplayView, type PatchOperation, type RendererEvent } from "../src/protocol.ts";
@@ -19,7 +20,7 @@ export class FixtureController {
 
   constructor() { this.sender.publish(this.view); }
 
-  private makeStore() { return new RendererStore(crypto.randomUUID(), (event) => this.onEvent(event)); }
+  private makeStore() { return new RendererStore(uuidv7(), (event) => this.onEvent(event)); }
   private readState() {
     return { store: this.store, scenario: this.scenario, appearance: this.appearance, hold: this.hold, lastAction: this.lastAction,
       recoveries: this.recoveries, sender: this.sender.diagnostics(), receiver: this.store.diagnostics() };

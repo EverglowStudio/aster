@@ -56,7 +56,7 @@ final class ConversationOwnerFFIContracts: XCTestCase {
 
     @MainActor func testMobileRunningReceiptWithoutDaemonOutboxSupportsExactControls() async throws {
         let fixture = try fixture()
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(makeUUIDv7().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
         let mobile = try await AsterLibrary.openMobile(databaseUrl: "sqlite://\(root.appendingPathComponent("mobile.db").path)?mode=rwc",
@@ -67,8 +67,8 @@ final class ConversationOwnerFFIContracts: XCTestCase {
         let commands = ConversationCommands()
         let actions = try await view.durableCommands()
         do {
-            let createID = UUID().uuidString.lowercased()
-            let sendID = UUID().uuidString.lowercased()
+            let createID = makeUUIDv7().uuidString.lowercased()
+            let sendID = makeUUIDv7().uuidString.lowercased()
             _ = try await phone.createTask(commandId: createID, title: "Remote controls", projectId: fixture.project, model: nil)
             try await eventually { try await phone.query(commandId: createID)?.owner?.status == .completed }
             let created = try await phone.query(commandId: createID)

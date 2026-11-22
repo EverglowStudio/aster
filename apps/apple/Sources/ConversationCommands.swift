@@ -35,7 +35,7 @@ final class ConversationCommands: ObservableObject {
     private var durableActions: AsterDurableConversationActions?
     private var runtimeStream: UniFfiStream<ChatCommandRuntimeSnapshot>?
     private var node: String?
-    private var epoch = UUID()
+    private var epoch = makeUUIDv7()
     private var observing: Task<Void, Never>?
     private var querying: Task<Void, Never>?
     private var calling: Task<Void, Never>?
@@ -255,7 +255,7 @@ final class ConversationCommands: ObservableObject {
     /// One FFI call hands the intent to Rust. Swift retains no replay payload or queue.
     private func admit(_ input: Input, using actions: AsterDurableConversationActions) {
         guard canPrepare else { return }
-        let id = UUID().uuidString.lowercased()
+        let id = makeUUIDv7().uuidString.lowercased()
         call {
             do {
                 switch input {
@@ -332,7 +332,7 @@ final class ConversationCommands: ObservableObject {
         let task = Task {
             await opening?.value
             await calling?.value
-            epoch = UUID()
+            epoch = makeUUIDv7()
             let retiringDurable = durableActions
             let retiringRuntimeStream = runtimeStream
             await drain.enqueue {

@@ -267,7 +267,7 @@ impl Publisher {
             self.refresh_watches().await?;
             report.watch_unavailable = self.watch.unavailable;
             self.selections = self.repository.scan_selections(true).await?.into();
-            self.epoch = uuid::Uuid::new_v4().to_string();
+            self.epoch = uuid::Uuid::now_v7().to_string();
             self.cycle = true;
             self.dirty = false;
         }

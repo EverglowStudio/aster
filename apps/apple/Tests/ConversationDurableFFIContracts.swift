@@ -118,7 +118,7 @@ final class ConversationDurableFFIContracts: XCTestCase {
                 let conversationID = try XCTUnwrap(created.conversationId)
                 let conversation = ChatConversation(itemId: conversationID, title: "Offline", projectId: fixture.project.projectId,
                     executionNodeId: fixture.node)
-                let target = ChatTurnTarget(generation: "bf4cfc62-cdcb-40f5-b938-05b58fc0f72c", threadId: "old-thread", turnId: "old-turn")
+                let target = ChatTurnTarget(generation: "019b76da-a800-70f5-b938-05b58fc0f72c", threadId: "old-thread", turnId: "old-turn")
                 let request = ChatPendingRequest(conversationId: conversationID,
                     token: ChatRequestToken(generation: target.generation, requestId: .integer(value: 7),
                         threadId: target.threadId, turnId: target.turnId, itemId: "old-item", ordinal: 1),
@@ -253,7 +253,7 @@ final class ConversationDurableFFIContracts: XCTestCase {
 
 @MainActor private final class DurableMobileFixture {
     let root: URL
-    let workspace = "swift-durable-\(UUID().uuidString.lowercased())"
+    let workspace = "swift-durable-\(makeUUIDv7().uuidString.lowercased())"
     let node = "offline-mac"
     var project: LibraryProject {
         LibraryProject(projectId: "offline-project", executionNodeId: node, title: "Synthetic offline project", itemId: "project-item")
@@ -263,7 +263,7 @@ final class ConversationDurableFFIContracts: XCTestCase {
     private(set) var actions: AsterDurableConversationActions?
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("aster-ffi-\(UUID().uuidString)", isDirectory: true)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("aster-ffi-\(makeUUIDv7().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let configuration: [String: Any] = [
             "workspace_id": workspace,

@@ -10,7 +10,7 @@ use weft_core::{
 mod batching;
 
 fn generation() -> Generation {
-    serde_json::from_str("\"fc2bd145-118d-420b-9c86-a476795b1888\"").unwrap()
+    serde_json::from_str("\"019b76da-a800-720b-9c86-a476795b1888\"").unwrap()
 }
 fn create(repository: &Repository, id: &str, conversation: &str) -> CommandEnvelope {
     CommandEnvelope::new(
@@ -183,7 +183,7 @@ async fn cleared_turn_ownership_survives_reopen_and_cannot_be_acquired_by_the_ne
                 conversation_id: "conversation".into(),
                 command: Command::Send {
                     input: InputReference {
-                        item_id: uuid::Uuid::new_v4().to_string(),
+                        item_id: uuid::Uuid::now_v7().to_string(),
                         version: vec![],
                         text_digest: blake3::hash(b"synthetic input").to_hex().to_string(),
                     },
@@ -250,7 +250,7 @@ async fn cleared_turn_ownership_survives_reopen_and_cannot_be_acquired_by_the_ne
         .await
         .unwrap();
     repository.recover().await.unwrap();
-    let next_generation = serde_json::from_str("\"fc2bd145-118d-420b-9c86-a476795b1889\"").unwrap();
+    let next_generation = serde_json::from_str("\"019b76da-a800-720b-9c86-a476795b1889\"").unwrap();
     let claimed = repository
         .claim(&queued(&repository, "send-second").await, next_generation)
         .await

@@ -126,7 +126,7 @@ private struct DocumentReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontScale = 1.0
-    @State private var rendererID = UUID()
+    @State private var rendererID = makeUUIDv7()
     @State private var rendererError: String?
 
     var body: some View {
@@ -168,7 +168,7 @@ private struct DocumentReaderView: View {
         .preference(key: NativeToolbarActionsKey.self, value: [
             NativeToolbarAction("Reload reader", systemImage: "arrow.clockwise",
                                 isDisabled: !model.isOpen, identifier: "aster.reader.reload") {
-                rendererError = nil; rendererID = UUID(); model.reloadReader()
+                rendererError = nil; rendererID = makeUUIDv7(); model.reloadReader()
             },
         ])
         #else
@@ -176,7 +176,7 @@ private struct DocumentReaderView: View {
             ToolbarItem(id: "aster.reader.reload", placement: .primaryAction) {
                 ToolbarActionButton("Reload reader", systemImage: "arrow.clockwise",
                                     isDisabled: !model.isOpen, accessibilityIdentifier: "aster.reader.reload") {
-                    rendererError = nil; rendererID = UUID(); model.reloadReader()
+                    rendererError = nil; rendererID = makeUUIDv7(); model.reloadReader()
                 }
             }
         }

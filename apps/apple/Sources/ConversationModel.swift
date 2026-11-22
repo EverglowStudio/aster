@@ -32,8 +32,8 @@ final class ConversationModel: ObservableObject {
     private var streams: [String: UniFfiStream<ChatTurnState>] = [:]
     private var reading: [String: Task<Void, Never>] = [:]
     private var readerEpochs: [String: UUID] = [:]
-    private var epoch = UUID()
-    private var selection = UUID()
+    private var epoch = makeUUIDv7()
+    private var selection = makeUUIDv7()
     private var catalogAfter = ""
     private var turnAfter = ""
     private var showLatest = true
@@ -62,7 +62,7 @@ final class ConversationModel: ObservableObject {
         self.view = view
         isOpen = true
         error = nil
-        epoch = UUID()
+        epoch = makeUUIDv7()
         let token = epoch
         let stream = view.changes()
         changes = stream
@@ -82,7 +82,7 @@ final class ConversationModel: ObservableObject {
     func select(_ conversation: ChatConversation?) {
         if selected?.itemId != conversation?.itemId { commands.steerTarget = nil }
         selected = conversation
-        selection = UUID()
+        selection = makeUUIDv7()
         turnAfter = ""
         showLatest = true
         turns = []
@@ -274,7 +274,7 @@ final class ConversationModel: ObservableObject {
     }
 
     private func observe(_ reader: AsterTurnReader, item: String, token: UUID) {
-        let readerToken = UUID()
+        let readerToken = makeUUIDv7()
         readers[item] = reader
         readerEpochs[item] = readerToken
         bodies[item] = reader.current()
@@ -329,7 +329,7 @@ final class ConversationModel: ObservableObject {
         if let closing { return await closing.value }
         isOpen = false
         commands.stopAdmission()
-        epoch = UUID()
+        epoch = makeUUIDv7()
         changes?.cancel()
         observing?.cancel()
         querying?.cancel()

@@ -11,7 +11,7 @@ use weft_core::{
 };
 
 fn generation() -> Generation {
-    serde_json::from_str("\"9a3d6730-97d1-4f66-8a6a-81e04a386310\"").unwrap()
+    serde_json::from_str("\"019b76da-a800-7f66-8a6a-81e04a386310\"").unwrap()
 }
 
 fn delivered(sequence: u64, notification: Notification) -> Event {

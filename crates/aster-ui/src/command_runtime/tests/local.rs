@@ -69,7 +69,7 @@ async fn an_offline_answer_has_identity_but_no_sqlite_payload_or_replay_on_reope
     let mobile = Mobile::open(directory.path(), &mac).await;
     let marker = "private-answer-never-in-mobile-sqlite-4719";
     let token = ServerRequestToken {
-        generation: serde_json::from_str::<Generation>("\"e1fb2708-b120-4094-9f11-8d969a5f9142\"")
+        generation: serde_json::from_str::<Generation>("\"019b76da-a800-7094-9f11-8d969a5f9142\"")
             .unwrap(),
         request_id: RequestId::String("request".into()),
         thread_id: "thread".into(),
@@ -300,7 +300,7 @@ async fn rejected_preparations_settle_and_allow_later_commands_across_reopen() {
         .actions
         .send(
             "missing".into(),
-            "74abf84a-d84f-46f3-9d1c-caf402329317".into(),
+            "019b76da-a800-76f3-9d1c-caf402329317".into(),
             None,
             "question".into(),
             vec![],

@@ -27,6 +27,7 @@ test("the bundled WKWebView resource runs from file URLs without the fixture or 
   await page.goto(new URL("../dist/index.html", import.meta.url).href);
   await expect.poll(() => page.evaluate(() => window.AsterRenderer?.session)).toBeTruthy();
   const session = await page.evaluate(() => window.AsterRenderer!.session);
+  expect(session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   const view = conversation();
   const transfer = new Transfer({ protocol: PROTOCOL, session, generation: 1, sequence: 1, kind: "snapshot", view });
   for (let ordinal = 0; ordinal <= transfer.chunkCount + 1; ordinal += 1) {

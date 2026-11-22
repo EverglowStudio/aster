@@ -30,7 +30,7 @@ fn target() -> RelayTarget {
     .unwrap()
 }
 fn generation() -> Generation {
-    wire::generation("4e7ae4be-ccf7-4014-9fce-ce6b1a2cb8ba".into()).unwrap()
+    wire::generation("019b76da-a800-7014-9fce-ce6b1a2cb8ba".into()).unwrap()
 }
 fn receipt(id: &str, revision: u64) -> CommandReceipt {
     CommandReceipt {

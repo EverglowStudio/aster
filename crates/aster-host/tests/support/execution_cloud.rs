@@ -149,7 +149,7 @@ async fn open_cloud() -> CloudFixture {
         facts
             .publisher(
                 1,
-                serde_json::from_str("\"4e7ae4be-ccf7-4014-9fce-ce6b1a2cb8ba\"").unwrap()
+                serde_json::from_str("\"019b76da-a800-7014-9fce-ce6b1a2cb8ba\"").unwrap()
             )
             .next()
             .await

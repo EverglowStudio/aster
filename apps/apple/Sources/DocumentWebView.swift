@@ -110,7 +110,7 @@ struct DocumentWebView: UIViewRepresentable {
         private var timeout: Task<Void, Never>?
         private var retryCount = 0
         private var recoveries = 0
-        private var delivery = UUID()
+        private var delivery = makeUUIDv7()
 
         init(onLink: @escaping (String) -> Void, onError: @escaping (String?) -> Void) {
             self.onLink = onLink
@@ -172,18 +172,18 @@ struct DocumentWebView: UIViewRepresentable {
         private func send() {
             guard let webView, let pending else { return }
             timeout?.cancel()
-            let nonce = UUID()
-            delivery = nonce
+            let deliveryID = makeUUIDv7()
+            delivery = deliveryID
             do {
                 let frame = try pending.frame(ordinal)
                 webView.callAsyncJavaScript("return window.AsterRenderer.receive(frame)",
                     arguments: ["frame": frame], in: nil, in: .page, completionHandler: { [weak self] result in
-                    guard let self, self.delivery == nonce else { return }
+                    guard let self, self.delivery == deliveryID else { return }
                     if case .failure = result { self.fail(.unavailable) }
                 })
                 timeout = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                    guard let self, self.delivery == nonce, self.pending != nil else { return }
+                    guard let self, self.delivery == deliveryID, self.pending != nil else { return }
                     if self.retryCount < 1 { self.retryCount += 1; self.send() }
                     else if self.recoveries < 1 { self.recoveries += 1; self.resync() }
                     else { self.fail(.timedOut) }
@@ -193,7 +193,7 @@ struct DocumentWebView: UIViewRepresentable {
 
         private func resync() {
             timeout?.cancel()
-            delivery = UUID()
+            delivery = makeUUIDv7()
             generation += 1
             sequence = 0
             pending = nil
@@ -204,7 +204,7 @@ struct DocumentWebView: UIViewRepresentable {
 
         private func fail(_ error: RendererFailure) {
             timeout?.cancel()
-            delivery = UUID()
+            delivery = makeUUIDv7()
             pending = nil
             committed = nil
             session = ""
@@ -232,7 +232,7 @@ struct DocumentWebView: UIViewRepresentable {
             guard event["session"] as? String == session else { return }
             if kind == "ack", let pending, pending.acknowledges(event, ordinal: ordinal) {
                 timeout?.cancel()
-                delivery = UUID()
+                delivery = makeUUIDv7()
                 if ordinal == pending.chunkCount + 1 {
                     // ACK proves React commit, not that a screen frame has been painted.
                     committed = (session, generation, sequence, pendingSources)
@@ -270,7 +270,7 @@ struct DocumentWebView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             timeout?.cancel()
-            delivery = UUID()
+            delivery = makeUUIDv7()
             pending = nil
             committed = nil
             session = ""
@@ -284,7 +284,7 @@ struct DocumentWebView: UIViewRepresentable {
         func close() {
             timeout?.cancel()
             timeout = nil
-            delivery = UUID()
+            delivery = makeUUIDv7()
             pending = nil
             current = nil
             committed = nil

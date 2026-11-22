@@ -80,7 +80,7 @@ fn both_transports_preserve_canonical_payload_bytes_and_reject_tampering() {
 #[test]
 fn live_request_roundtrip_preserves_id_kind_fields_and_exact_context() {
     let generation: Generation =
-        serde_json::from_str("\"4e7ae4be-ccf7-4014-9fce-ce6b1a2cb8ba\"").unwrap();
+        serde_json::from_str("\"019b76da-a800-7014-9fce-ce6b1a2cb8ba\"").unwrap();
     let payload = serde_json::json!({
         "threadId":"thread", "turnId":"turn", "itemId":"item", "startedAtMs":1,
         "command":"true", "cwd":"/synthetic", "commandActions":[{"type":"unknown","nested":{"flag":true}}],

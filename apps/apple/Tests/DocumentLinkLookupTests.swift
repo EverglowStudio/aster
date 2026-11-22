@@ -87,7 +87,7 @@ final class DocumentLinkLookupTests: XCTestCase {
             requests.append(after)
             switch requests.count {
             case 1: return DocumentLinkPage(identities: [], nextCursor: "old-cursor")
-            case 2: throw AsterError.Failure(code: "CatalogChanged", message: "Restart pagination", errorId: UUID().uuidString)
+            case 2: throw AsterError.Failure(code: "CatalogChanged", message: "Restart pagination", errorId: makeUUIDv7().uuidString)
             default: return DocumentLinkPage(identities: [self.identity("fresh")], nextCursor: nil)
             }
         }, source: { identity in self.source(identity.itemId) })

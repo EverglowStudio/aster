@@ -171,7 +171,7 @@ impl ProjectRepository {
                     let row = match existing {
                         Some(row) => row,
                         None => project::ActiveModel {
-                            id: Set(uuid::Uuid::new_v4().to_string()),
+                            id: Set(uuid::Uuid::now_v7().to_string()),
                             workspace: Set(workspace),
                             node: Set(node),
                             root: Set(root),
@@ -397,7 +397,7 @@ impl ProjectRepository {
                             row.update(&tx).await.map_err(database)?
                         }
                         None => selection::ActiveModel {
-                            id: Set(uuid::Uuid::new_v4().to_string()),
+                            id: Set(uuid::Uuid::now_v7().to_string()),
                             workspace: Set(workspace),
                             node: Set(node),
                             project_id: Set(project_id),
@@ -581,7 +581,7 @@ impl ProjectRepository {
                             row.update(&tx).await.map_err(database)?
                         }
                         None => source::ActiveModel {
-                            id: Set(uuid::Uuid::new_v4().to_string()),
+                            id: Set(uuid::Uuid::now_v7().to_string()),
                             workspace: Set(workspace),
                             node: Set(node),
                             project_id: Set(selection.project_id),
@@ -920,7 +920,7 @@ impl ProjectRepository {
                         Some(row) => row,
                         None => intent::ActiveModel {
                             source_id: Set(source_id),
-                            command_id: Set(uuid::Uuid::new_v4().to_string()),
+                            command_id: Set(uuid::Uuid::now_v7().to_string()),
                             path: Set(path),
                             status: Set(status),
                             fingerprint: Set(fingerprint),

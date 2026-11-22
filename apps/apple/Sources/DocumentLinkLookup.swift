@@ -4,9 +4,9 @@ import Foundation
 /// Native navigation reads one Rust page at a time; cursors remain opaque.
 @MainActor
 final class DocumentLinkLookup {
-    private var revision = UUID()
+    private var revision = makeUUIDv7()
 
-    func invalidate() { revision = UUID() }
+    func invalidate() { revision = makeUUIDv7() }
 
     func resolve(page: @MainActor (String) async throws -> DocumentLinkPage,
                  source: @MainActor (DocumentIdentity) async throws -> LibrarySource) async throws -> LibrarySource? {

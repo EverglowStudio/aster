@@ -256,7 +256,7 @@ impl Codex {
         let child = command
             .spawn()
             .map_err(|error| Failure::Spawn(error.kind()))?;
-        let generation = Generation(Uuid::new_v4());
+        let generation = Generation(Uuid::now_v7());
         let signal = Arc::new(Signal::default());
         let (operations, receiver) = mpsc::channel(MAX_PENDING_REQUESTS);
         let (events_tx, events_rx) = mpsc::channel(MAX_EVENTS);

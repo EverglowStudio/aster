@@ -23,7 +23,7 @@ const EXIT: i32 = 73;
 const WAIT: Duration = Duration::from_secs(15);
 
 fn generation() -> Generation {
-    serde_json::from_str("\"8d1801a9-4a55-4c40-b248-c3b9c0b466c3\"").unwrap()
+    serde_json::from_str("\"019b76da-a800-7c40-b248-c3b9c0b466c3\"").unwrap()
 }
 
 fn url(root: &Path) -> String {

@@ -90,7 +90,7 @@ async fn volatile_response_checks_full_token_target_and_durable_completion_befor
             4 => bad.token.item_id = "other-item".into(),
             5 => {
                 bad.token.generation =
-                    wire::generation("77a5beac-780c-43a1-9f99-8a1a7cf4b01a".into()).unwrap()
+                    wire::generation("019b76da-a800-73a1-9f99-8a1a7cf4b01a".into()).unwrap()
             }
             _ => bad.conversation_id = "other-conversation".into(),
         }

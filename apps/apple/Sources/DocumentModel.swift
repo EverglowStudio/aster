@@ -48,9 +48,9 @@ final class DocumentModel: ObservableObject {
     private var discovery: PeerDiscoveryBridge?
     private var wantsOpen = false
     private var refreshRequested = false
-    private var generation = UUID()
+    private var generation = makeUUIDv7()
     private var readerItem: String?
-    private var readerGeneration = UUID()
+    private var readerGeneration = makeUUIDv7()
     #if targetEnvironment(macCatalyst)
     // One input draft, retained only for an explicit identical registration retry.
     private var registrationDraft: (root: String, title: String, commandID: String)?
@@ -89,7 +89,7 @@ final class DocumentModel: ObservableObject {
         lifecycle = "Opening library"
         let config = try configuration ?? LocalConfiguration.load()
         configuration = config
-        generation = UUID()
+        generation = makeUUIDv7()
         let epoch = generation
         #if targetEnvironment(macCatalyst)
         guard let socket = config.socketPath else { throw LocalConfiguration.failure("Configure the local Aster daemon connection.") }
@@ -393,7 +393,7 @@ final class DocumentModel: ObservableObject {
                 let directory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
                 let root = directory ? url : url.deletingLastPathComponent()
                 if registrationDraft?.root != root.path || registrationDraft?.title != root.lastPathComponent {
-                    registrationDraft = (root.path, root.lastPathComponent, UUID().uuidString)
+                    registrationDraft = (root.path, root.lastPathComponent, makeUUIDv7().uuidString)
                 }
                 guard let draft = registrationDraft else { return }
                 let project = try await control.registerProject(commandId: draft.commandID,
@@ -425,7 +425,7 @@ final class DocumentModel: ObservableObject {
 
     private func closeReader() async throws {
         // A late terminal event from the old reader must not request another open.
-        readerGeneration = UUID()
+        readerGeneration = makeUUIDv7()
         var failure: Error?
         do { try await reader?.close() } catch { failure = error }
         do { try await readStream?.close() } catch { failure = failure ?? error }
@@ -441,7 +441,7 @@ final class DocumentModel: ObservableObject {
     private func closeRuntime() async throws {
         lifecycle = "Closing library"
         isOpen = false
-        generation = UUID()
+        generation = makeUUIDv7()
         resolvingLink?.cancel()
         discovery?.stop()
         discovery = nil

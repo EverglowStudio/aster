@@ -1,3 +1,4 @@
+import { uuidv7 } from "./uuid.ts";
 import { createRoot } from "react-dom/client";
 import { RendererStore, type ReceiveResult } from "./bridge.ts";
 import { Renderer } from "./Renderer.tsx";
@@ -11,7 +12,7 @@ declare global {
   }
 }
 
-const store = new RendererStore(crypto.randomUUID(), (event) => {
+const store = new RendererStore(uuidv7(), (event) => {
   const handler = window.webkit?.messageHandlers?.asterRenderer;
   if (!handler) throw new Error("Native display bridge unavailable");
   handler.postMessage(event);

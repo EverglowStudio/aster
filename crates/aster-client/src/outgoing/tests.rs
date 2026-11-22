@@ -59,7 +59,7 @@ fn preparation() -> Preparation {
 
 fn turn() -> TurnTarget {
     TurnTarget {
-        generation: serde_json::from_str::<Generation>("\"fc2bd145-118d-420b-9c86-a476795b1888\"")
+        generation: serde_json::from_str::<Generation>("\"019b76da-a800-720b-9c86-a476795b1888\"")
             .unwrap(),
         thread_id: "thread".into(),
         turn_id: "turn".into(),

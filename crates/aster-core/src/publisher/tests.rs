@@ -299,7 +299,7 @@ async fn cancelled_deselection_discards_stale_work(scan_worker: bool) {
     f.publisher.scope = Some(scope);
     f.publisher.cycle = true;
     f.publisher.dirty = false;
-    f.publisher.epoch = uuid::Uuid::new_v4().to_string();
+    f.publisher.epoch = uuid::Uuid::now_v7().to_string();
     let mut deselect = Box::pin(f.publisher.deselect(&selection.id));
     let persisted = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::select! {
@@ -925,6 +925,12 @@ async fn publisher_permission_and_size_failures_keep_last_good() {
 #[tokio::test]
 async fn publisher_project_identity_is_node_local_and_root_is_never_replicated() {
     let mut f = Fixture::new().await;
+    assert_eq!(
+        uuid::Uuid::parse_str(&f.project.project_id)
+            .unwrap()
+            .get_version_num(),
+        7
+    );
     assert_eq!(
         f.publisher
             .repository

@@ -129,7 +129,7 @@ private struct ConversationDetail: View {
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontScale = 1.0
     @State private var rendererError: String?
-    @State private var rendererID = UUID()
+    @State private var rendererID = makeUUIDv7()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -143,7 +143,7 @@ private struct ConversationDetail: View {
                     .accessibilityIdentifier("aster.chat.turns.latest")
                 Spacer()
                 if model.loading { ProgressView() }
-                Button("Reload display") { rendererID = UUID(); rendererError = nil; model.reloadBodies() }
+                Button("Reload display") { rendererID = makeUUIDv7(); rendererError = nil; model.reloadBodies() }
                     .disabled(!model.isOpen).accessibilityIdentifier("aster.chat.reload")
             }.font(.caption).padding(.horizontal)
             if let error = rendererError { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal) }
