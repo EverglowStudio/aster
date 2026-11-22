@@ -345,7 +345,7 @@ async fn role_turns_have_canonical_identity_causal_edges_and_metadata_only_pages
             .await
             .unwrap()
             .item_count,
-        3
+        7
     );
     let metadata = f
         .client
@@ -605,7 +605,7 @@ async fn tool_results_and_thoughts_keep_stable_internal_entries_without_more_ite
             .await
             .unwrap()
             .item_count,
-        3
+        7
     );
     let first = f.repo.entries(&f.key().item_id, None, 2).await.unwrap();
     assert_eq!(first.entries.len(), 2);
@@ -1530,4 +1530,60 @@ async fn ready_raw_prefixes_remain_preparing_until_the_publication_marker_arrive
     }
     peer.close().await.unwrap();
     f.owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn writer_schema_reopens_with_the_same_formal_relation_items() {
+    use weft_core::items::{RELATION_SCHEMA_TYPE, SCHEMA_DEFINITION_PROPERTY};
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}", dir.path().join("schema.sqlite").display());
+    let mut previous = None;
+    for _ in 0..2 {
+        let owner = Owner::open(&url).await.unwrap();
+        let repo = Conversations::for_owner(owner.clone(), "schema-boot".into()).unwrap();
+        repo.install_schema().await.unwrap();
+        let result = owner
+            .item_query(QueryItems {
+                space: repo.space().clone(),
+                query: ItemQuery {
+                    scope: ItemQueryScope::All,
+                    predicate: ItemPredicate::Filter {
+                        filter: ItemFilter {
+                            types: vec![RELATION_SCHEMA_TYPE.into()],
+                            properties: vec![],
+                        },
+                    },
+                    order: vec![],
+                },
+                after: String::new(),
+                limit: 3,
+            })
+            .await
+            .unwrap();
+        let mut definitions = BTreeMap::new();
+        for entry in result.entries {
+            let item = owner
+                .item_get(GetItem {
+                    space: repo.space().clone(),
+                    item_id: entry.item.id.clone(),
+                })
+                .await
+                .unwrap();
+            let declaration = &item.properties[SCHEMA_DEFINITION_PROPERTY];
+            definitions.insert(
+                declaration["name"].as_str().unwrap().to_owned(),
+                entry.item.id,
+            );
+        }
+        assert_eq!(
+            definitions.keys().map(String::as_str).collect::<Vec<_>>(),
+            [CAUSES_RELATION, CONTAINS_RELATION]
+        );
+        assert!(!result.has_more);
+        if let Some(saved) = previous.as_ref() {
+            assert_eq!(saved, &definitions);
+        }
+        previous = Some(definitions);
+        owner.close().await.unwrap();
+    }
 }

@@ -1,19 +1,11 @@
 use crate::{
-    DaemonConfig, Result,
-    control::{Control, wait},
-    lease::Lease,
-    registration::Registrations,
-    scope, unavailable,
+    DaemonConfig, Result, control::Control, registration::Registrations, scope, unavailable,
 };
 use aster_core::publisher::{Publisher, PublisherQueueObserver};
 use aster_runtime::{execution::ExecutionOwner, execution_service::ExecutionService};
 use futures::StreamExt;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
-use tokio::{
-    net::TcpListener,
-    sync::{oneshot, watch},
-    task::JoinSet,
-};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinSet};
 use weft_core::{
     CancellationToken, ConnectError,
     client::Client,
@@ -42,7 +34,7 @@ pub struct Daemon {
     route: Option<Arc<RouteSession>>,
     address: DaemonAddress,
     stop: CancellationToken,
-    done: watch::Receiver<Option<Result<()>>>,
+    done: crate::Completion,
     publisher_queue: PublisherQueueObserver,
 }
 
@@ -51,8 +43,15 @@ impl Daemon {
     /// No network listener starts and no source is selected by initialization.
     pub async fn initialize(config: &DaemonConfig) -> Result<()> {
         scope(&config.workspace)?;
-        let lease = Lease::acquire(&config.database, &config.socket, true)?;
-        let url = lease.database_url()?;
+        let lease = weft_host::DatabaseLease::acquire(
+            &config.database,
+            &config.socket,
+            true,
+            ".aster.lock",
+            weft_host::ParentAccess::Private,
+        )
+        .map_err(lease_error)?;
+        let url = lease.database_url().map_err(lease_error)?;
         Owner::migrate(&url).await?;
         let owner = Owner::open_with_route(&url, &reserved_route(config)?).await?;
         let initialized = async {
@@ -125,11 +124,20 @@ impl Daemon {
             }
             None => None,
         };
-        let mut lease = Lease::acquire(&config.database, &config.socket, false)?;
-        let unix = lease.bind().await?;
+        let mut lease = weft_host::DatabaseLease::acquire(
+            &config.database,
+            &config.socket,
+            false,
+            ".aster.lock",
+            weft_host::ParentAccess::Private,
+        )
+        .map_err(lease_error)?;
+        let unix = lease.bind().map_err(lease_error)?;
         // Reserve the cloud pairing even when disabled in this launch; removing
         // cloud configuration must not resurrect a previously saved sync loop.
-        let owner = Owner::open_with_route(&lease.database_url()?, &route_config).await?;
+        let owner =
+            Owner::open_with_route(&lease.database_url().map_err(lease_error)?, &route_config)
+                .await?;
         let route = match cloud_record {
             Some(record) => {
                 let result = async {
@@ -316,137 +324,141 @@ impl Daemon {
                     .map_err(|_| unavailable("daemon LAN listener failed"))
             });
         }
-        let (finished, done) = watch::channel(None);
         let cancellation = stop.clone();
         let owned = owner.clone();
         let sync = route.clone();
         let publisher_queue = control.publisher_queue_observer();
-        tokio::spawn(async move {
-            let mut changes = owned.changes();
-            let failure = async {
-                loop {
-                    if let Err(error) = changes.borrow_and_update().clone() {
-                        return error;
+        let done = crate::Completion::spawn(
+            stop.clone(),
+            async move {
+                let mut changes = owned.changes();
+                let failure = async {
+                    loop {
+                        if let Err(error) = changes.borrow_and_update().clone() {
+                            return error;
+                        }
+                        if changes.changed().await.is_err() {
+                            return unavailable("daemon storage worker stopped");
+                        }
                     }
-                    if changes.changed().await.is_err() {
-                        return unavailable("daemon storage worker stopped");
-                    }
-                }
-            };
-            let cloud_failure = async {
-                let Some(route) = &sync else {
-                    return futures::future::pending::<ConnectError>().await;
                 };
-                let mut states = route.watch();
-                while let Some(state) = states.next().await {
-                    if matches!(state.phase, RoutePhase::Failed | RoutePhase::Closed) {
-                        return unavailable("cloud route worker stopped");
-                    }
-                }
-                unavailable("cloud route state stream stopped")
-            };
-            let publication_failure = async {
-                #[cfg(target_os = "macos")]
-                if let Some(publisher) = &bonjour {
-                    return match wait(publisher.done.clone()).await {
-                        Err(error) => error,
-                        Ok(()) => unavailable("Bonjour publisher stopped unexpectedly"),
+                let cloud_failure = async {
+                    let Some(route) = &sync else {
+                        return futures::future::pending::<ConnectError>().await;
                     };
-                }
-                futures::future::pending::<ConnectError>().await
-            };
-            let execution_failure = async {
-                let Some(execution) = &execution else {
-                    return futures::future::pending::<ConnectError>().await;
+                    let mut states = route.watch();
+                    while let Some(state) = states.next().await {
+                        if matches!(state.phase, RoutePhase::Failed | RoutePhase::Closed) {
+                            return unavailable("cloud route worker stopped");
+                        }
+                    }
+                    unavailable("cloud route state stream stopped")
                 };
-                match execution
-                    .wait_closed()
-                    .await
-                    .and_then(crate::execution::closed)
-                {
-                    Err(error) => error,
-                    Ok(()) => unavailable("execution owner stopped unexpectedly"),
+                let publication_failure = async {
+                    #[cfg(target_os = "macos")]
+                    if let Some(publisher) = &bonjour {
+                        return match publisher.done.wait().await {
+                            Err(error) => error,
+                            Ok(()) => unavailable("Bonjour publisher stopped unexpectedly"),
+                        };
+                    }
+                    futures::future::pending::<ConnectError>().await
+                };
+                let execution_failure = async {
+                    let Some(execution) = &execution else {
+                        return futures::future::pending::<ConnectError>().await;
+                    };
+                    match execution
+                        .wait_closed()
+                        .await
+                        .and_then(crate::execution::closed)
+                    {
+                        Err(error) => error,
+                        Ok(()) => unavailable("execution owner stopped unexpectedly"),
+                    }
+                };
+                let commands_failure = async {
+                    match &commands {
+                        Some((runtime, _)) => match runtime.wait().await {
+                            Err(error) => crate::durable::error(error),
+                            Ok(()) => unavailable("command runtime stopped unexpectedly"),
+                        },
+                        None => futures::future::pending().await,
+                    }
+                };
+                let outbound_failure = async {
+                    match &outbound {
+                        Some(outbound) => outbound.failed().await,
+                        None => futures::future::pending().await,
+                    }
+                };
+                let business = tokio::select! { biased;
+                    _ = cancellation.cancelled() => Ok(()),
+                    result = control.done.wait() => result.and(Err(unavailable("publisher stopped unexpectedly"))),
+                    error = failure => Err(error),
+                    error = cloud_failure => Err(error),
+                    error = publication_failure => Err(error),
+                    error = execution_failure => Err(error),
+                    error = commands_failure => Err(error),
+                    error = outbound_failure => Err(error),
+                    result = listeners.join_next() => listener_result(result),
+                };
+                let mut cleanup = Ok(());
+                control.stop();
+                if let Some(outbound) = &outbound {
+                    outbound.stop();
                 }
-            };
-            let commands_failure = async {
-                match &commands {
-                    Some((runtime, _)) => match runtime.wait().await {
-                        Err(error) => crate::durable::error(error),
-                        Ok(()) => unavailable("command runtime stopped unexpectedly"),
-                    },
-                    None => futures::future::pending().await,
+                // Drain durable admission/preparation while its direct execution
+                // handle and Owner are still alive. This also terminates Unix watches.
+                if let Some((runtime, _)) = &commands {
+                    cleanup = cleanup.and(runtime.close().await.map_err(crate::durable::error));
                 }
-            };
-            let outbound_failure = async {
-                match &outbound {
-                    Some(outbound) => outbound.failed().await,
-                    None => futures::future::pending().await,
+                // Stop execution admission and own its drain before awaiting Bonjour
+                // or listeners. Execution Watch must finish before listener join;
+                // the shared Owner and route remain alive throughout this cleanup.
+                let execution_close = execution.map(|execution| {
+                    tokio::spawn(async move {
+                        execution.close().await.and_then(crate::execution::closed)
+                    })
+                });
+                #[cfg(target_os = "macos")]
+                if let Some(publisher) = &mut bonjour {
+                    let closed = publisher.close().await;
+                    cleanup = cleanup.and(closed);
                 }
-            };
-            let mut result = tokio::select! { biased;
-                _ = cancellation.cancelled() => Ok(()),
-                result = wait(control.done.clone()) => result.and(Err(unavailable("publisher stopped unexpectedly"))),
-                error = failure => Err(error),
-                error = cloud_failure => Err(error),
-                error = publication_failure => Err(error),
-                error = execution_failure => Err(error),
-                error = commands_failure => Err(error),
-                error = outbound_failure => Err(error),
-                result = listeners.join_next() => listener_result(result),
-            };
-            control.stop();
-            if let Some(outbound) = &outbound {
-                outbound.stop();
-            }
-            // Drain durable admission/preparation while its direct execution
-            // handle and Owner are still alive. This also terminates Unix watches.
-            if let Some((runtime, _)) = &commands {
-                result = result.and(runtime.close().await.map_err(crate::durable::error));
-            }
-            // Stop execution admission and own its drain before awaiting Bonjour
-            // or listeners. Execution Watch must finish before listener join;
-            // the shared Owner and route remain alive throughout this cleanup.
-            let execution_close = execution.map(|execution| {
-                tokio::spawn(
-                    async move { execution.close().await.and_then(crate::execution::closed) },
-                )
-            });
-            #[cfg(target_os = "macos")]
-            if let Some(publisher) = &mut bonjour {
-                let closed = publisher.close().await;
-                result = result.and(closed);
-            }
-            listener_stop.cancel();
-            while let Some(joined) = listeners.join_next().await {
-                let next = listener_result(Some(joined));
-                result = result.and(next);
-            }
-            if let Some(execution_close) = execution_close {
-                let closed = execution_close
-                    .await
-                    .map_err(|_| unavailable("execution cleanup worker stopped"))
-                    .and_then(|result| result);
-                result = result.and(closed);
-            }
-            if let Some(outbound) = &outbound {
-                // Native reap/recover is complete. The still-live route carries
-                // real final facts, then the guard and borrowed client are dropped.
-                result = result.and(outbound.close().await);
-            }
-            let closed = control.close().await;
-            result = result.and(closed);
-            if let Some(route) = sync {
-                let closed = route
-                    .close()
-                    .await
-                    .map_err(|_| unavailable("cloud route did not drain"));
-                result = result.and(closed);
-            }
-            let closed = owned.close().await;
-            result = result.and(closed);
-            drop(lease);
-            finished.send_replace(Some(result));
-        });
+                listener_stop.cancel();
+                while let Some(joined) = listeners.join_next().await {
+                    let next = listener_result(Some(joined));
+                    cleanup = cleanup.and(next);
+                }
+                if let Some(execution_close) = execution_close {
+                    let closed = execution_close
+                        .await
+                        .map_err(|_| unavailable("execution cleanup worker stopped"))
+                        .and_then(|result| result);
+                    cleanup = cleanup.and(closed);
+                }
+                if let Some(outbound) = &outbound {
+                    // Native reap/recover is complete. The still-live route carries
+                    // real final facts, then the guard and borrowed client are dropped.
+                    cleanup = cleanup.and(outbound.close().await);
+                }
+                let closed = control.close().await;
+                cleanup = cleanup.and(closed);
+                if let Some(route) = sync {
+                    let closed = route
+                        .close()
+                        .await
+                        .map_err(|_| unavailable("cloud route did not drain"));
+                    cleanup = cleanup.and(closed);
+                }
+                let closed = owned.close().await;
+                cleanup = cleanup.and(closed);
+                drop(lease);
+                weft_core::task::Outcome { business, cleanup }.connect_result()
+            },
+            crate::task_lost,
+        );
         let daemon = Self {
             owner,
             workspace: config.workspace,
@@ -458,7 +470,7 @@ impl Daemon {
         };
         #[cfg(target_os = "macos")]
         if let Some(announcement) = announcement
-            && let Err(error) = wait(announcement).await
+            && let Err(error) = announcement.wait().await
         {
             // Cleanup was transferred before waiting for the real Add callback.
             // Dropping this open future also drops daemon and requests shutdown.
@@ -514,7 +526,7 @@ impl Daemon {
             .await
     }
     pub async fn wait_stopped(&self) -> Result<()> {
-        wait(self.done.clone()).await
+        self.done.wait().await
     }
     pub async fn close(&self) -> Result<()> {
         self.stop.cancel();
@@ -525,6 +537,21 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         self.stop.cancel();
     }
+}
+
+fn lease_error(error: std::io::Error) -> ConnectError {
+    use std::io::ErrorKind;
+    let result = match error.kind() {
+        ErrorKind::AddrInUse => ConnectError::already_exists("database or socket already owned"),
+        ErrorKind::NotFound => {
+            ConnectError::failed_precondition("initialize the daemon database before serving")
+        }
+        ErrorKind::InvalidInput => {
+            ConnectError::invalid_argument("invalid database or socket path")
+        }
+        _ => unavailable("host lease unavailable"),
+    };
+    result.with_source(error)
 }
 
 fn reserved_route(config: &DaemonConfig) -> Result<RouteConfig> {

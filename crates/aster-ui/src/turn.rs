@@ -27,7 +27,7 @@ pub struct TurnReader {
     state: watch::Receiver<TurnViewState>,
     pages: mpsc::Sender<PageRequest>,
     stop: CancellationToken,
-    done: watch::Receiver<Option<Result<()>>>,
+    done: crate::Completion,
 }
 
 impl TurnReader {
@@ -59,9 +59,9 @@ impl TurnReader {
         };
         let (publish, state_rx) = watch::channel(state.clone());
         let (pages_tx, pages) = mpsc::channel(MAX_UI_OPERATIONS);
-        let (done_tx, done) = watch::channel(None);
         let stop = CancellationToken::new();
-        let task = weft_core::spawn(
+        let done = crate::Completion::spawn(
+            stop.clone(),
             Actor {
                 client,
                 state,
@@ -76,15 +76,8 @@ impl TurnReader {
                 _permit: permit,
             }
             .run(),
+            crate::task_lost,
         );
-        weft_core::spawn(async move {
-            let result = task
-                .wait()
-                .await
-                .map_err(|error| UiError::new("Internal", error.to_string()))
-                .and_then(|v| v);
-            done_tx.send_replace(Some(result));
-        });
         Ok(Arc::new(Self {
             state: state_rx,
             pages: pages_tx,
@@ -138,7 +131,7 @@ impl TurnReader {
     }
     pub async fn close(&self) -> Result<()> {
         self.stop.cancel();
-        wait(self.done.clone()).await
+        self.done.wait().await
     }
 }
 impl Drop for TurnReader {
@@ -365,18 +358,4 @@ fn observe(
             weft_core::sleep(Duration::from_millis(250 * (1u64 << (failures - 1).min(4)))).await;
         }
     })
-}
-
-pub(crate) async fn wait(mut done: watch::Receiver<Option<Result<()>>>) -> Result<()> {
-    loop {
-        if let Some(result) = done.borrow_and_update().clone() {
-            return result;
-        }
-        done.changed().await.map_err(|_| {
-            UiError::new(
-                "Internal",
-                "conversation UI task ended without close result",
-            )
-        })?;
-    }
 }

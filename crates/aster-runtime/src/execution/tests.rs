@@ -10,7 +10,7 @@ use aster_core::{
 };
 use futures::StreamExt;
 use tokio::sync::{mpsc, watch};
-use tokio_util::sync::CancellationToken;
+use weft_core::CancellationToken;
 use weft_core::service::Owner;
 
 use super::{

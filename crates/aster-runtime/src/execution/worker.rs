@@ -7,7 +7,7 @@ use aster_core::{
 };
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_util::sync::CancellationToken;
+use weft_core::CancellationToken;
 use weft_core::{ConnectError, ErrorCode, relay::RelayCommand};
 
 use super::dispatch::Completion;

@@ -2,12 +2,28 @@ use super::entities::{fact, meta};
 use crate::{Result, unavailable};
 use aster_client::execution::{command::*, facts::wire as facts_wire, wire, *};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    DbBackend, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Schema, Set,
-    TransactionTrait,
+    ActiveModelTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, IntoActiveModel,
 };
 use std::sync::Arc;
 use weft_core::{ConnectError, relay::RelayTarget, service::Owner};
+use weft_storage::ledger;
+
+fn layout_schema(conn: &impl ConnectionTrait) -> weft_storage::schema::ProductSchema {
+    weft_storage::schema::ProductSchema::new(
+        conn.get_database_backend(),
+        "aster_execution_fact",
+        1,
+        meta::Entity,
+        "version",
+    )
+    .table(fact::Entity)
+    .index(
+        "aster_execution_fact_page",
+        "aster_execution_fact",
+        &["revision"],
+        false,
+    )
+}
 
 const MAX_FACTS: i64 = 100_000;
 const MAX_METADATA: i64 = 64 * 1024 * 1024;
@@ -30,45 +46,36 @@ impl Repository {
         owner
             .storage_write(move |store| {
                 Box::pin(async move {
-                    let tx = begin(store.connection()).await?;
+                    let tx = ledger::begin(store.connection()).await.map_err(db)?;
                     let result = async {
-                        let schema = Schema::new(tx.get_database_backend());
-                        tx.execute(&schema.create_table_from_entity(meta::Entity))
+                        layout_schema(&tx)
+                            .initialize(
+                                &tx,
+                                &[
+                                    ("workspace", target.workspace_id.clone().into()),
+                                    ("node", target.node_id.clone().into()),
+                                    ("incarnation", 0i64.into()),
+                                    ("generation", String::new().into()),
+                                    ("lease", String::new().into()),
+                                    ("source_revision", Option::<i64>::None.into()),
+                                    ("source_command", Option::<String>::None.into()),
+                                    ("revision", 0i64.into()),
+                                    ("count", 0i64.into()),
+                                    ("bytes", 0i64.into()),
+                                ],
+                            )
                             .await
-                            .map_err(db)?;
-                        tx.execute(&schema.create_table_from_entity(fact::Entity))
+                            .map_err(weft_core::service::storage_error)?;
+                        let row = meta::Entity::find_by_id(1)
+                            .one(&tx)
                             .await
-                            .map_err(db)?;
-                        use sea_orm::sea_query::{Alias, Index};
-                        tx.execute(
-                            Index::create()
-                                .name("aster_execution_fact_page")
-                                .table(Alias::new("aster_execution_fact"))
-                                .col(Alias::new("revision")),
-                        )
-                        .await
-                        .map_err(db)?;
-                        meta::ActiveModel {
-                            id: Set(1),
-                            version: Set(1),
-                            workspace: Set(target.workspace_id),
-                            node: Set(target.node_id),
-                            incarnation: Set(0),
-                            generation: Set(String::new()),
-                            lease: Set(String::new()),
-                            source_revision: Set(None),
-                            source_command: Set(None),
-                            revision: Set(0),
-                            count: Set(0),
-                            bytes: Set(0),
-                        }
-                        .insert(&tx)
-                        .await
-                        .map_err(db)?;
+                            .map_err(db)?
+                            .ok_or_else(unsupported)?;
+                        check_scope(&row, &target)?;
                         Ok(())
                     }
                     .await;
-                    complete(tx, result).await
+                    ledger::finish(tx, result, db).await
                 })
             })
             .await
@@ -79,18 +86,16 @@ impl Repository {
         owner
             .storage(move |store| {
                 Box::pin(async move {
+                    layout_schema(store.connection())
+                        .validate(store.connection())
+                        .await
+                        .map_err(weft_core::service::storage_error)?;
                     let row = meta::Entity::find_by_id(1)
                         .one(store.connection())
                         .await
                         .map_err(layout)?
                         .ok_or_else(unsupported)?;
                     check_scope(&row, &expected)?;
-                    // Check the complete current projection even when it has no rows.
-                    fact::Entity::find()
-                        .limit(1)
-                        .all(store.connection())
-                        .await
-                        .map_err(layout)?;
                     Ok(())
                 })
             })
@@ -114,30 +119,21 @@ impl Repository {
     }
     pub async fn acquire(&self, lease: PublisherLease) -> Result<Head> {
         facts_wire::encode_lease(lease.clone())?;
-        let expected = self.target.clone();
-        self.owner
-            .storage_write(move |store| {
-                Box::pin(async move {
-                    let tx = begin(store.connection()).await?;
-                    let result = async {
-                        let row = lock(&tx, &expected).await?;
-                        if lease.incarnation_revision < row.incarnation as u64
-                            || (lease.incarnation_revision == row.incarnation as u64
-                                && lease.generation.to_string() != row.generation)
-                        {
-                            return Err(stale());
-                        }
-                        let mut update = row.into_active_model();
-                        update.incarnation = Set(lease.incarnation_revision as i64);
-                        update.generation = Set(lease.generation.to_string());
-                        update.lease = Set(lease.token);
-                        head(&update.update(&tx).await.map_err(db)?)
-                    }
-                    .await;
-                    complete(tx, result).await
-                })
+        self.write(move |_, row| {
+            Box::pin(async move {
+                if lease.incarnation_revision < row.incarnation as u64
+                    || (lease.incarnation_revision == row.incarnation as u64
+                        && lease.generation.to_string() != row.generation)
+                {
+                    return Err(stale());
+                }
+                row.incarnation = lease.incarnation_revision as i64;
+                row.generation = lease.generation.to_string();
+                row.lease = lease.token;
+                head(row)
             })
-            .await
+        })
+        .await
     }
     pub async fn publish(
         &self,
@@ -162,70 +158,85 @@ impl Repository {
                 ));
             }
         }
+        self.write(move |tx, row| {
+            Box::pin(async move {
+                if row.lease != lease.token
+                    || row.incarnation as u64 != lease.incarnation_revision
+                    || row.generation != lease.generation.to_string()
+                {
+                    return Err(stale());
+                }
+                let current = head(row)?.cursor;
+                let replay = after != current;
+                if replay && (after > current || page.through > current) {
+                    return Err(ConnectError::failed_precondition(
+                        "facts source cursor mismatch",
+                    ));
+                }
+                for receipt in page.entries {
+                    if replay {
+                        let prior = fact::Entity::find_by_id(&receipt.command_id)
+                            .one(tx)
+                            .await
+                            .map_err(db)?
+                            .ok_or_else(|| {
+                                ConnectError::failed_precondition("facts replay is not committed")
+                            })?;
+                        let prior = decode(&prior)?.receipt;
+                        if receipt.revision > prior.revision {
+                            return Err(ConnectError::failed_precondition(
+                                "facts replay is not committed",
+                            ));
+                        }
+                    }
+                    put(tx, row, receipt, None, 0).await?;
+                }
+                for delivery in deliveries {
+                    let (receipt, withdrawal) = match delivery.result {
+                        DeliveryAcceptance::Command(receipt) => (receipt, None),
+                        DeliveryAcceptance::Withdrawal(value) => {
+                            (facts_wire::withdrawal_receipt(&value).clone(), Some(value))
+                        }
+                    };
+                    put(tx, row, receipt, withdrawal, delivery.relay_revision).await?;
+                }
+                if !replay {
+                    row.source_revision = page.through.as_ref().map(|v| v.revision as i64);
+                    row.source_command = page.through.map(|v| v.command_id);
+                }
+                head(row)
+            })
+        })
+        .await
+    }
+    async fn write<T, F>(&self, action: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a DatabaseTransaction,
+                &'a mut meta::Model,
+            ) -> ledger::LedgerFuture<'a, Result<T>>
+            + Send
+            + 'static,
+    {
         let expected = self.target.clone();
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
-                    let tx = begin(store.connection()).await?;
-                    let result = async {
-                        let mut row = lock(&tx, &expected).await?;
-                        if row.lease != lease.token
-                            || row.incarnation as u64 != lease.incarnation_revision
-                            || row.generation != lease.generation.to_string()
-                        {
-                            return Err(stale());
-                        }
-                        let current = head(&row)?.cursor;
-                        let replay = after != current;
-                        if replay && (after > current || page.through > current) {
-                            return Err(ConnectError::failed_precondition(
-                                "facts source cursor mismatch",
-                            ));
-                        }
-                        for receipt in page.entries {
-                            if replay {
-                                let prior = fact::Entity::find_by_id(&receipt.command_id)
-                                    .one(&tx)
-                                    .await
-                                    .map_err(db)?
-                                    .ok_or_else(|| {
-                                        ConnectError::failed_precondition(
-                                            "facts replay is not committed",
-                                        )
-                                    })?;
-                                let prior = decode(&prior)?.receipt;
-                                if receipt.revision > prior.revision {
-                                    return Err(ConnectError::failed_precondition(
-                                        "facts replay is not committed",
-                                    ));
-                                }
-                            }
-                            put(&tx, &mut row, receipt, None, 0).await?;
-                        }
-                        for delivery in deliveries {
-                            let (receipt, withdrawal) = match delivery.result {
-                                DeliveryAcceptance::Command(receipt) => (receipt, None),
-                                DeliveryAcceptance::Withdrawal(value) => {
-                                    (facts_wire::withdrawal_receipt(&value).clone(), Some(value))
-                                }
-                            };
-                            put(&tx, &mut row, receipt, withdrawal, delivery.relay_revision)
-                                .await?;
-                        }
-                        if !replay {
-                            row.source_revision = page.through.as_ref().map(|v| v.revision as i64);
-                            row.source_command = page.through.map(|v| v.command_id);
-                        }
-                        let value = head(&row)?;
-                        row.into_active_model()
-                            .reset_all()
-                            .update(&tx)
-                            .await
-                            .map_err(db)?;
-                        Ok(value)
-                    }
-                    .await;
-                    complete(tx, result).await
+                    ledger::write_scope(
+                        store.connection(),
+                        meta::Entity,
+                        meta::Column::Id,
+                        1,
+                        ledger_error,
+                        move |tx, row| {
+                            Box::pin(async move {
+                                check_scope(row, &expected)?;
+                                action(tx, row).await
+                            })
+                        },
+                    )
+                    .await
                 })
             })
             .await
@@ -251,28 +262,31 @@ impl Repository {
         self.owner
             .storage(move |store| {
                 Box::pin(async move {
-                    let mut rows = fact::Entity::find()
-                        .filter(fact::Column::Revision.gt(after as i64))
-                        .order_by_asc(fact::Column::Revision)
-                        .limit(u64::from(limit) + 1)
-                        .all(store.connection())
-                        .await
-                        .map_err(db)?;
-                    let has_more = rows.len() > limit as usize;
-                    rows.truncate(limit as usize);
-                    let through = rows.last().map_or(after, |row| row.revision as u64);
+                    let rows = ledger::sequence_page(
+                        fact::Entity::find(),
+                        fact::Column::Revision,
+                        after,
+                        limit,
+                    )
+                    .all(store.connection())
+                    .await
+                    .map_err(db)?;
+                    let page =
+                        ledger::Page::collect(rows, after, limit, usize::MAX, corrupt, |row| {
+                            let revision = row.revision as u64;
+                            Ok::<_, ConnectError>((
+                                revision,
+                                0,
+                                OwnerFactChange {
+                                    revision,
+                                    fact: decode(&row)?,
+                                },
+                            ))
+                        })?;
                     let page = OwnerFactsPage {
-                        entries: rows
-                            .iter()
-                            .map(|row| {
-                                Ok(OwnerFactChange {
-                                    revision: row.revision as u64,
-                                    fact: decode(row)?,
-                                })
-                            })
-                            .collect::<Result<_>>()?,
-                        through,
-                        has_more,
+                        entries: page.entries,
+                        through: page.through,
+                        has_more: page.has_more,
                     };
                     facts_wire::encode_page(page.clone())?;
                     Ok(page)
@@ -307,8 +321,8 @@ async fn put(
     };
     if let Some(prior) = &prior {
         let old = decode(prior)?.receipt;
-        if old.digest != receipt.digest
-            || old.accepted_sequence != receipt.accepted_sequence
+        ledger::verify(&old.digest, &receipt.digest).map_err(ledger_error)?;
+        if old.accepted_sequence != receipt.accepted_sequence
             || (old.revision == receipt.revision && old != receipt)
         {
             return Err(conflict());
@@ -347,18 +361,19 @@ async fn put(
         return Ok(());
     }
     let previous_bytes = prior.as_ref().map_or(0, metadata_bytes);
-    let next_bytes = meta.bytes - previous_bytes + metadata_bytes(&row);
-    if (prior.is_none() && meta.count >= MAX_FACTS) || next_bytes > MAX_METADATA {
-        return Err(capacity());
-    }
-    meta.revision = meta
-        .revision
-        .checked_add(1)
-        .filter(|v| *v > 0)
-        .ok_or_else(capacity)?;
-    meta.count += i64::from(prior.is_none());
-    meta.bytes = next_bytes;
-    row.revision = meta.revision;
+    const BUDGET: ledger::Budget = ledger::Budget {
+        rows: MAX_FACTS,
+        bytes: MAX_METADATA,
+    };
+    BUDGET
+        .apply(
+            &mut meta.count,
+            &mut meta.bytes,
+            i64::from(prior.is_none()),
+            metadata_bytes(&row) - previous_bytes,
+        )
+        .map_err(ledger_error)?;
+    row.revision = ledger::advance(&mut meta.revision).map_err(ledger_error)?;
     if prior.is_some() {
         row.into_active_model()
             .reset_all()
@@ -421,55 +436,12 @@ fn head(row: &meta::Model) -> Result<Head> {
     })
 }
 fn check_scope(row: &meta::Model, expected: &RelayTarget) -> Result<()> {
-    if row.version != 1 {
-        return Err(unsupported());
-    }
     if row.workspace != expected.workspace_id || row.node != expected.node_id {
         return Err(ConnectError::permission_denied(
             "facts execution target mismatch",
         ));
     }
     Ok(())
-}
-async fn lock(tx: &DatabaseTransaction, expected: &RelayTarget) -> Result<meta::Model> {
-    use sea_orm::sea_query::Expr;
-    // The UPDATE acquires the same PostgreSQL row lock across independent pools.
-    meta::Entity::update_many()
-        .col_expr(meta::Column::Id, Expr::value(1))
-        .filter(meta::Column::Id.eq(1))
-        .exec(tx)
-        .await
-        .map_err(db)?;
-    let row = meta::Entity::find_by_id(1)
-        .one(tx)
-        .await
-        .map_err(db)?
-        .ok_or_else(unsupported)?;
-    check_scope(&row, expected)?;
-    Ok(row)
-}
-async fn begin(db: &DatabaseConnection) -> Result<DatabaseTransaction> {
-    db.begin_with_options(sea_orm::TransactionOptions {
-        isolation_level: (db.get_database_backend() == DbBackend::Postgres)
-            .then_some(sea_orm::IsolationLevel::ReadCommitted),
-        sqlite_transaction_mode: (db.get_database_backend() == DbBackend::Sqlite)
-            .then_some(sea_orm::SqliteTransactionMode::Immediate),
-        ..Default::default()
-    })
-    .await
-    .map_err(self::db)
-}
-async fn complete<T>(tx: DatabaseTransaction, result: Result<T>) -> Result<T> {
-    match result {
-        Ok(value) => {
-            tx.commit().await.map_err(db)?;
-            Ok(value)
-        }
-        Err(error) => {
-            let _ = tx.rollback().await;
-            Err(error)
-        }
-    }
 }
 pub(super) fn stale() -> ConnectError {
     ConnectError::failed_precondition("facts publisher is no longer current")

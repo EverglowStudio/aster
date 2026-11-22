@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use weft_storage::ledger;
 
 use super::{
     database,
@@ -15,8 +16,7 @@ use weft_core::{
 };
 use weft_storage::sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, SqliteTransactionMode,
-    TransactionOptions, TransactionTrait, sea_query::Expr,
+    IntoActiveModel, QueryFilter, TransactionTrait,
 };
 
 #[derive(Clone)]
@@ -45,10 +45,9 @@ impl OutgoingStore {
         owner
             .storage_write(move |store| {
                 Box::pin(async move {
-                    let tx =
-                        sql!(store.connection().begin_with_options(options())).map_err(database)?;
+                    let tx = ledger::begin(store.connection()).await.map_err(database)?;
                     let result = schema::initialize(&tx, local_node).await;
-                    finish(tx, result).await
+                    ledger::finish(tx, result, database).await
                 })
             })
             .await
@@ -86,31 +85,15 @@ impl OutgoingStore {
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
-                    let tx =
-                        sql!(store.connection().begin_with_options(options())).map_err(database)?;
-                    let result = async {
-                        // This is a database write lock, not a process-local mutex. Every
-                        // outgoing mutation and both capacity counters share this lock.
-                        let locked = sql!(
-                            metadata::Entity::update_many()
-                                .col_expr(metadata::Column::Id, Expr::value(1))
-                                .filter(metadata::Column::Id.eq(1))
-                                .filter(metadata::Column::Version.eq(1))
-                                .exec(&tx)
-                        )
-                        .map_err(database)?;
-                        if locked.rows_affected != 1 {
-                            return Err(schema_error());
-                        }
-                        let mut meta = sql!(metadata::Entity::find_by_id(1).one(&tx))
-                            .map_err(database)?
-                            .ok_or_else(schema_error)?;
-                        let value = action(&tx, &mut meta).await?;
-                        sql!(meta.into_active_model().reset_all().update(&tx)).map_err(database)?;
-                        Ok(value)
-                    }
-                    .await;
-                    finish(tx, result).await
+                    ledger::write_scope(
+                        store.connection(),
+                        metadata::Entity,
+                        metadata::Column::Id,
+                        1,
+                        ledger_error,
+                        action,
+                    )
+                    .await
                 })
             })
             .await
@@ -150,41 +133,36 @@ impl OutgoingStore {
         self.owner
             .storage(move |store| {
                 Box::pin(async move {
-                    let mut query = record::Entity::find()
-                        .filter(record::Column::Workspace.eq(workspace))
-                        .filter(record::Column::Sequence.gt(after as i64));
+                    let mut query =
+                        record::Entity::find().filter(record::Column::Workspace.eq(workspace));
                     if pending {
                         query = query.filter(record::Column::Pending.eq(true));
                     }
-                    let mut rows = sql!(
-                        query
-                            .order_by_asc(record::Column::Sequence)
-                            .limit(u64::from(limit) + 1)
+                    let rows = sql!(
+                        ledger::sequence_page(query, record::Column::Sequence, after, limit)
                             .all(store.connection())
                     )
                     .map_err(database)?;
-                    let mut has_more = rows.len() > limit as usize;
-                    rows.truncate(limit as usize);
-                    let mut entries = Vec::with_capacity(rows.len());
-                    let mut bytes = 128; // Page fields and JSON framing.
-                    for row in rows {
-                        let entry = super::facts::snapshot(&row)?;
-                        let encoded =
-                            crate::execution::command::bounded_encode(&row, MAX_OUTBOX_PAGE_BYTES)?;
-                        // Measure the actual stored header encoding, plus bounded
-                        // projection overhead for repeated relay identity and field names.
-                        let size = encoded.len() + 4096;
-                        if bytes + size > MAX_OUTBOX_PAGE_BYTES {
-                            has_more = true;
-                            break;
-                        }
-                        bytes += size;
-                        entries.push(entry);
-                    }
+                    let page = ledger::Page::collect(
+                        rows,
+                        after,
+                        limit,
+                        MAX_OUTBOX_PAGE_BYTES - 128,
+                        schema_error,
+                        |row| {
+                            let entry = super::facts::snapshot(&row)?;
+                            let encoded = crate::execution::command::bounded_encode(
+                                &row,
+                                MAX_OUTBOX_PAGE_BYTES,
+                            )?;
+                            // Reserve wire framing and the repeated relay identity in the projection.
+                            Ok::<_, ConnectError>((entry.sequence, encoded.len() + 4096, entry))
+                        },
+                    )?;
                     Ok(OutboxPage {
-                        through: entries.last().map_or(after, |entry| entry.sequence),
-                        entries,
-                        has_more,
+                        through: page.through,
+                        entries: page.entries,
+                        has_more: page.has_more,
                     })
                 })
             })
@@ -203,7 +181,7 @@ impl OutgoingStore {
                     // another Owner uses a connection to this same SQLite file.
                     let tx = sql!(store.connection().begin()).map_err(database)?;
                     let result = load(&tx, id).await;
-                    finish(tx, result).await
+                    ledger::finish(tx, result, database).await
                 })
             })
             .await
@@ -247,26 +225,6 @@ async fn load(conn: &impl ConnectionTrait, id: String) -> Result<OutboxLoad> {
     }
 }
 
-fn options() -> TransactionOptions {
-    TransactionOptions {
-        sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-        ..Default::default()
-    }
-}
-
-async fn finish<T>(tx: DatabaseTransaction, result: Result<T>) -> Result<T> {
-    match result {
-        Ok(value) => {
-            sql!(tx.commit()).map_err(database)?;
-            Ok(value)
-        }
-        Err(error) => {
-            sql!(tx.rollback()).map_err(database)?;
-            Err(error)
-        }
-    }
-}
-
 pub(super) fn check_target(workspace: &str, target: &RelayTarget) -> Result<()> {
     target.validate().map_err(|_| invalid("outgoing target"))?;
     if target.app_id != "aster" || target.workspace_id != workspace {
@@ -306,12 +264,12 @@ pub(super) fn new_record(
     target: RelayTarget,
     command_id: String,
 ) -> Result<record::Model> {
-    if !(0..MAX_COMMANDS as i64).contains(&meta.command_count) {
-        return Err(capacity());
-    }
-    let sequence = meta.next_sequence;
-    meta.next_sequence = sequence.checked_add(1).ok_or_else(capacity)?;
-    meta.command_count += 1;
+    let sequence = ledger::allocate(
+        &mut meta.next_sequence,
+        &mut meta.command_count,
+        MAX_COMMANDS as i64,
+    )
+    .map_err(ledger_error)?;
     Ok(record::Model {
         id: key(&target.workspace_id, &command_id),
         workspace: target.workspace_id,
@@ -349,14 +307,12 @@ pub(super) async fn save(
 }
 
 pub(super) fn charge_payload(meta: &mut metadata::Model, bytes: usize) -> Result<()> {
-    let next = meta
-        .payload_bytes
-        .checked_add(bytes as i64)
-        .ok_or_else(capacity)?;
-    if next > MAX_PENDING_COMMAND_BYTES as i64 {
-        return Err(capacity());
-    }
-    meta.payload_bytes = next;
+    meta.payload_bytes = ledger::charge(
+        meta.payload_bytes,
+        bytes as i64,
+        MAX_PENDING_COMMAND_BYTES as i64,
+    )
+    .map_err(ledger_error)?;
     Ok(())
 }
 
@@ -366,16 +322,18 @@ pub(super) async fn release(
     row: &mut record::Model,
 ) -> Result<()> {
     if let Some(content) = sql!(content::Entity::find_by_id(&row.id).one(tx)).map_err(database)? {
-        meta.preparation_bytes = meta
-            .preparation_bytes
-            .checked_sub(content.preparation.as_ref().map_or(0, String::len) as i64)
-            .filter(|n| *n >= 0)
-            .ok_or_else(schema_error)?;
-        meta.payload_bytes = meta
-            .payload_bytes
-            .checked_sub(content.payload.as_ref().map_or(0, Vec::len) as i64)
-            .filter(|n| *n >= 0)
-            .ok_or_else(schema_error)?;
+        meta.preparation_bytes = ledger::charge(
+            meta.preparation_bytes,
+            -(content.preparation.as_ref().map_or(0, String::len) as i64),
+            MAX_PREPARATION_BYTES as i64,
+        )
+        .map_err(ledger_error)?;
+        meta.payload_bytes = ledger::charge(
+            meta.payload_bytes,
+            -(content.payload.as_ref().map_or(0, Vec::len) as i64),
+            MAX_PENDING_COMMAND_BYTES as i64,
+        )
+        .map_err(ledger_error)?;
         sql!(content::Entity::delete_by_id(&row.id).exec(tx)).map_err(database)?;
     }
     if decode::<PayloadAvailability>(&row.payload_state)? != PayloadAvailability::NotRetained {

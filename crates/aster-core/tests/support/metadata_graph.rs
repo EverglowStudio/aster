@@ -99,14 +99,21 @@ async fn add_unrelated_graph(f: &Fixture) {
         .await
         .unwrap();
     let tag = &result.created_items["tag-0"];
+    // The registered relation rejects a non-turn before it can enter a query page.
+    let invalid = f
+        .client
+        .item_apply(ApplyItems {
+            space: f.repo.space().clone(),
+            command_id: "non-turn-member".into(),
+            expected_version: None,
+            mutations: vec![link(&f.conversation.item_id, tag, CONTAINS_RELATION)],
+        })
+        .await;
+    assert!(matches!(invalid, Err(error) if error.code == weft_core::ErrorCode::InvalidArgument));
     for (command, mutation) in [
         (
             "tagged-conversation",
             link(tag, &f.conversation.item_id, "aster:tagged"),
-        ),
-        (
-            "non-turn-member",
-            link(&f.conversation.item_id, tag, CONTAINS_RELATION),
         ),
         (
             "unrelated-turn-link",
@@ -291,6 +298,23 @@ async fn turn_reads_reject_missing_duplicate_moved_and_conflicting_relations() {
             }
             _ => unreachable!(),
         };
+        if scenario == "untyped-membership" {
+            let result = f
+                .client
+                .item_apply(ApplyItems {
+                    space: f.repo.space().clone(),
+                    command_id: scenario.into(),
+                    expected_version: None,
+                    mutations: changes,
+                })
+                .await;
+            assert!(
+                matches!(result, Err(error) if error.code == weft_core::ErrorCode::InvalidArgument)
+            );
+            assert!(f.repo.turn(item_id).await.is_ok());
+            f.owner.close().await.unwrap();
+            continue;
+        }
         apply(&f, scenario, changes).await;
         assert!(
             matches!(f.repo.turn(item_id).await, Err(ConversationError::Conflict)),
@@ -332,7 +356,7 @@ async fn immutable_input_replay_does_not_recreate_missing_membership() {
             .await
             .unwrap()
             .item_count,
-        3
+        7
     );
     f.owner.close().await.unwrap();
 }

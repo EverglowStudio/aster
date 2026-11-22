@@ -13,10 +13,11 @@ pub(crate) use entities::{outbox, session};
 use futures::future::BoxFuture;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, Iterable, QueryFilter, QueryOrder, QuerySelect, Schema, Set, TransactionTrait,
+    IntoActiveModel, Iterable, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use std::sync::Arc;
 use weft_core::{ConnectError, relay::RelayCommand, service::Owner};
+use weft_storage::ledger;
 
 fn db(_: sea_orm::DbErr) -> ConnectError {
     ConnectError::unavailable("execution database operation failed")
@@ -41,13 +42,27 @@ fn key(parts: &[&str]) -> String {
     .to_string()
 }
 fn bump(s: &mut scope::Model) -> Result<i64> {
-    s.revision = s.revision.checked_add(1).ok_or_else(capacity)?;
-    Ok(s.revision)
+    ledger::advance(&mut s.revision).map_err(ledger_error)
 }
-fn release(s: &mut scope::Model, command: &mut row::Model) {
+fn account_publication(s: &mut scope::Model, rows: i64, bytes: i64) -> Result<()> {
+    const BUDGET: ledger::Budget = ledger::Budget {
+        rows: MAX_PUBLICATIONS as i64,
+        bytes: MAX_PUBLICATION_BYTES as i64,
+    };
+    BUDGET
+        .apply(&mut s.event_count, &mut s.event_bytes, rows, bytes)
+        .map_err(ledger_error)
+}
+fn release(s: &mut scope::Model, command: &mut row::Model) -> Result<()> {
     if let Some(p) = command.payload.take() {
-        s.pending_bytes -= p.len() as i64;
+        s.pending_bytes = ledger::charge(
+            s.pending_bytes,
+            -(p.len() as i64),
+            MAX_PENDING_COMMAND_BYTES as i64,
+        )
+        .map_err(ledger_error)?;
     }
+    Ok(())
 }
 pub(crate) fn receipt(row: &row::Model) -> Result<CommandReceipt> {
     Ok(CommandReceipt {
@@ -82,70 +97,57 @@ impl Repository {
             .storage_write(move |store| {
                 Box::pin(async move {
                     let tx = store.connection().begin().await.map_err(db)?;
-                    let builder = Schema::new(tx.get_database_backend());
-                    for mut table in [
-                        builder.create_table_from_entity(layout::Entity),
-                        builder.create_table_from_entity(scope::Entity),
-                        builder.create_table_from_entity(row::Entity),
-                        builder.create_table_from_entity(session::Entity),
-                        builder.create_table_from_entity(outbox::Entity),
-                        builder.create_table_from_entity(request::Entity),
-                    ] {
-                        tx.execute(table.if_not_exists()).await.map_err(db)?;
-                    }
-                    for (name, table, columns) in [
-                        (
-                            "aster_execution_queue",
-                            "aster_execution_command",
-                            vec!["scope", "sequence"],
-                        ),
-                        (
-                            "aster_execution_receipt_changes",
-                            "aster_execution_command",
-                            vec!["scope", "revision", "command_id"],
-                        ),
-                        (
-                            "aster_execution_conversation_queue",
-                            "aster_execution_command",
-                            vec!["scope", "conversation_id", "sequence"],
-                        ),
-                        (
-                            "aster_execution_turn_receipts",
-                            "aster_execution_command",
-                            vec!["scope", "thread_id", "turn_id"],
-                        ),
-                        (
-                            "aster_execution_outbox_page",
-                            "aster_execution_outbox",
-                            vec!["scope", "sequence"],
-                        ),
-                        (
-                            "aster_execution_thread",
-                            "aster_execution_session",
-                            vec!["scope", "thread_id"],
-                        ),
-                    ] {
-                        use sea_orm::sea_query::{Alias, Index};
-                        let mut index = Index::create();
-                        index.name(name).table(Alias::new(table)).if_not_exists();
-                        for column in columns {
-                            index.col(Alias::new(column));
-                        }
-                        tx.execute(&index).await.map_err(db)?;
-                    }
-                    match layout::Entity::find_by_id(1).one(&tx).await.map_err(db)? {
-                        Some(row) if row.version != 1 => return Err(schema()),
-                        None => {
-                            layout::ActiveModel {
-                                id: Set(1),
-                                version: Set(1),
-                            }
-                            .insert(&tx)
-                            .await
-                            .map_err(db)?;
-                        }
-                        _ => {}
-                    }
+                    weft_storage::schema::ProductSchema::new(
+                        tx.get_database_backend(),
+                        "aster_execution_schema",
+                        1,
+                        layout::Entity,
+                        "version",
+                    )
+                    .table(scope::Entity)
+                    .table(row::Entity)
+                    .table(session::Entity)
+                    .table(outbox::Entity)
+                    .table(request::Entity)
+                    .index(
+                        "aster_execution_queue",
+                        "aster_execution_command",
+                        &["scope", "sequence"],
+                        false,
+                    )
+                    .index(
+                        "aster_execution_receipt_changes",
+                        "aster_execution_command",
+                        &["scope", "revision", "command_id"],
+                        false,
+                    )
+                    .index(
+                        "aster_execution_conversation_queue",
+                        "aster_execution_command",
+                        &["scope", "conversation_id", "sequence"],
+                        false,
+                    )
+                    .index(
+                        "aster_execution_turn_receipts",
+                        "aster_execution_command",
+                        &["scope", "thread_id", "turn_id"],
+                        false,
+                    )
+                    .index(
+                        "aster_execution_outbox_page",
+                        "aster_execution_outbox",
+                        &["scope", "sequence"],
+                        false,
+                    )
+                    .index(
+                        "aster_execution_thread",
+                        "aster_execution_session",
+                        &["scope", "thread_id"],
+                        false,
+                    )
+                    .initialize(&tx, &[])
+                    .await
+                    .map_err(weft_core::service::storage_error)?;
                     if scope::Entity::find_by_id(&id)
                         .one(&tx)
                         .await
@@ -189,21 +191,15 @@ impl Repository {
         self.owner
             .storage_write(move |store| {
                 Box::pin(async move {
-                    let tx = store.connection().begin().await.map_err(db)?;
-                    let mut scope = scope::Entity::find_by_id(scope_id)
-                        .one(&tx)
-                        .await
-                        .map_err(db)?
-                        .ok_or_else(schema)?;
-                    let result = action(&tx, &mut scope).await?;
-                    scope
-                        .into_active_model()
-                        .reset_all()
-                        .update(&tx)
-                        .await
-                        .map_err(db)?;
-                    tx.commit().await.map_err(db)?;
-                    Ok(result)
+                    ledger::write_scope(
+                        store.connection(),
+                        scope::Entity,
+                        scope::Column::Id,
+                        scope_id,
+                        ledger_error,
+                        action,
+                    )
+                    .await
                 })
             })
             .await
@@ -232,9 +228,7 @@ impl Repository {
         self.check_target(identity)?;
         let row = self.get(&identity.command_id).await?;
         if let Some(row) = row {
-            if row.digest != identity.digest {
-                return Err(conflict());
-            }
+            ledger::verify(&row.digest, &identity.digest).map_err(ledger_error)?;
             Ok(Some(receipt(&row)?))
         } else {
             Ok(None)
@@ -268,23 +262,28 @@ impl Repository {
         let payload = retained.then(|| json(&envelope.payload)).transpose()?;
         self.write(move |tx, s| {
             Box::pin(async move {
-                if let Some(row) = row::Entity::find_by_id(&id).one(tx).await.map_err(db)? {
-                    if row.digest != envelope.identity.digest {
-                        return Err(conflict());
-                    }
+                if let Some(row) = ledger::replay(
+                    tx,
+                    row::Entity::find_by_id(&id),
+                    &envelope.identity.digest,
+                    |r| &r.digest,
+                )
+                .await
+                .map_err(ledger_error)?
+                {
                     return receipt(&row);
                 }
                 let bytes = payload.as_ref().map_or(0, String::len) as i64;
-                if s.command_count >= MAX_COMMANDS as i64
-                    || s.pending_bytes + bytes > MAX_PENDING_COMMAND_BYTES as i64
-                {
-                    return Err(capacity());
-                }
+                s.pending_bytes =
+                    ledger::charge(s.pending_bytes, bytes, MAX_PENDING_COMMAND_BYTES as i64)
+                        .map_err(ledger_error)?;
                 let revision = bump(s)?;
-                let sequence = s.next_sequence;
-                s.next_sequence += 1;
-                s.command_count += 1;
-                s.pending_bytes += bytes;
+                let sequence = ledger::allocate(
+                    &mut s.next_sequence,
+                    &mut s.command_count,
+                    MAX_COMMANDS as i64,
+                )
+                .map_err(ledger_error)?;
                 let input = envelope.payload.command.input().map(|i| i.item_id.clone());
                 let value = row::Model {
                     id,
@@ -323,51 +322,53 @@ impl Repository {
         let id = self.command_key(&identity.command_id);
         self.write(move |tx, s| {
             Box::pin(async move {
-                let mut row =
-                    if let Some(row) = row::Entity::find_by_id(&id).one(tx).await.map_err(db)? {
-                        if row.digest != identity.digest {
-                            return Err(conflict());
-                        }
-                        let status = CommandStatus::parse(&row.status)?;
-                        if status == CommandStatus::Withdrawn {
-                            return Ok(Withdrawal::Withdrawn(receipt(&row)?));
-                        }
-                        if !status.pending() {
-                            return Ok(Withdrawal::TooLate(receipt(&row)?));
-                        }
-                        row
-                    } else {
-                        if s.command_count >= MAX_COMMANDS as i64 {
-                            return Err(capacity());
-                        }
-                        let sequence = s.next_sequence;
-                        s.next_sequence += 1;
-                        s.command_count += 1;
-                        let row = row::Model {
-                            id,
-                            scope: s.id.clone(),
-                            command_id: identity.command_id,
-                            digest: identity.digest,
-                            conversation_id: None,
-                            sequence,
-                            revision: s.revision,
-                            status: CommandStatus::Withdrawn.name().into(),
-                            failure: None,
-                            payload: None,
-                            input_item_id: None,
-                            thread_id: None,
-                            turn_id: None,
-                            generation: None,
-                            publication_pending: false,
-                        };
-                        row.clone()
-                            .into_active_model()
-                            .insert(tx)
-                            .await
-                            .map_err(db)?;
-                        row
+                let mut row = if let Some(row) =
+                    ledger::replay(tx, row::Entity::find_by_id(&id), &identity.digest, |r| {
+                        &r.digest
+                    })
+                    .await
+                    .map_err(ledger_error)?
+                {
+                    let status = CommandStatus::parse(&row.status)?;
+                    if status == CommandStatus::Withdrawn {
+                        return Ok(Withdrawal::Withdrawn(receipt(&row)?));
+                    }
+                    if !status.pending() {
+                        return Ok(Withdrawal::TooLate(receipt(&row)?));
+                    }
+                    row
+                } else {
+                    let sequence = ledger::allocate(
+                        &mut s.next_sequence,
+                        &mut s.command_count,
+                        MAX_COMMANDS as i64,
+                    )
+                    .map_err(ledger_error)?;
+                    let row = row::Model {
+                        id,
+                        scope: s.id.clone(),
+                        command_id: identity.command_id,
+                        digest: identity.digest,
+                        conversation_id: None,
+                        sequence,
+                        revision: s.revision,
+                        status: CommandStatus::Withdrawn.name().into(),
+                        failure: None,
+                        payload: None,
+                        input_item_id: None,
+                        thread_id: None,
+                        turn_id: None,
+                        generation: None,
+                        publication_pending: false,
                     };
-                release(s, &mut row);
+                    row.clone()
+                        .into_active_model()
+                        .insert(tx)
+                        .await
+                        .map_err(db)?;
+                    row
+                };
+                release(s, &mut row)?;
                 row.status = CommandStatus::Withdrawn.name().into();
                 row.revision = bump(s)?;
                 let result = receipt(&row)?;
@@ -404,21 +405,23 @@ impl Repository {
         self.owner
             .storage(move |store| {
                 Box::pin(async move {
-                    let mut rows = headers()
-                        .filter(row::Column::Scope.eq(scope))
-                        .filter(row::Column::Sequence.gt(after as i64))
-                        .order_by_asc(row::Column::Sequence)
-                        .limit(u64::from(limit) + 1)
-                        .all(store.connection())
-                        .await
-                        .map_err(db)?;
-                    let has_more = rows.len() > limit as usize;
-                    rows.truncate(limit as usize);
-                    let through = rows.last().map_or(after, |r| r.sequence as u64);
+                    let rows = ledger::sequence_page(
+                        headers().filter(row::Column::Scope.eq(scope)),
+                        row::Column::Sequence,
+                        after,
+                        limit,
+                    )
+                    .all(store.connection())
+                    .await
+                    .map_err(db)?;
+                    let page =
+                        ledger::Page::collect(rows, after, limit, usize::MAX, schema, |r| {
+                            Ok::<_, ConnectError>((r.sequence as u64, 0, receipt(&r)?))
+                        })?;
                     Ok(CommandPage {
-                        entries: rows.iter().map(receipt).collect::<Result<_>>()?,
-                        through,
-                        has_more,
+                        entries: page.entries,
+                        through: page.through,
+                        has_more: page.has_more,
                     })
                 })
             })
@@ -591,7 +594,7 @@ impl Repository {
                 command.status = CommandStatus::Dispatching.name().into();
                 command.generation = session.generation.clone();
                 command.thread_id = session.thread_id.clone();
-                release(s, &mut command);
+                release(s, &mut command)?;
                 command.revision = bump(s)?;
                 command
                     .into_active_model()
@@ -633,7 +636,7 @@ impl Repository {
                 command.failure = failure.map(|v| json(&v)).transpose()?;
                 command.revision = bump(s)?;
                 if status.terminal() || status == CommandStatus::OutcomeUnknown {
-                    release(s, &mut command);
+                    release(s, &mut command)?;
                 }
                 if release_session {
                     clear_active(tx, s, &command).await?;
@@ -891,11 +894,7 @@ impl Repository {
                     }
                     saved.next_source_sequence += 1;
                     save_session(tx, saved).await?;
-                    if s.event_count >= MAX_PUBLICATIONS as i64
-                        || s.event_bytes + event_json.len() as i64 > MAX_PUBLICATION_BYTES as i64
-                    {
-                        return Err(capacity());
-                    }
+                    account_publication(s, 1, event_json.len() as i64)?;
                     let command_key = key(&[
                         &s.id,
                         "command",
@@ -907,8 +906,6 @@ impl Repository {
                         .map_err(db)?
                         .ok_or_else(schema)?;
                     let revision = bump(s)?;
-                    s.event_count += 1;
-                    s.event_bytes += event_json.len() as i64;
                     command.publication_pending = true;
                     command.revision = revision;
                     outbox::Model {
@@ -978,8 +975,7 @@ impl Repository {
                         .exec(tx)
                         .await
                         .map_err(db)?;
-                    s.event_count -= 1;
-                    s.event_bytes -= event.event.len() as i64;
+                    account_publication(s, -1, -(event.event.len() as i64))?;
                     command.revision = bump(s)?;
                     command.publication_pending = outbox::Entity::find()
                         .filter(outbox::Column::CommandKey.eq(&command.id))
@@ -996,7 +992,7 @@ impl Repository {
                         {
                             command.failure = None;
                         }
-                        release(s, &mut command);
+                        release(s, &mut command)?;
                         clear_active(tx, s, &command).await?;
                     }
                     command

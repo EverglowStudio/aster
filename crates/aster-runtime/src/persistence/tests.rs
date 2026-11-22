@@ -573,3 +573,24 @@ async fn command_and_query_limits_reject_without_allocating_durable_identity() {
     assert_eq!(total, 0);
     owner.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a dedicated WEFT_TEST_DATABASE_URL and weft-core/postgres"]
+async fn postgres_runtime_layout_reopens_and_serializes_command_replays() {
+    let url = std::env::var("WEFT_TEST_DATABASE_URL").unwrap();
+    Owner::migrate(&url).await.unwrap();
+    let first = Owner::open(&url).await.unwrap();
+    let second = Owner::open(&url).await.unwrap();
+    let a = Repository::open(first.clone(), "pg-runtime".into())
+        .await
+        .unwrap();
+    let b = Repository::open(second.clone(), "pg-runtime".into())
+        .await
+        .unwrap();
+    let command = create(&a, "concurrent", "conversation");
+    let (one, two) = tokio::join!(a.accept(command.clone(), None), b.accept(command, None));
+    assert_eq!(one.unwrap(), two.unwrap());
+    assert_eq!(a.page(0, 2).await.unwrap().entries.len(), 1);
+    first.close().await.unwrap();
+    second.close().await.unwrap();
+}

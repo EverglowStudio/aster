@@ -12,6 +12,8 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [dependencies]
 aster-core = { path = "../aster-core" }
 weft-core.workspace = true
+weft-host-logging.workspace = true
+tracing = "0.1.44"
 futures.workspace = true
 uniffi.workspace = true
 thiserror = "2"

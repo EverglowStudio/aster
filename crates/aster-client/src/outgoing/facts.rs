@@ -99,9 +99,7 @@ pub(super) fn snapshot(row: &record::Model) -> Result<OutboxEntry> {
             )
         });
     }
-    if state.delivery == DeliveryState::Attempted {
-        state.delivery = DeliveryState::Uncertain;
-    }
+    state.delivery = state.delivery.recovered();
     Ok(state)
 }
 
@@ -269,22 +267,12 @@ impl OutgoingStore {
         self.mutate_identity(receipt.command.clone(), move |_, _, row| {
             Box::pin(async move {
                 if let Some(previous) = snapshot(row)?.relay {
-                    if receipt.sequence != previous.sequence {
-                        return Err(conflict());
-                    }
-                    if receipt.revision < previous.revision {
+                    if !previous
+                        .state()
+                        .observes(receipt.state())
+                        .map_err(ledger_error)?
+                    {
                         return Ok(());
-                    }
-                    if previous.withdrawn && !receipt.withdrawn {
-                        return Err(conflict());
-                    }
-                    if receipt.revision == previous.revision {
-                        if previous.withdrawn != receipt.withdrawn {
-                            return Err(conflict());
-                        }
-                        if receipt.acknowledged_revision < previous.acknowledged_revision {
-                            return Ok(());
-                        }
                     }
                 }
                 row.relay_sequence = Some(receipt.sequence as i64);

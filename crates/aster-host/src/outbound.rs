@@ -1,5 +1,5 @@
 //! Owned execution/relay composition borrowing the identity-verified cloud route.
-use crate::{Result, control::wait, unavailable};
+use crate::{Result, unavailable};
 use aster_client::execution::{command::MAX_PAGE, *};
 use aster_runtime::execution::ExecutionHandle;
 use futures::{StreamExt, stream::BoxStream};
@@ -18,18 +18,18 @@ const RECEIPT_PAGES_PER_TURN: usize = 4;
 pub(crate) struct Outbound {
     stop: CancellationToken,
     pub failure: watch::Receiver<Option<ConnectError>>,
-    done: watch::Receiver<Option<Result<()>>>,
+    done: crate::Completion,
 }
 impl Outbound {
     pub fn start(handle: ExecutionHandle, route: Arc<RouteSession>, token: String) -> Self {
         let stop = CancellationToken::new();
         let (failed, failure) = watch::channel(None);
-        let (finished, done) = watch::channel(None);
         let cancellation = stop.clone();
-        tokio::spawn(async move {
-            let result = run(handle, route, token, cancellation, failed).await;
-            finished.send_replace(Some(result));
-        });
+        let done = crate::Completion::spawn(
+            stop.clone(),
+            run(handle, route, token, cancellation, failed),
+            crate::task_lost,
+        );
         Self {
             stop,
             failure,
@@ -43,7 +43,7 @@ impl Outbound {
     /// terminal observation, while the route and platform Owner are still alive.
     pub async fn close(&self) -> Result<()> {
         self.stop();
-        wait(self.done.clone()).await
+        self.done.wait().await
     }
     pub async fn failed(&self) -> ConnectError {
         let mut failure = self.failure.clone();

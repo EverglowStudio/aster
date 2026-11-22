@@ -5,8 +5,8 @@ use super::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, IntoActiveModel,
-    QueryFilter, QueryOrder, QuerySelect, Schema, Set, TransactionTrait,
-    sea_query::{Alias, Expr, ExprTrait, Index, Query},
+    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    sea_query::{Expr, ExprTrait, Query},
 };
 use std::{
     path::{Path, PathBuf},
@@ -71,61 +71,38 @@ impl ProjectRepository {
             .storage_write(|store| {
                 Box::pin(async move {
                     let tx = store.connection().begin().await.map_err(database)?;
-                    let builder = Schema::new(tx.get_database_backend());
-                    for mut table in [
-                        builder.create_table_from_entity(schema::Entity),
-                        builder.create_table_from_entity(project::Entity),
-                        builder.create_table_from_entity(selection::Entity),
-                        builder.create_table_from_entity(source::Entity),
-                        builder.create_table_from_entity(intent::Entity),
-                    ] {
-                        tx.execute(table.if_not_exists()).await.map_err(database)?;
-                    }
-                    for (name, table, columns) in [
-                        (
-                            "aster_project_root",
-                            "aster_project",
-                            vec!["workspace", "node", "root"],
-                        ),
-                        (
-                            "aster_selection_path",
-                            "aster_source_selection",
-                            vec!["project_id", "path"],
-                        ),
-                        (
-                            "aster_source_path",
-                            "aster_published_source",
-                            vec!["project_id", "path"],
-                        ),
-                    ] {
-                        let mut index = Index::create();
-                        index
-                            .name(name)
-                            .table(Alias::new(table))
-                            .unique()
-                            .if_not_exists();
-                        for col in columns {
-                            index.col(Alias::new(col));
-                        }
-                        tx.execute(&index).await.map_err(database)?;
-                    }
-                    match schema::Entity::find_by_id(1)
-                        .one(&tx)
-                        .await
-                        .map_err(database)?
-                    {
-                        Some(row) if row.version != 1 => return Err(invalid_schema()),
-                        None => {
-                            schema::ActiveModel {
-                                id: Set(1),
-                                version: Set(1),
-                            }
-                            .insert(&tx)
-                            .await
-                            .map_err(database)?;
-                        }
-                        _ => {}
-                    }
+                    weft_storage::schema::ProductSchema::new(
+                        tx.get_database_backend(),
+                        "aster_publisher_",
+                        1,
+                        schema::Entity,
+                        "version",
+                    )
+                    .table(project::Entity)
+                    .table(selection::Entity)
+                    .table(source::Entity)
+                    .table(intent::Entity)
+                    .index(
+                        "aster_project_root",
+                        "aster_project",
+                        &["workspace", "node", "root"],
+                        true,
+                    )
+                    .index(
+                        "aster_selection_path",
+                        "aster_source_selection",
+                        &["project_id", "path"],
+                        true,
+                    )
+                    .index(
+                        "aster_source_path",
+                        "aster_published_source",
+                        &["project_id", "path"],
+                        true,
+                    )
+                    .initialize(&tx, &[])
+                    .await
+                    .map_err(weft_core::service::storage_error)?;
                     tx.commit().await.map_err(database)
                 })
             })
@@ -222,16 +199,16 @@ impl ProjectRepository {
             // just to read replicated sources must not create competing facts.
             // Lost results replay the same command through Owner; replicas also
             // reuse its synchronized receipt before starting local publication.
-            let schema = self
-                .owner
-                .item_apply(crate::publication_schema::source_query_schema_command(
-                    self.space(),
-                )?)
-                .await?;
-            if !schema.receipt.applied || !schema.receipt.durable {
-                return Err(ConnectError::unavailable(
-                    "source query schema was not durably acknowledged",
-                ));
+            for command in [
+                crate::publication_schema::source_query_schema_command(self.space())?,
+                weft_core::items::schema::SchemaSet::directories().command(self.space())?,
+            ] {
+                let schema = self.owner.item_apply(command).await?;
+                if !schema.receipt.applied || !schema.receipt.durable {
+                    return Err(ConnectError::unavailable(
+                        "publication Item schema was not durably acknowledged",
+                    ));
+                }
             }
             let result = self
                 .owner

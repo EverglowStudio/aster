@@ -4,7 +4,7 @@ mod responses;
 mod service;
 mod store;
 
-use crate::{CloudExecutionConfig, Result, control::wait, unavailable};
+use crate::{CloudExecutionConfig, Result, unavailable};
 use aster_client::execution::{
     command::*,
     facts::{PUBLISHER_HEADER, validate_publisher_token},
@@ -73,7 +73,7 @@ pub(crate) struct Facts {
     responses: Arc<Semaphore>,
     stop: CancellationToken,
     signals: watch::Receiver<Result<FactsSignal>>,
-    pub done: watch::Receiver<Option<Result<()>>>,
+    pub done: crate::Completion,
 }
 impl Facts {
     pub fn target(workspace: &str, config: &CloudExecutionConfig) -> Result<RelayTarget> {
@@ -102,7 +102,6 @@ impl Facts {
             revision: head.revision,
             live_revision: 0,
         }));
-        let (finished, done) = watch::channel(None);
         let stop = CancellationToken::new();
         let worker = Worker {
             repository,
@@ -114,9 +113,11 @@ impl Facts {
             signals,
         };
         let cancellation = stop.clone();
-        tokio::spawn(async move {
-            finished.send_replace(Some(worker.run(receiver, cancellation).await));
-        });
+        let done = crate::Completion::spawn(
+            stop.clone(),
+            worker.run(receiver, cancellation),
+            crate::task_lost,
+        );
         Ok(Self {
             target,
             publisher: blake3::hash(token.as_bytes()),
@@ -147,7 +148,7 @@ impl Facts {
     }
     pub async fn close(&self) -> Result<()> {
         self.stop.cancel();
-        wait(self.done.clone()).await
+        self.done.wait().await
     }
 }
 

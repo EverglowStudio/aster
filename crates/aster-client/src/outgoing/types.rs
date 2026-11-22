@@ -56,17 +56,7 @@ pub enum PayloadAvailability {
     Released,
 }
 
-/// A persisted Attempted is exposed as Uncertain by query/recovery: a lost
-/// observer cannot prove whether the transport sent or received anything.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryState {
-    Pending,
-    Attempted,
-    InputNotReady,
-    Uncertain,
-    Failed,
-}
+pub use weft_storage::ledger::DeliveryState;
 
 /// Small durable facts; pages never load preparation text or command payloads.
 #[derive(Clone, Debug)]

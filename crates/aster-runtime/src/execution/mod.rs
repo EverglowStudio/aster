@@ -18,7 +18,7 @@ use aster_codex::{CloseReport, Codex, Options, StartupError};
 use aster_core::{conversation::Conversations, publisher::ProjectRepository};
 use futures::FutureExt;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_util::sync::CancellationToken;
+use weft_core::CancellationToken;
 use weft_core::{
     ConnectError,
     relay::{RelayCommand, RelayDelivery, RelayEnvelope},
@@ -187,8 +187,7 @@ impl ExecutionHandle {
 /// Weft Owner and must close it after this guard and its other business services.
 pub struct ExecutionOwner {
     handle: ExecutionHandle,
-    cancellation: CancellationToken,
-    completion: watch::Receiver<Option<ExecutionCloseReport>>,
+    completion: weft_core::task::Owned<Result<ExecutionCloseReport>>,
 }
 
 impl ExecutionOwner {
@@ -203,6 +202,10 @@ impl ExecutionOwner {
         let projects = ProjectRepository::open(owner.clone(), workspace.clone()).await?;
         let conversations =
             Conversations::for_owner(owner, workspace).map_err(worker::conversation_error)?;
+        conversations
+            .install_schema()
+            .await
+            .map_err(worker::conversation_error)?;
         let revision = repository.revision().await?;
         let adapter = Codex::spawn(options).await.map_err(OpenError::Adapter)?;
         let (operations, receiver) = mpsc::channel(MAX_OPERATIONS);
@@ -211,7 +214,6 @@ impl ExecutionOwner {
             closed: false,
             failure: None,
         });
-        let (completion_tx, completion) = watch::channel(None);
         let cancellation = CancellationToken::new();
         let mut worker = Worker::new(
             repository.clone(),
@@ -228,50 +230,39 @@ impl ExecutionOwner {
             state,
             terminal_observation: worker.terminal_observation.subscribe(),
         };
-        tokio::spawn(async move {
-            // A dropped observer or close future never drops the owned RPCs or
-            // the process cleanup. A panic is retained as a host-visible failure.
-            let failure = match std::panic::AssertUnwindSafe(worker.run())
-                .catch_unwind()
-                .await
-            {
-                Ok(result) => result.err(),
-                Err(_) => Some(ConnectError::internal("execution worker failed")),
-            };
-            let report = worker.finish(failure).await;
-            drop(lease);
-            completion_tx.send_replace(Some(report));
-        });
-        Ok(Self {
-            handle,
+        let completion = weft_core::task::Owned::spawn(
             cancellation,
-            completion,
-        })
+            async move {
+                // A dropped observer or close future never drops the owned RPCs or
+                // the process cleanup. A panic is retained as a host-visible failure.
+                let failure = match std::panic::AssertUnwindSafe(worker.run())
+                    .catch_unwind()
+                    .await
+                {
+                    Ok(result) => result.err(),
+                    Err(_) => Some(ConnectError::internal("execution worker failed")),
+                };
+                let report = worker.finish(failure).await;
+                drop(lease);
+                Ok(report)
+            },
+            || Err(ConnectError::internal("execution cleanup task was lost")),
+        );
+        Ok(Self { handle, completion })
     }
     pub fn handle(&self) -> ExecutionHandle {
         self.handle.clone()
     }
     pub async fn close(&self) -> Result<ExecutionCloseReport> {
-        self.cancellation.cancel();
-        self.wait_closed().await
+        self.completion.close().await
     }
     pub async fn wait_closed(&self) -> Result<ExecutionCloseReport> {
-        let mut completion = self.completion.clone();
-        loop {
-            if let Some(report) = completion.borrow().clone() {
-                return Ok(report);
-            }
-            if completion.changed().await.is_err() {
-                // The worker always owns cleanup. A runtime torn down without
-                // awaiting close cannot provide reaping or persistence evidence.
-                return Err(ConnectError::internal("execution cleanup task was lost"));
-            }
-        }
+        self.completion.wait().await
     }
 }
 impl Drop for ExecutionOwner {
     fn drop(&mut self) {
-        self.cancellation.cancel();
+        self.completion.shutdown();
     }
 }
 

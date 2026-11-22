@@ -1,9 +1,6 @@
-use crate::{Result, ServerConfig, control::wait, facts::Facts, scope, unavailable};
+use crate::{Result, ServerConfig, facts::Facts, scope, unavailable};
 use std::{net::SocketAddr, sync::Arc};
-use tokio::{
-    net::TcpListener,
-    sync::{oneshot, watch},
-};
+use tokio::{net::TcpListener, sync::oneshot};
 use weft_core::{CancellationToken, client::Client, peer::PeerService, rpc, service::Owner};
 
 /// A document/relay replica with its own PostgreSQL node identity and storage.
@@ -12,7 +9,7 @@ pub struct CloudServer {
     owner: Arc<Owner>,
     address: SocketAddr,
     stop: CancellationToken,
-    done: watch::Receiver<Option<Result<()>>>,
+    done: crate::Completion,
 }
 
 impl CloudServer {
@@ -96,54 +93,64 @@ impl CloudServer {
         };
         let service = rpc::configured_service(router);
         let stop = CancellationToken::new();
-        let (finished, done) = watch::channel(None);
         let cancellation = stop.clone();
         let owned = owner.clone();
-        tokio::spawn(async move {
-            let serving = async {
-                access
-                    .serve(listener, service, cancellation.clone())
-                    .await
-                    .map_err(|_| unavailable("cloud listener failed"))
-            };
-            tokio::pin!(serving);
-            let mut changes = owned.changes();
-            let failure = async {
-                loop {
-                    if let Err(error) = changes.borrow_and_update().clone() {
-                        return error;
-                    }
-                    if changes.changed().await.is_err() {
-                        return unavailable("cloud storage worker stopped");
-                    }
-                }
-            };
-            let facts_failure = async {
-                match &facts {
-                    Some(facts) => wait(facts.done.clone())
+        let done = crate::Completion::spawn(
+            stop.clone(),
+            async move {
+                let serving = async {
+                    access
+                        .serve(listener, service, cancellation.clone())
                         .await
-                        .and(Err(unavailable("execution facts stopped unexpectedly"))),
-                    None => futures::future::pending().await,
+                        .map_err(|_| unavailable("cloud listener failed"))
+                };
+                tokio::pin!(serving);
+                let mut changes = owned.changes();
+                let failure = async {
+                    loop {
+                        if let Err(error) = changes.borrow_and_update().clone() {
+                            return error;
+                        }
+                        if changes.changed().await.is_err() {
+                            return unavailable("cloud storage worker stopped");
+                        }
+                    }
+                };
+                let facts_failure = async {
+                    match &facts {
+                        Some(facts) => facts
+                            .done
+                            .wait()
+                            .await
+                            .and(Err(unavailable("execution facts stopped unexpectedly"))),
+                        None => futures::future::pending().await,
+                    }
+                };
+                let (business, served) = tokio::select! { biased;
+                    result = &mut serving => (result, true),
+                    error = failure => (Err(error), false),
+                    error = facts_failure => (error, false),
+                    _ = cancellation.cancelled() => (Ok(()), false),
+                };
+                // Close publisher admission and drain accepted facts before joining
+                // streaming responses or closing their shared platform storage.
+                cancellation.cancel();
+                let mut cleanup = Ok(());
+                if let Some(facts) = &facts {
+                    cleanup = cleanup.and(facts.close().await);
                 }
-            };
-            let (mut result, served) = tokio::select! { biased;
-                result = &mut serving => (result, true),
-                error = failure => (Err(error), false),
-                error = facts_failure => (error, false),
-                _ = cancellation.cancelled() => (Ok(()), false),
-            };
-            // Close publisher admission and drain accepted facts before joining
-            // streaming responses or closing their shared platform storage.
-            cancellation.cancel();
-            if let Some(facts) = &facts {
-                result = result.and(facts.close().await);
-            }
-            if !served {
-                result = result.and(serving.await);
-            }
-            let closed = owned.close().await;
-            finished.send_replace(Some(result.and(closed)));
-        });
+                if !served {
+                    cleanup = cleanup.and(serving.await);
+                }
+                let closed = owned.close().await;
+                weft_core::task::Outcome {
+                    business,
+                    cleanup: cleanup.and(closed),
+                }
+                .connect_result()
+            },
+            crate::task_lost,
+        );
         Ok(Self {
             owner,
             address,
@@ -166,7 +173,7 @@ impl CloudServer {
         self.owner.body_sync_queue_observer()
     }
     pub async fn wait_stopped(&self) -> Result<()> {
-        wait(self.done.clone()).await
+        self.done.wait().await
     }
     pub async fn close(&self) -> Result<()> {
         self.stop.cancel();

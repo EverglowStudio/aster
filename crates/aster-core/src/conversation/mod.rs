@@ -23,6 +23,18 @@ pub const TURN_TYPE: &str = "aster:turn";
 pub const CONTAINS_RELATION: &str = "aster:contains";
 pub const CAUSES_RELATION: &str = "aster:causes";
 
+/// Declare the business types and the two independently queryable relations.
+pub fn graph_schema() -> weft_core::items::schema::SchemaSet {
+    use weft_core::items::{ItemSchemaCardinality::Many, schema::SchemaSet};
+    let mut schema = SchemaSet::new("aster:conversation:schema:v1");
+    schema
+        .item_type(CONVERSATION_TYPE)
+        .item_type(TURN_TYPE)
+        .relation(CONTAINS_RELATION, &[CONVERSATION_TYPE], &[TURN_TYPE], Many)
+        .relation(CAUSES_RELATION, &[TURN_TYPE], &[TURN_TYPE], Many);
+    schema
+}
+
 use std::fmt;
 use weft_core::{
     ConnectError,

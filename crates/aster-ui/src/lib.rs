@@ -14,11 +14,19 @@ pub use turn::TurnReader;
 pub use types::*;
 pub use weft_ui::{UiError, UiPhase};
 pub type Result<T> = std::result::Result<T, UiError>;
+type Completion = weft_core::task::Owned<Result<()>>;
+
+fn task_lost() -> Result<()> {
+    Err(UiError::new(
+        "Internal",
+        "UI worker stopped before completion",
+    ))
+}
 
 fn domain(error: aster_core::conversation::ConversationError) -> UiError {
     use aster_core::conversation::ConversationError as E;
     let code = match &error {
-        E::Platform(error) => return error.clone().into(),
+        E::Platform(error) => return aster_core::project_error(error.clone()),
         E::Invalid(_) => "InvalidArgument",
         E::Capacity => "ResourceExhausted",
         E::StaleCursor => "StaleCursor",

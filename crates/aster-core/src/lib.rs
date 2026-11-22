@@ -22,6 +22,16 @@ pub use weft_ui::{
     documents::{ItemDocumentSaveState, ItemDocumentUiOutcome, ItemDocumentUiState},
 };
 
+/// Stable category for errors crossing Aster's product boundary.
+pub fn project_error(error: weft_core::ConnectError) -> UiError {
+    UiError::new(
+        weft_host_logging::FfiErrorKind::from(&error).name(),
+        error.to_string(),
+    )
+}
+
+pub use weft_host_logging::ErrorId;
+
 /// The canonical Item identity and the original durable creation receipt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreatedDocument {

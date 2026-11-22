@@ -41,21 +41,35 @@ uniffi::setup_scaffolding!();
 #[derive(Clone, Debug, thiserror::Error, uniffi::Error)]
 pub enum AsterError {
     #[error("{code}: {message}")]
-    Failure { code: String, message: String },
+    Failure {
+        code: String,
+        message: String,
+        error_id: String,
+    },
 }
 
-impl From<aster_core::UiError> for AsterError {
-    fn from(value: aster_core::UiError) -> Self {
+impl AsterError {
+    fn failure(value: aster_core::UiError, cause: &str) -> Self {
+        let error_id = aster_core::ErrorId::new().to_string();
+        tracing::warn!(target: "aster::ffi", %error_id, cause, "Aster API request failed");
         Self::Failure {
+            error_id,
             code: value.code,
             message: value.message,
         }
     }
 }
 
+impl From<aster_core::UiError> for AsterError {
+    fn from(value: aster_core::UiError) -> Self {
+        Self::failure(value, "ui")
+    }
+}
+
 impl From<weft_core::ConnectError> for AsterError {
     fn from(value: weft_core::ConnectError) -> Self {
-        aster_core::UiError::from(value).into()
+        let diagnostic = weft_host_logging::diagnostic::Diagnostic::classify(&value, &[]);
+        Self::failure(aster_core::project_error(value), &diagnostic.primary)
     }
 }
 
@@ -190,5 +204,46 @@ impl AsterDocumentSession {
 
     pub async fn close(&self) -> Result<(), AsterError> {
         self.inner.close().await.map_err(Into::into)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod error_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invalid_input_has_a_stable_category_and_correlatable_error_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let logging = weft_host_logging::Logging::open(directory.path(), "warn").unwrap();
+        let error = tracing::dispatcher::with_default(&logging.dispatch(), || {
+            AsterError::from(weft_core::ConnectError::invalid_argument(
+                "private-project-text",
+            ))
+        });
+        let AsterError::Failure { code, error_id, .. } = &error;
+        assert_eq!(code, "InvalidArgument");
+        let AsterError::Failure {
+            error_id: replay, ..
+        } = error.clone();
+        assert_eq!(&replay, error_id);
+        assert_eq!(error_id.len(), 36);
+        assert_eq!(error_id.as_bytes()[14], b'4');
+        logging.close().await.unwrap();
+        let record =
+            std::fs::read_to_string(directory.path().join(weft_host_logging::ACTIVE_FILE)).unwrap();
+        assert!(!record.contains("private-project-text"));
+        let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        assert_eq!(record["fields"]["error_id"], error_id.as_str());
+        assert_eq!(record["fields"]["cause"], "connect/invalid_argument");
+        assert!(
+            error_id
+                .bytes()
+                .enumerate()
+                .all(|(i, c)| if [8, 13, 18, 23].contains(&i) {
+                    c == b'-'
+                } else {
+                    c.is_ascii_hexdigit()
+                })
+        );
     }
 }

@@ -121,7 +121,7 @@ pub struct ConversationActions {
     relay: Option<Client>,
     operations: Arc<Operations>,
     stop: CancellationToken,
-    closed: OnceLock<watch::Receiver<Option<Result<()>>>>,
+    closed: OnceLock<crate::Completion>,
 }
 impl ConversationActions {
     /// Borrow the library-owned mobile queue without changing the typed conversation API Unix API.
@@ -429,7 +429,7 @@ impl ConversationActions {
             async_stream::stream! {
                 loop {
                     let value = state.borrow_and_update().clone();
-                    if let Some(value) = value { yield value; }
+                    if let Some(value) = value.transpose() { yield value; }
                     if state.changed().await.is_err() { break; }
                 }
             }
@@ -438,7 +438,7 @@ impl ConversationActions {
             }),
         )
     }
-    fn start_close(&self) -> watch::Receiver<Option<Result<()>>> {
+    fn start_close(&self) -> crate::Completion {
         self.closed
             .get_or_init(|| {
                 let commands = {
@@ -452,31 +452,25 @@ impl ConversationActions {
                 };
                 let changes = self.changes.lock().unwrap().take();
                 let operations = self.operations.clone();
-                let (publish, result) = watch::channel(None);
-                let task = weft_core::spawn(async move {
-                    let mut result = operations.close().await;
-                    for command in commands {
-                        result = result.and(command.close().await);
-                    }
-                    if let Some(changes) = changes {
-                        result = result.and(crate::turn::wait(changes.done).await);
-                    }
-                    result
-                });
-                weft_core::spawn(async move {
-                    let result = task
-                        .wait()
-                        .await
-                        .map_err(|error| UiError::new("Internal", error.to_string()))
-                        .and_then(|v| v);
-                    publish.send_replace(Some(result));
-                });
-                result
+                crate::Completion::spawn(
+                    self.stop.clone(),
+                    async move {
+                        let mut result = operations.close().await;
+                        for command in commands {
+                            result = result.and(command.close().await);
+                        }
+                        if let Some(changes) = changes {
+                            result = result.and(changes.done.wait().await);
+                        }
+                        result
+                    },
+                    crate::task_lost,
+                )
             })
             .clone()
     }
     pub async fn close(&self) -> Result<()> {
-        crate::turn::wait(self.start_close()).await
+        self.start_close().wait().await
     }
 }
 impl Drop for ConversationActions {
@@ -487,8 +481,8 @@ impl Drop for ConversationActions {
 
 /// Foreign streams retain only a coalesced value, never the borrowed client's watch.
 struct ChangesObservation {
-    state: watch::Receiver<Option<Result<ExecutionState>>>,
-    done: watch::Receiver<Option<Result<()>>>,
+    state: watch::Receiver<Result<Option<ExecutionState>>>,
+    done: crate::Completion,
 }
 impl ChangesObservation {
     fn new(
@@ -496,9 +490,9 @@ impl ChangesObservation {
         stop: CancellationToken,
         operations: Arc<Operations>,
     ) -> Self {
-        let (publish, state) = watch::channel(None);
-        let (done_tx, done) = watch::channel(None);
+        let (publish, state) = watch::channel(Ok(None));
         let updates = publish.clone();
+        let worker_stop = stop.clone();
         let task = weft_core::spawn(async move {
             let mut source = execution.changes();
             loop {
@@ -510,7 +504,7 @@ impl ChangesObservation {
                 match value {
                     Some(Ok(value)) => {
                         let closed = value.closed;
-                        updates.send_replace(Some(Ok(value)));
+                        let _ = updates.send_replace(Ok(Some(value)));
                         if closed {
                             return Ok(());
                         }
@@ -520,18 +514,22 @@ impl ChangesObservation {
                 }
             }
         });
-        weft_core::spawn(async move {
-            // Completion drops the real stream before close can observe this result.
-            let result = task
-                .wait()
-                .await
-                .map_err(|error| UiError::new("Internal", error.to_string()))
-                .and_then(|v| v);
-            if let Err(error) = &result {
-                publish.send_replace(Some(Err(error.clone())));
-            }
-            done_tx.send_replace(Some(result));
-        });
+        let done = crate::Completion::spawn(
+            worker_stop,
+            async move {
+                // Completion drops the real stream before close can observe this result.
+                let result = task
+                    .wait()
+                    .await
+                    .map_err(|error| UiError::new("Internal", error.to_string()))
+                    .and_then(|v| v);
+                if let Err(error) = &result {
+                    let _ = publish.send_replace(Err(error.clone()));
+                }
+                result
+            },
+            crate::task_lost,
+        );
         Self { state, done }
     }
 }
@@ -551,7 +549,7 @@ pub struct PreparedCommand {
     operations: Arc<Operations>,
     publish: watch::Sender<CommandViewState>,
     stop: CancellationToken,
-    done: watch::Receiver<Option<Result<()>>>,
+    done: crate::Completion,
 }
 impl PreparedCommand {
     fn new(
@@ -577,7 +575,6 @@ impl PreparedCommand {
             closed: false,
         });
         let stop = CancellationToken::new();
-        let (done_tx, done) = watch::channel(None);
         let task = weft_core::spawn(observe_command(
             execution.clone(),
             envelope.identity.clone(),
@@ -588,20 +585,24 @@ impl PreparedCommand {
             permit,
         ));
         let completed = publish.clone();
-        weft_core::spawn(async move {
-            let result = task
-                .wait()
-                .await
-                .map_err(|error| UiError::new("Internal", error.to_string()))
-                .and_then(|v| v);
-            if let Err(error) = &result {
-                change(&completed, |state| {
-                    state.closed = true;
-                    state.observation_error = Some(error.clone());
-                });
-            }
-            done_tx.send_replace(Some(result));
-        });
+        let done = crate::Completion::spawn(
+            stop.clone(),
+            async move {
+                let result = task
+                    .wait()
+                    .await
+                    .map_err(|error| UiError::new("Internal", error.to_string()))
+                    .and_then(|v| v);
+                if let Err(error) = &result {
+                    change(&completed, |state| {
+                        state.closed = true;
+                        state.observation_error = Some(error.clone());
+                    });
+                }
+                result
+            },
+            crate::task_lost,
+        );
         Arc::new(Self {
             envelope,
             execution,
@@ -759,7 +760,7 @@ impl PreparedCommand {
     /// Closes this observation only. The actions owner drains accepted calls separately.
     pub async fn close(&self) -> Result<()> {
         self.stop.cancel();
-        crate::turn::wait(self.done.clone()).await
+        self.done.wait().await
     }
 }
 impl Drop for PreparedCommand {

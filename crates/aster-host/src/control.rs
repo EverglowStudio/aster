@@ -39,61 +39,69 @@ pub(crate) struct Control {
     publisher_queue: PublisherQueueObserver,
     sender: mpsc::Sender<Command>,
     stop: CancellationToken,
-    pub done: watch::Receiver<Option<Result<()>>>,
+    pub done: crate::Completion,
 }
 
 impl Control {
     pub async fn start(owner: Arc<Owner>, workspace: String) -> Result<Self> {
+        let command_space = ItemSpaceKey {
+            app_id: "aster".into(),
+            workspace_id: workspace.clone(),
+        };
         let registrations = Registrations::open(owner.clone(), workspace.clone()).await?;
         let mut publisher = Publisher::open(owner.clone(), workspace.clone()).await?;
         let source_changes = publisher.repository().source_changes();
         let publisher_queue = publisher.queue_observer();
         let (sender, mut receiver) = mpsc::channel(CONTROL_CAPACITY);
-        let (finished, done) = watch::channel(None);
         let stop = CancellationToken::new();
         let cancellation = stop.clone();
         let command_owner = owner.clone();
-        let command_space = ItemSpaceKey {
-            app_id: "aster".into(),
-            workspace_id: workspace.clone(),
-        };
-        tokio::spawn(async move {
-            let mut result = Ok(());
-            loop {
-                tokio::select! {
-                    _ = cancellation.cancelled() => break,
-                    command = receiver.recv() => match command {
-                        Some(command) => execute(command, &mut publisher, &registrations, &command_owner, &command_space).await,
-                        None => break,
-                    },
-                    batch = publisher.next_batch() => {
-                        if let Err(error) = batch { result = Err(error); break; }
-                        tokio::task::yield_now().await;
-                    },
+
+        let done = crate::Completion::spawn(
+            stop.clone(),
+            async move {
+                let mut result = Ok(());
+                loop {
+                    tokio::select! {
+                        _ = cancellation.cancelled() => break,
+                        command = receiver.recv() => match command {
+                            Some(command) => execute(command, &mut publisher, &registrations, &command_owner, &command_space).await,
+                            None => break,
+                        },
+                        batch = publisher.next_batch() => {
+                            if let Err(error) = batch { result = Err(error); break; }
+                            tokio::task::yield_now().await;
+                        },
+                    }
                 }
-            }
-            // Admission closes before draining. Started commands never borrow an
-            // RPC future, so disconnect/cancel cannot interrupt their transaction.
-            receiver.close();
-            while let Some(command) = receiver.recv().await {
-                if result.is_ok() {
-                    execute(
-                        command,
-                        &mut publisher,
-                        &registrations,
-                        &command_owner,
-                        &command_space,
-                    )
-                    .await;
-                } else {
-                    reject(command);
+                // Admission closes before draining. Started commands never borrow an
+                // RPC future, so disconnect/cancel cannot interrupt their transaction.
+                receiver.close();
+                while let Some(command) = receiver.recv().await {
+                    if result.is_ok() {
+                        execute(
+                            command,
+                            &mut publisher,
+                            &registrations,
+                            &command_owner,
+                            &command_space,
+                        )
+                        .await;
+                    } else {
+                        reject(command);
+                    }
                 }
-            }
-            let close = publisher.close().await;
-            drop(publisher);
-            drop(registrations);
-            finished.send_replace(Some(result.and(close)));
-        });
+                let close = publisher.close().await;
+                drop(publisher);
+                drop(registrations);
+                weft_core::task::Outcome {
+                    business: result,
+                    cleanup: close,
+                }
+                .connect_result()
+            },
+            crate::task_lost,
+        );
         Ok(Self {
             workspace,
             node_id: owner.identity().into(),
@@ -114,7 +122,7 @@ impl Control {
     }
     pub async fn close(&self) -> Result<()> {
         self.stop();
-        wait(self.done.clone()).await
+        self.done.wait().await
     }
     pub fn register(&self, router: connectrpc::Router) -> connectrpc::Router {
         let mut router = wire::SourceControlExt::register(Arc::new(self.clone()), router);
@@ -180,7 +188,7 @@ impl Control {
         Box::pin(async_stream::try_stream! {
             let mut revision = 0u64;
             loop {
-                let completed = { done.borrow().clone() };
+                let completed = done.completed();
                 if let Some(result) = completed {
                     result?;
                     break;
@@ -191,11 +199,11 @@ impl Control {
                 yield wire::SourceChange { revision, ..Default::default() };
                 loop {
                     let wake = tokio::select! { biased;
-                        result = wait(done.clone()) => result.map(|()| Wake::Finished),
+                        result = done.wait() => result.map(|()| Wake::Finished),
                         changed = changes.changed() => {
                             if changed.is_err() {
                                 // Publisher drop precedes the stored close result.
-                                wait(done.clone()).await.map(|()| Wake::Finished)
+                                done.wait().await.map(|()| Wake::Finished)
                             } else {
                                 Ok(Wake::Advance)
                             }
@@ -214,7 +222,7 @@ impl Control {
                 tokio::pin!(delay);
                 loop {
                     let wake = tokio::select! { biased;
-                        result = wait(done.clone()) => result.map(|()| Wake::Finished),
+                        result = done.wait() => result.map(|()| Wake::Finished),
                         _ = &mut delay => Ok(Wake::Advance),
                         result = owner_change(&mut owner_changes) => result.map(|()| Wake::Owner),
                     };
@@ -236,17 +244,6 @@ async fn owner_change(changes: &mut watch::Receiver<Result<()>>) -> Result<()> {
         .await
         .map_err(|_| unavailable("source owner state stream stopped"))?;
     changes.borrow_and_update().clone()
-}
-
-pub(crate) async fn wait(mut done: watch::Receiver<Option<Result<()>>>) -> Result<()> {
-    loop {
-        if let Some(result) = done.borrow_and_update().clone() {
-            return result;
-        }
-        done.changed()
-            .await
-            .map_err(|_| unavailable("host worker stopped without a result"))?;
-    }
 }
 
 async fn execute(
@@ -729,13 +726,10 @@ mod tests {
         let mut changes = control.source_stream();
         assert_eq!(changes.next().await.unwrap().unwrap().revision, 0);
         owner.close().await.unwrap();
-        let failure = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            wait(control.done.clone()),
-        )
-        .await
-        .unwrap()
-        .unwrap_err();
+        let failure = tokio::time::timeout(std::time::Duration::from_secs(5), control.done.wait())
+            .await
+            .unwrap()
+            .unwrap_err();
         let first_close = control.close().await.unwrap_err();
         let second_close = control.close().await.unwrap_err();
         assert_eq!(first_close.code, failure.code);

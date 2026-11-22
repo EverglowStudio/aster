@@ -210,11 +210,12 @@ impl OutgoingStore {
                     }
                     return snapshot(&row);
                 }
-                let total = meta
-                    .preparation_bytes
-                    .checked_add(preparation_json.len() as i64)
-                    .filter(|n| *n <= MAX_PREPARATION_BYTES as i64)
-                    .ok_or_else(capacity)?;
+                let total = weft_storage::ledger::charge(
+                    meta.preparation_bytes,
+                    preparation_json.len() as i64,
+                    MAX_PREPARATION_BYTES as i64,
+                )
+                .map_err(ledger_error)?;
                 let mut row = new_record(meta, target, command_id)?;
                 row.preparation_digest = Some(digest);
                 row.conversation_id = preparation.conversation_id();
@@ -279,11 +280,12 @@ impl OutgoingStore {
                 }
                 // Release the preparation and charge only the canonical envelope
                 // in this same transaction; their budgets remain independent.
-                meta.preparation_bytes = meta
-                    .preparation_bytes
-                    .checked_sub(original.len() as i64)
-                    .filter(|n| *n >= 0)
-                    .ok_or_else(schema_error)?;
+                meta.preparation_bytes = weft_storage::ledger::charge(
+                    meta.preparation_bytes,
+                    -(original.len() as i64),
+                    MAX_PREPARATION_BYTES as i64,
+                )
+                .map_err(ledger_error)?;
                 content.preparation = None;
                 row.digest = Some(envelope.identity.digest);
                 row.conversation_id = Some(envelope.payload.conversation_id);

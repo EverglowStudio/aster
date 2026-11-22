@@ -2,7 +2,7 @@
 #![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 
 #[cfg(target_os = "macos")]
-mod bonjour;
+use weft_host::bonjour;
 pub mod cli;
 mod config;
 mod control;
@@ -11,7 +11,6 @@ mod durable;
 mod execution;
 #[cfg(any(feature = "postgres", test))]
 mod facts;
-mod lease;
 mod outbound;
 mod registration;
 #[cfg(feature = "postgres")]
@@ -26,6 +25,12 @@ pub use daemon::{Daemon, DaemonAddress};
 pub use server::CloudServer;
 
 pub type Result<T> = std::result::Result<T, weft_core::ConnectError>;
+
+type Completion = weft_core::task::Owned<Result<()>>;
+
+fn task_lost() -> Result<()> {
+    Err(unavailable("host worker stopped without a result"))
+}
 
 fn unavailable(message: &'static str) -> weft_core::ConnectError {
     weft_core::ConnectError::unavailable(message)

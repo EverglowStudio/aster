@@ -25,7 +25,7 @@ struct Inner {
 }
 pub struct DaemonActions {
     inner: Arc<Inner>,
-    done: watch::Receiver<Option<Result<()>>>,
+    done: crate::Completion,
 }
 impl DaemonActions {
     pub async fn open(daemon: DaemonClient) -> Result<Arc<Self>> {
@@ -49,65 +49,60 @@ impl DaemonActions {
             observers: Arc::new(Semaphore::new(64)),
             refresh: Notify::new(),
         });
-        let (finished, done) = watch::channel(None);
         let shared = inner.clone();
-        let task = weft_core::spawn(async move {
-            loop {
-                let upstream = shared.client.lifetime();
-                let next = tokio::select! {
-                    _ = shared.stop.cancelled() => break,
-                    _ = upstream.cancelled() => break,
-                    value = stream.next() => value,
-                };
-                match next {
-                    Some(Ok(value)) => {
-                        let closed = value.closed;
-                        shared.state.send_replace(snapshot(value));
-                        if closed {
-                            break;
+        let done = crate::Completion::spawn(
+            inner.stop.clone(),
+            async move {
+                loop {
+                    let upstream = shared.client.lifetime();
+                    let next = tokio::select! {
+                        _ = shared.stop.cancelled() => break,
+                        _ = upstream.cancelled() => break,
+                        value = stream.next() => value,
+                    };
+                    match next {
+                        Some(Ok(value)) => {
+                            let closed = value.closed;
+                            shared.state.send_replace(snapshot(value));
+                            if closed {
+                                break;
+                            }
                         }
-                    }
-                    value => {
-                        let error = value
-                            .and_then(|v| v.err())
-                            .map(UiError::from)
-                            .unwrap_or_else(|| {
-                                UiError::new("Unavailable", "durable observation ended")
+                        value => {
+                            let error = value
+                                .and_then(|v| v.err())
+                                .map(UiError::from)
+                                .unwrap_or_else(|| {
+                                    UiError::new("Unavailable", "durable observation ended")
+                                });
+                            shared.state.send_modify(|state| {
+                                state.live = None;
+                                state.observation_error = Some(error);
                             });
-                        shared.state.send_modify(|state| {
-                            state.live = None;
-                            state.observation_error = Some(error);
-                        });
-                        // Reopen only this read stream, always against the original
-                        // Describe identity. Never replay a preparation or response.
-                        tokio::select! {
-                            _ = shared.stop.cancelled() => break,
-                            _ = upstream.cancelled() => break,
-                            _ = shared.refresh.notified() => {},
-                            _ = weft_core::sleep(std::time::Duration::from_secs(1)) => {},
+                            // Reopen only this read stream, always against the original
+                            // Describe identity. Never replay a preparation or response.
+                            tokio::select! {
+                                _ = shared.stop.cancelled() => break,
+                                _ = upstream.cancelled() => break,
+                                _ = shared.refresh.notified() => {},
+                                _ = weft_core::sleep(std::time::Duration::from_secs(1)) => {},
+                            }
+                            stream = shared.client.watch();
                         }
-                        stream = shared.client.watch();
                     }
                 }
-            }
-            shared.operations.stop();
-            shared.stop.cancel();
-            drop(stream);
-            let closed = shared.operations.close().await;
-            shared.state.send_modify(|state| {
-                state.live = None;
-                state.closed = true;
-            });
-            closed
-        });
-        weft_core::spawn(async move {
-            let result = task
-                .wait()
-                .await
-                .map_err(|_| UiError::new("Internal", "daemon command observer stopped"))
-                .and_then(|v| v);
-            finished.send_replace(Some(result));
-        });
+                shared.operations.stop();
+                shared.stop.cancel();
+                drop(stream);
+                let closed = shared.operations.close().await;
+                shared.state.send_modify(|state| {
+                    state.live = None;
+                    state.closed = true;
+                });
+                closed
+            },
+            crate::task_lost,
+        );
         Ok(Arc::new(Self { inner, done }))
     }
     fn ensure_open(&self) -> Result<()> {
@@ -327,15 +322,7 @@ impl DaemonActions {
     pub async fn close(&self) -> Result<()> {
         self.inner.operations.stop();
         self.inner.stop.cancel();
-        let mut done = self.done.clone();
-        loop {
-            if let Some(value) = done.borrow_and_update().clone() {
-                return value;
-            }
-            done.changed()
-                .await
-                .map_err(|_| UiError::new("Internal", "daemon commands drain ended"))?;
-        }
+        self.done.wait().await
     }
 }
 impl Drop for DaemonActions {

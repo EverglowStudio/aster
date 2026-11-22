@@ -26,7 +26,7 @@ pub struct AsterConversations {
     actions: Mutex<Vec<Weak<AsterConversationActions>>>,
     durable_actions: Mutex<Vec<Weak<AsterDurableConversationActions>>>,
     opening_durable: tokio::sync::Semaphore,
-    closed: OnceLock<tokio::sync::watch::Receiver<Option<Result<(), AsterError>>>>,
+    closed: OnceLock<crate::mobile::CloseResult>,
 }
 
 impl AsterConversations {
@@ -313,18 +313,7 @@ impl AsterConversations {
         Ok(actions)
     }
     pub async fn close(&self) -> Result<(), AsterError> {
-        let mut result = self.start_close();
-        loop {
-            if let Some(result) = result.borrow_and_update().clone() {
-                return result;
-            }
-            result.changed().await.map_err(|_| {
-                AsterError::from(aster_ui::UiError::new(
-                    "Internal",
-                    "conversation close ended without result",
-                ))
-            })?;
-        }
+        self.start_close().wait().await
     }
 }
 impl AsterConversations {
@@ -333,7 +322,7 @@ impl AsterConversations {
     }
 }
 impl AsterConversations {
-    fn start_close(&self) -> tokio::sync::watch::Receiver<Option<Result<(), AsterError>>> {
+    fn start_close(&self) -> crate::mobile::CloseResult {
         self.closing.store(true, Ordering::Release);
         self.closed
             .get_or_init(|| {
@@ -347,8 +336,7 @@ impl AsterConversations {
                     .filter_map(|view| view.upgrade())
                     .collect::<Vec<_>>();
                 let client = self.owns_client.then(|| self.client.clone());
-                let (publish, result) = tokio::sync::watch::channel(None);
-                let task = weft_core::spawn(async move {
+                crate::mobile::own_close(async move {
                     let mut result = Ok(());
                     for action in actions {
                         result = result.and(action.close().await);
@@ -369,18 +357,7 @@ impl AsterConversations {
                         }
                     }
                     result
-                });
-                weft_core::spawn(async move {
-                    let result = task
-                        .wait()
-                        .await
-                        .map_err(|error| {
-                            AsterError::from(aster_ui::UiError::new("Internal", error.to_string()))
-                        })
-                        .and_then(|v| v);
-                    publish.send_replace(Some(result));
-                });
-                result
+                })
             })
             .clone()
     }

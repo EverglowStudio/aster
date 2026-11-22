@@ -2,7 +2,7 @@ use crate::{Result, invalid, unavailable};
 use aster_client::ProjectRef;
 use aster_core::publisher::ProjectRepository;
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait, Schema, Set,
+    ActiveModelTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait, Set,
     TransactionTrait,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -51,42 +51,17 @@ impl Registrations {
             .storage_write(|store| {
                 Box::pin(async move {
                     let tx = store.connection().begin().await.map_err(database)?;
-                    let builder = Schema::new(tx.get_database_backend());
-                    tx.execute(
-                        builder
-                            .create_table_from_entity(schema::Entity)
-                            .if_not_exists(),
+                    weft_storage::schema::ProductSchema::new(
+                        tx.get_database_backend(),
+                        "aster_host_",
+                        1,
+                        schema::Entity,
+                        "version",
                     )
+                    .table(command::Entity)
+                    .initialize(&tx, &[])
                     .await
-                    .map_err(database)?;
-                    match schema::Entity::find_by_id(1)
-                        .one(&tx)
-                        .await
-                        .map_err(database)?
-                    {
-                        Some(row) if row.version != 1 => {
-                            return Err(ConnectError::failed_precondition(
-                                "unsupported Aster host schema",
-                            ));
-                        }
-                        Some(_) => {}
-                        None => {
-                            schema::ActiveModel {
-                                id: Set(1),
-                                version: Set(1),
-                            }
-                            .insert(&tx)
-                            .await
-                            .map_err(database)?;
-                        }
-                    }
-                    tx.execute(
-                        builder
-                            .create_table_from_entity(command::Entity)
-                            .if_not_exists(),
-                    )
-                    .await
-                    .map_err(database)?;
+                    .map_err(weft_core::service::storage_error)?;
                     tx.commit().await.map_err(database)
                 })
             })
@@ -338,5 +313,50 @@ mod tests {
             .unwrap();
         assert_eq!(version, 99);
         owner.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod schema_contract {
+    use super::*;
+    use aster_client::outgoing::OutgoingStore;
+    use weft_core::relay::RelayTarget;
+
+    async fn products(owner: Arc<Owner>) {
+        let target = RelayTarget {
+            app_id: "aster".into(),
+            workspace_id: "schema-contract".into(),
+            node_id: owner.identity().into(),
+        };
+        for _ in 0..2 {
+            Registrations::open(owner.clone(), target.workspace_id.clone())
+                .await
+                .unwrap();
+            ProjectRepository::open(owner.clone(), target.workspace_id.clone())
+                .await
+                .unwrap();
+            OutgoingStore::initialize(owner.clone()).await.unwrap();
+            OutgoingStore::open(owner.clone(), target.workspace_id.clone())
+                .await
+                .unwrap();
+            crate::facts::Facts::initialize(owner.clone(), target.clone())
+                .await
+                .unwrap();
+        }
+        owner.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sqlite_product_layouts_coexist_and_reopen() {
+        products(Owner::open("sqlite::memory:").await.unwrap()).await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    #[ignore = "requires a dedicated WEFT_TEST_DATABASE_URL"]
+    async fn postgres_product_layouts_coexist_and_reopen() {
+        let url = std::env::var("WEFT_TEST_DATABASE_URL").unwrap();
+        Owner::migrate(&url).await.unwrap();
+        products(Owner::open(&url).await.unwrap()).await;
     }
 }

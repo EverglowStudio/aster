@@ -81,8 +81,8 @@ async fn source_query_schema_publication_replays_after_lost_receipt_and_owner_re
         .unwrap();
     assert_eq!(replay.receipt, receipt.receipt);
     assert_eq!(replay.created_items, receipt.created_items);
-    assert_eq!(replay.state.item_count, 3);
-    assert_eq!(replay.state.head, published.head + 1);
+    assert_eq!(replay.state.item_count, 5);
+    assert_eq!(replay.state.head, published.head + 2);
     assert_eq!(
         repository.project(&project.project_id).await.unwrap(),
         project

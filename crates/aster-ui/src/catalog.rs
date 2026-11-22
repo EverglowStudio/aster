@@ -13,7 +13,7 @@ pub struct ConversationUi {
     pub(crate) parent: CancellationToken,
     budget: Arc<Semaphore>,
     readers: Mutex<Vec<Weak<TurnReader>>>,
-    closed: OnceLock<tokio::sync::watch::Receiver<Option<Result<()>>>>,
+    closed: OnceLock<crate::Completion>,
 }
 
 impl ConversationUi {
@@ -169,7 +169,7 @@ impl ConversationUi {
         }
         Ok(reader)
     }
-    fn start_close(&self) -> tokio::sync::watch::Receiver<Option<Result<()>>> {
+    fn start_close(&self) -> crate::Completion {
         self.closed
             .get_or_init(|| {
                 let readers = {
@@ -182,49 +182,46 @@ impl ConversationUi {
                 };
                 let client = self.client.clone();
                 let budget = self.budget.clone();
-                let (publish, result) = tokio::sync::watch::channel(None);
-                let task = weft_core::spawn(async move {
-                    let mut result = Ok(());
-                    for reader in readers {
-                        result = result.and(reader.close().await);
-                    }
-                    client.close().await;
-                    let _drained = budget
-                        .acquire_many(MAX_OPEN_TURNS as u32)
-                        .await
-                        .map_err(|_| UiError::new("Unavailable", "turn window did not drain"))?;
-                    if client
-                        .stats
-                        .calls
-                        .load(std::sync::atomic::Ordering::Acquire)
-                        != 0
-                        || client
+                crate::Completion::spawn(
+                    self.stop.clone(),
+                    async move {
+                        let mut result = Ok(());
+                        for reader in readers {
+                            result = result.and(reader.close().await);
+                        }
+                        client.close().await;
+                        let _drained =
+                            budget
+                                .acquire_many(MAX_OPEN_TURNS as u32)
+                                .await
+                                .map_err(|_| {
+                                    UiError::new("Unavailable", "turn window did not drain")
+                                })?;
+                        if client
                             .stats
-                            .watches
+                            .calls
                             .load(std::sync::atomic::Ordering::Acquire)
                             != 0
-                    {
-                        result = result.and(Err(UiError::new(
-                            "Unavailable",
-                            "conversation catalog did not drain",
-                        )));
-                    }
-                    result
-                });
-                weft_core::spawn(async move {
-                    let result = task
-                        .wait()
-                        .await
-                        .map_err(|error| UiError::new("Internal", error.to_string()))
-                        .and_then(|v| v);
-                    publish.send_replace(Some(result));
-                });
-                result
+                            || client
+                                .stats
+                                .watches
+                                .load(std::sync::atomic::Ordering::Acquire)
+                                != 0
+                        {
+                            result = result.and(Err(UiError::new(
+                                "Unavailable",
+                                "conversation catalog did not drain",
+                            )));
+                        }
+                        result
+                    },
+                    crate::task_lost,
+                )
             })
             .clone()
     }
     pub async fn close(&self) -> Result<()> {
-        crate::turn::wait(self.start_close()).await
+        self.start_close().wait().await
     }
 }
 impl Drop for ConversationUi {

@@ -22,10 +22,7 @@ use weft_storage::pairings::{PairingRecord, PairingRoute};
 const CONFIG_LIMIT: u64 = 128 * 1024;
 
 pub(crate) fn failure(code: &str, message: &str) -> AsterError {
-    AsterError::Failure {
-        code: code.into(),
-        message: message.into(),
-    }
+    aster_core::UiError::new(code, message).into()
 }
 
 pub(crate) fn route_error(error: weft_core::peer::RouteError) -> AsterError {
@@ -115,7 +112,7 @@ pub(crate) struct MobileRuntime {
     pub closed: Arc<LibraryClose>,
 }
 
-pub(crate) type CloseResult = tokio::sync::watch::Receiver<Option<Result<(), AsterError>>>;
+pub(crate) type CloseResult = weft_core::task::Owned<Result<(), AsterError>>;
 
 /// Spawn while opening on the Rust executor. Foreign destructors only signal it.
 pub(crate) struct LibraryClose {
@@ -153,30 +150,16 @@ impl Drop for LibraryClose {
 pub(crate) fn own_close(
     operation: impl std::future::Future<Output = Result<(), AsterError>> + Send + 'static,
 ) -> CloseResult {
-    let (publish, result) = tokio::sync::watch::channel(None);
-    // Box before spawn polls the submission on the calling Swift thread.
-    let task = weft_core::spawn(Box::pin(operation));
-    weft_core::spawn(async move {
-        let result = task
-            .wait()
-            .await
-            .map_err(|_| failure("Internal", "Library cleanup task ended unexpectedly."))
-            .and_then(|value| value);
-        publish.send_replace(Some(result));
-    });
-    result
+    CloseResult::spawn(CancellationToken::new(), operation, || {
+        Err(failure(
+            "Internal",
+            "Library cleanup ended without a result.",
+        ))
+    })
 }
 
-pub(crate) async fn close_result(mut result: CloseResult) -> Result<(), AsterError> {
-    loop {
-        if let Some(value) = result.borrow_and_update().clone() {
-            return value;
-        }
-        result
-            .changed()
-            .await
-            .map_err(|_| failure("Internal", "Library cleanup ended without a result."))?;
-    }
+pub(crate) async fn close_result(result: CloseResult) -> Result<(), AsterError> {
+    result.wait().await
 }
 
 impl MobileRuntime {

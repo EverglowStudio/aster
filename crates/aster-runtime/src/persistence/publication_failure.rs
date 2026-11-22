@@ -52,16 +52,7 @@ impl Repository {
                         .iter()
                         .any(|intent| intent.terminal_status.is_some());
                 for old in pending {
-                    s.event_count = s
-                        .event_count
-                        .checked_sub(1)
-                        .filter(|v| *v >= 0)
-                        .ok_or_else(schema)?;
-                    s.event_bytes = s
-                        .event_bytes
-                        .checked_sub(old.event.len() as i64)
-                        .filter(|v| *v >= 0)
-                        .ok_or_else(schema)?;
+                    account_publication(s, -1, -(old.event.len() as i64))?;
                     outbox::Entity::delete_by_id(old.id)
                         .exec(tx)
                         .await
@@ -72,19 +63,13 @@ impl Repository {
                     .and_then(|sequence| sequence.checked_add(1))
                     .ok_or_else(capacity)?;
                 save_session(tx, saved).await?;
-                if s.event_count >= MAX_PUBLICATIONS as i64
-                    || s.event_bytes + encoded.len() as i64 > MAX_PUBLICATION_BYTES as i64
-                {
-                    return Err(capacity());
-                }
+                account_publication(s, 1, encoded.len() as i64)?;
                 let revision = bump(s)?;
-                s.event_count += 1;
-                s.event_bytes += encoded.len() as i64;
                 command.status = CommandStatus::OutcomeUnknown.name().into();
                 command.failure = Some(json(&CommandFailure::Publication)?);
                 command.publication_pending = true;
                 command.revision = revision;
-                release(s, &mut command);
+                release(s, &mut command)?;
                 let item = session.assistant_item_id.ok_or_else(schema)?;
                 outbox::Model {
                     id: key(&[&s.id, &item, &event.event_id]),

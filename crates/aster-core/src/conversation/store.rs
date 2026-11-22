@@ -67,6 +67,16 @@ impl Conversations {
         &self.space
     }
 
+    /// A writer installs the graph declarations before its first mutation.
+    /// Readers acquire them with the author's replicated organization.
+    pub async fn install_schema(&self) -> ConversationResult<()> {
+        let result = self
+            .client
+            .item_apply(graph_schema().command(self.space.clone())?)
+            .await?;
+        acknowledged(&result.receipt)
+    }
+
     pub async fn create_conversation(
         &self,
         command_id: &str,
@@ -77,6 +87,11 @@ impl Conversations {
         id(command_id)?;
         id(&project_id)?;
         id(&execution_node_id)?;
+        // The execution node authors these workspace declarations. An offline
+        // input writer must not mint a competing batch under their fixed ID.
+        if self.writer_node_id.as_deref() == Some(execution_node_id.as_str()) {
+            self.install_schema().await?;
+        }
         let metadata = ConversationMetadata {
             schema_version: CONVERSATION_SCHEMA_VERSION,
             project_id,

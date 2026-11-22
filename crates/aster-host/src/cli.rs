@@ -1,6 +1,6 @@
 //! Foreground native entry points. stdout is exclusively the startup protocol.
 use crate::{Daemon, DaemonConfig, LoggingConfig, Result, config, invalid, unavailable};
-use std::{path::PathBuf, process::ExitCode, time::Duration};
+use std::{path::PathBuf, process::ExitCode};
 use weft_host_logging::Logging;
 
 struct Arguments {
@@ -36,13 +36,9 @@ fn arguments() -> Result<Option<Arguments>> {
 }
 
 async fn logging(config: &LoggingConfig) -> Result<Logging> {
-    let logging = Logging::open(&config.directory, &config.filter)
-        .map_err(|_| unavailable("host logging could not open"))?;
-    if logging.install_global().is_err() {
-        let _ = logging.close().await;
-        return Err(unavailable("host logging subscriber could not install"));
-    }
-    Ok(logging)
+    weft_host::install_logging(&config.directory, &config.filter)
+        .await
+        .map_err(|_| unavailable("host logging could not install"))
 }
 
 pub async fn daemon_main() -> ExitCode {
@@ -54,21 +50,33 @@ async fn daemon() -> Result<()> {
     };
     let config: DaemonConfig = serde_json::from_slice(&config::read(&args.config, 64 * 1024)?)
         .map_err(|_| invalid("invalid daemon configuration"))?;
+    let mut signals =
+        weft_host::Signals::install().map_err(|_| unavailable("signal handlers unavailable"))?;
     let logging = logging(&config.logging).await?;
     let result = if args.initialize {
         Daemon::initialize(&config).await
     } else {
         match Daemon::open(config).await {
             Ok(host) => {
-                let address = host.address();
-                println!("ASTER_UNIX={}", address.socket.display());
-                println!("ASTER_NODE={}", address.node_id);
-                if let Some(address) = address.lan {
-                    println!("ASTER_LAN=https://{address}");
+                let result = async {
+                    let address = host.address();
+                    weft_host::announce(format_args!("ASTER_UNIX={}", address.socket.display()))
+                        .map_err(|_| unavailable("startup announcement failed"))?;
+                    weft_host::announce(format_args!("ASTER_NODE={}", address.node_id))
+                        .map_err(|_| unavailable("startup announcement failed"))?;
+                    if let Some(address) = address.lan {
+                        weft_host::announce(format_args!("ASTER_LAN=https://{address}"))
+                            .map_err(|_| unavailable("startup announcement failed"))?;
+                    }
+                    supervise(host.wait_stopped(), &logging, &mut signals).await
                 }
-                let result = supervise(host.wait_stopped(), &logging).await;
+                .await;
                 let closed = host.close().await;
-                result.and(closed)
+                weft_core::task::Outcome {
+                    business: result,
+                    cleanup: closed,
+                }
+                .connect_result()
             }
             Err(error) => Err(error),
         }
@@ -88,6 +96,8 @@ async fn server() -> Result<()> {
     let config: crate::ServerConfig =
         serde_json::from_slice(&config::read(&args.config, 64 * 1024)?)
             .map_err(|_| invalid("invalid cloud configuration"))?;
+    let mut signals =
+        weft_host::Signals::install().map_err(|_| unavailable("signal handlers unavailable"))?;
     let logging = logging(&config.logging).await?;
     let scheme = match &config.endpoint.access {
         crate::NetworkAccess::Tls { .. } => "https",
@@ -98,11 +108,20 @@ async fn server() -> Result<()> {
     } else {
         match crate::CloudServer::open(config).await {
             Ok(host) => {
-                println!("ASTER_CLOUD={scheme}://{}", host.address());
-                println!("ASTER_NODE={}", host.node_id());
-                let result = supervise(host.wait_stopped(), &logging).await;
+                let result = async {
+                    weft_host::announce(format_args!("ASTER_CLOUD={scheme}://{}", host.address()))
+                        .map_err(|_| unavailable("startup announcement failed"))?;
+                    weft_host::announce(format_args!("ASTER_NODE={}", host.node_id()))
+                        .map_err(|_| unavailable("startup announcement failed"))?;
+                    supervise(host.wait_stopped(), &logging, &mut signals).await
+                }
+                .await;
                 let closed = host.close().await;
-                result.and(closed)
+                weft_core::task::Outcome {
+                    business: result,
+                    cleanup: closed,
+                }
+                .connect_result()
             }
             Err(error) => Err(error),
         }
@@ -113,36 +132,39 @@ async fn server() -> Result<()> {
 async fn supervise(
     stopped: impl std::future::Future<Output = Result<()>>,
     logging: &Logging,
+    signals: &mut weft_host::Signals,
 ) -> Result<()> {
     let observer = logging.observer();
-    let mut periodic = tokio::time::interval(Duration::from_secs(60));
-    periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    tokio::pin!(stopped);
-    let shutdown = shutdown();
-    tokio::pin!(shutdown);
-    loop {
-        tokio::select! {
-            result = &mut stopped => return result,
-            result = &mut shutdown => return result,
-            _ = observer.wait_stopped() => return Err(unavailable("host logging stopped")),
-            _ = periodic.tick() => { weft_core::diagnostics::emit_snapshot(); },
-        }
-    }
-}
-async fn shutdown() -> Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())
-        .map_err(|_| unavailable("interrupt handler unavailable"))?;
-    let mut terminate = signal(SignalKind::terminate())
-        .map_err(|_| unavailable("termination handler unavailable"))?;
-    tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
-    Ok(())
+    weft_host::with_diagnostics(
+        async {
+            tokio::select! {
+                result = stopped => result,
+                _ = signals.wait() => Ok(()),
+                _ = observer.wait_stopped() => Err(unavailable("host logging stopped")),
+            }
+        },
+        || {},
+    )
+    .await
 }
 async fn finish_logging(result: Result<()>, logging: Logging) -> Result<()> {
     weft_core::diagnostics::emit_snapshot();
     if let Err(error) = &result {
         // These finite fields cannot contain a DB URL, selected root, token or body.
-        tracing::error!(target: "aster::host", code = ?error.code, "document host stopped with an error");
+        let diagnostic =
+            weft_host_logging::diagnostic::Diagnostic::classify_with(error, &[], |cause| {
+                cause
+                    .downcast_ref::<weft_core::task::TaskFailures>()
+                    .map(|failures| {
+                        weft_host_logging::diagnostic::Step::Pair(
+                            &failures.business as &(dyn std::error::Error + 'static),
+                            "host",
+                            &failures.cleanup,
+                        )
+                    })
+            });
+        let error_id = weft_host_logging::ErrorId::new();
+        tracing::error!(target: "aster::host", %error_id, cause = %diagnostic.primary, cleanup = %diagnostic.cleanup, truncated = diagnostic.truncated, "document host stopped with an error");
     }
     let closed = logging
         .close()
@@ -156,14 +178,14 @@ async fn finish_logging(result: Result<()>, logging: Logging) -> Result<()> {
             counts.dropped, counts.oversized, counts.io_errors
         );
     }
-    result.and(closed)
+    weft_core::task::Outcome {
+        business: result,
+        cleanup: closed,
+    }
+    .connect_result()
 }
 fn finish(result: Result<()>) -> ExitCode {
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Aster host failed ({:?})", error.code);
-            ExitCode::FAILURE
-        }
-    }
+    weft_host::exit_code(result, |error| {
+        eprintln!("Aster host failed ({:?})", error.code)
+    })
 }

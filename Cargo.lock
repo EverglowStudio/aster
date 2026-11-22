@@ -204,6 +204,8 @@ dependencies = [
  "tokio",
  "uuid",
  "weft-core",
+ "weft-host-logging",
+ "weft-storage",
  "weft-ui",
 ]
 
@@ -224,8 +226,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tracing",
  "uniffi",
  "weft-core",
+ "weft-host-logging",
  "weft-storage",
 ]
 
@@ -252,6 +256,7 @@ dependencies = [
  "tracing",
  "url",
  "weft-core",
+ "weft-host",
  "weft-host-logging",
  "weft-storage",
 ]
@@ -283,6 +288,7 @@ dependencies = [
  "tower",
  "uuid",
  "weft-core",
+ "weft-storage",
 ]
 
 [[package]]
@@ -4686,10 +4692,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "weft-host"
+version = "0.1.0"
+source = "git+https://github.com/EverglowStudio/weft.git?rev=89af02adad3cbff70f4534b46e9670460b37f6d2#89af02adad3cbff70f4534b46e9670460b37f6d2"
+dependencies = [
+ "rustix",
+ "socket2",
+ "tokio",
+ "url",
+ "weft-core",
+ "weft-host-logging",
+]
+
+[[package]]
 name = "weft-host-logging"
 version = "0.1.0"
 source = "git+https://github.com/EverglowStudio/weft.git?rev=89af02adad3cbff70f4534b46e9670460b37f6d2#89af02adad3cbff70f4534b46e9670460b37f6d2"
 dependencies = [
+ "connectrpc",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -4700,17 +4720,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "weft-route-client"
+name = "weft-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/EverglowStudio/weft.git?rev=89af02adad3cbff70f4534b46e9670460b37f6d2#89af02adad3cbff70f4534b46e9670460b37f6d2"
 dependencies = [
+ "async-stream",
+ "buffa",
  "bytes",
+ "connectrpc",
+ "connectrpc-build",
+ "futures",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "serde",
  "thiserror 2.0.20",
  "tokio",
  "tokio-socks",
  "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "weft-route-client"
+version = "0.1.0"
+source = "git+https://github.com/EverglowStudio/weft.git?rev=89af02adad3cbff70f4534b46e9670460b37f6d2#89af02adad3cbff70f4534b46e9670460b37f6d2"
+dependencies = [
+ "weft-plugin-sdk",
 ]
 
 [[package]]

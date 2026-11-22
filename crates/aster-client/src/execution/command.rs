@@ -314,6 +314,16 @@ pub fn identifier(value: &str) -> Result<()> {
         Ok(())
     }
 }
+pub fn ledger_error(error: weft_storage::ledger::LedgerError) -> ConnectError {
+    use weft_storage::ledger::LedgerError;
+    match error {
+        LedgerError::Conflict => conflict(),
+        LedgerError::Capacity => capacity(),
+        LedgerError::Corrupt => schema(),
+        LedgerError::InvalidRevision => invalid("receipt revision"),
+        LedgerError::Database(_) => ConnectError::unavailable("command ledger storage failed"),
+    }
+}
 #[doc(hidden)]
 pub fn invalid(field: &str) -> ConnectError {
     ConnectError::invalid_argument(format!("invalid execution {field}"))

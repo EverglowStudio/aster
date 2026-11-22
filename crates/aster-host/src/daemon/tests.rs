@@ -122,7 +122,7 @@ async fn bonjour_withdrawal_and_join_precede_listener_cancel_after_close_observe
         .unwrap();
     // Deallocation is deliberately gated on the DNS-SD thread. The supervisor
     // must not publish completion or stop its listener while withdrawal runs.
-    assert!(daemon.done.borrow().is_none());
+    assert!(daemon.done.completed().is_none());
     assert_eq!(client.peer_identity(scope.clone()).await.unwrap(), identity);
     assert!(TcpListener::bind(lan).await.is_err());
     contract.release();
@@ -153,7 +153,7 @@ async fn bonjour_pending_open_observer_drop_withdraws_and_releases_the_host() {
         result = ready => result.unwrap(),
     };
     drop(opening);
-    tokio::time::timeout(LIMIT, wait(done))
+    tokio::time::timeout(LIMIT, done.wait())
         .await
         .unwrap()
         .unwrap();

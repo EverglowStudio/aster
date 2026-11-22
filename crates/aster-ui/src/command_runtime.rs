@@ -52,8 +52,8 @@ pub struct RuntimeSnapshot {
 
 pub struct CommandRuntime {
     inner: Arc<worker::Inner>,
-    done: watch::Receiver<Option<Result<()>>>,
-    closed: OnceLock<watch::Receiver<Option<Result<()>>>>,
+    done: crate::Completion,
+    closed: OnceLock<crate::Completion>,
 }
 
 impl CommandRuntime {
@@ -125,7 +125,7 @@ impl CommandRuntime {
 
     /// Observes owned completion without initiating shutdown.
     pub async fn wait(&self) -> Result<()> {
-        worker::completion(self.done.clone()).await
+        self.done.wait().await
     }
 
     pub fn target(&self) -> RelayTarget {
@@ -138,7 +138,7 @@ impl CommandRuntime {
         self.inner.snapshot()
     }
 
-    fn start_close(&self) -> watch::Receiver<Option<Result<()>>> {
+    fn start_close(&self) -> crate::Completion {
         self.closed
             .get_or_init(|| {
                 self.inner.operations.stop();
@@ -149,7 +149,7 @@ impl CommandRuntime {
     }
 
     pub async fn close(&self) -> Result<()> {
-        worker::completion(self.start_close()).await
+        self.start_close().wait().await
     }
 }
 

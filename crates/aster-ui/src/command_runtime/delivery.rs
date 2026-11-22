@@ -15,10 +15,7 @@ fn may_send(entry: &OutboxEntry) -> bool {
     !entry.withdraw_requested
         && entry.owner.is_none()
         && entry.relay.is_none()
-        && matches!(
-            entry.delivery,
-            DeliveryState::Pending | DeliveryState::InputNotReady
-        )
+        && entry.delivery.may_dispatch()
 }
 
 pub(super) async fn drive(

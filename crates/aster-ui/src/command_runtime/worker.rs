@@ -9,8 +9,6 @@ use weft_core::{CancellationToken, client::Client};
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const MAX_OBSERVERS: usize = 64;
 
-type CompletionReceiver = watch::Receiver<Option<Result<()>>>;
-
 pub(super) struct Response {
     pub envelope: Box<CommandEnvelope>,
     pub generation: u64,
@@ -106,7 +104,7 @@ pub(super) fn start(
     connection: connection::Connection,
     target: RelayTarget,
     store: OutgoingStore,
-) -> Result<(Arc<Inner>, CompletionReceiver)> {
+) -> Result<(Arc<Inner>, crate::Completion)> {
     let local = Client::direct(owner.clone());
     let conversations =
         Conversations::new(local.clone(), target.workspace_id.clone()).map_err(crate::domain)?;
@@ -140,72 +138,72 @@ pub(super) fn start(
     let worker = weft_core::spawn(Box::pin(run(inner.clone())));
     let observer = weft_core::spawn(Box::pin(observe::run(inner.clone())));
     let routes = weft_core::spawn(Box::pin(observe::routes(inner.clone())));
-    let (finished, done) = watch::channel(None);
     let shared = inner.clone();
     // This supervisor owns every join. Dropping a public close future cannot
     // cancel storage work, a request, a facts write, or the final local drain.
-    weft_core::spawn(async move {
-        let wait_worker = async {
-            let result = worker
-                .wait()
-                .await
-                .map_err(|_| UiError::new("Internal", "command worker stopped"))
-                .and_then(|value| value);
-            if let Err(error) = result {
-                shared.fail(error);
+    let done = crate::Completion::spawn(
+        inner.stop.clone(),
+        async move {
+            let wait_worker = async {
+                let result = worker
+                    .wait()
+                    .await
+                    .map_err(|_| UiError::new("Internal", "command worker stopped"))
+                    .and_then(|value| value);
+                if let Err(error) = result {
+                    shared.fail(error);
+                }
+            };
+            let wait_observer = async {
+                let result = observer
+                    .wait()
+                    .await
+                    .map_err(|_| UiError::new("Internal", "command observer stopped"))
+                    .and_then(|value| value);
+                if let Err(error) = result {
+                    shared.fail(error);
+                }
+            };
+            let wait_routes = async {
+                let result = routes
+                    .wait()
+                    .await
+                    .map_err(|_| UiError::new("Internal", "command route observer stopped"))
+                    .and_then(|value| value);
+                if let Err(error) = result {
+                    shared.fail(error);
+                }
+            };
+            tokio::join!(wait_worker, wait_observer, wait_routes);
+            let business = shared.state.borrow().failure.clone().map_or(Ok(()), Err);
+            let mut cleanup = shared.operations.close().await;
+            shared.responses.lock().unwrap().clear();
+            if !shared.local.close().await && cleanup.is_ok() {
+                cleanup = Err(UiError::new(
+                    "Internal",
+                    "command preparation client did not drain",
+                ));
             }
-        };
-        let wait_observer = async {
-            let result = observer
-                .wait()
-                .await
-                .map_err(|_| UiError::new("Internal", "command observer stopped"))
-                .and_then(|value| value);
-            if let Err(error) = result {
-                shared.fail(error);
+            let result =
+                weft_core::task::Outcome { business, cleanup }.into_result(|business, cleanup| {
+                    UiError::new(
+                        &business.code,
+                        format!("{}; cleanup failed ({})", business.message, cleanup.code),
+                    )
+                });
+            if let Err(error) = &result {
+                shared.fail(error.clone());
             }
-        };
-        let wait_routes = async {
-            let result = routes
-                .wait()
-                .await
-                .map_err(|_| UiError::new("Internal", "command route observer stopped"))
-                .and_then(|value| value);
-            if let Err(error) = result {
-                shared.fail(error);
-            }
-        };
-        tokio::join!(wait_worker, wait_observer, wait_routes);
-        if let Err(error) = shared.operations.close().await {
-            shared.fail(error);
-        }
-        shared.responses.lock().unwrap().clear();
-        if !shared.local.close().await {
-            shared.fail(UiError::new(
-                "Internal",
-                "command preparation client did not drain",
-            ));
-        }
-        shared.state.send_modify(|state| {
-            state.closed = true;
-            state.live = None;
-            state.sequence = state.sequence.saturating_add(1);
-        });
-        let result = shared.state.borrow().failure.clone().map_or(Ok(()), Err);
-        finished.send_replace(Some(result));
-    });
+            shared.state.send_modify(|state| {
+                state.closed = true;
+                state.live = None;
+                state.sequence = state.sequence.saturating_add(1);
+            });
+            result
+        },
+        crate::task_lost,
+    );
     Ok((inner, done))
-}
-
-pub(super) async fn completion(mut done: CompletionReceiver) -> Result<()> {
-    loop {
-        if let Some(result) = done.borrow_and_update().clone() {
-            return result;
-        }
-        done.changed()
-            .await
-            .map_err(|_| UiError::new("Internal", "command runtime drain ended"))?;
-    }
 }
 
 async fn run(inner: Arc<Inner>) -> Result<()> {
