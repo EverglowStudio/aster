@@ -28,6 +28,10 @@ debug = 0
 [profile.test]
 debug = 0
 
+# Receipt replay validates bodies in aster-core and serializes them in weft-storage.
+[profile.test.package.aster-core]
+opt-level = 2
+
 [profile.test.package.blake3]
 opt-level = 2
 
@@ -41,6 +45,9 @@ opt-level = 2
 opt-level = 2
 
 [profile.test.package.serde_json]
+opt-level = 2
+
+[profile.test.package.weft-storage]
 opt-level = 2
 
 [profile.release]
