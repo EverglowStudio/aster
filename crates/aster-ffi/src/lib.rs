@@ -258,7 +258,7 @@ mod error_tests {
         } = error.clone();
         assert_eq!(&replay, error_id);
         assert_eq!(error_id.len(), 36);
-        assert_eq!(error_id.as_bytes()[14], b'4');
+        assert_eq!(error_id.as_bytes()[14], b'7');
         logging.close().await.unwrap();
         let record =
             std::fs::read_to_string(directory.path().join(weft_host_logging::ACTIVE_FILE)).unwrap();

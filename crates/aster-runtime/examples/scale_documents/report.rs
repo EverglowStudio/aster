@@ -77,6 +77,7 @@ impl From<weft_core::items::ItemError> for Failure {
             ItemError::Schema => "Schema",
             ItemError::SchemaViolation => "SchemaViolation",
             ItemError::PropertyNotIndexed { .. } => "PropertyNotIndexed",
+            ItemError::RebuildRequired => "RebuildRequired",
             ItemError::Crdt => "Crdt",
             ItemError::Database(_) => "Database",
         };
@@ -222,6 +223,7 @@ mod tests {
                 sea_orm::DbErr::Custom("private-database-detail".into()).into(),
             ),
             ("SchemaViolation", ItemError::SchemaViolation),
+            ("RebuildRequired", ItemError::RebuildRequired),
         ] {
             assert_eq!(
                 serde_json::to_value(Failure::from(error)).unwrap(),
