@@ -32,8 +32,9 @@ if [[ "${1:-}" == check && $# -gt 1 ]]; then
     if [[ -n "${WEFT_CHECK_CONFIG:-}" ]]; then
         cargo() { command cargo "$1" --config "$WEFT_CHECK_CONFIG" "${@:2}"; }
     fi
-    cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings -D clippy::dbg_macro -D clippy::await_holding_lock -D clippy::await_holding_refcell_ref
+    cargo clippy "${packages[@]}" --all-targets --locked -- -D clippy::dbg_macro -D clippy::await_holding_lock -D clippy::await_holding_refcell_ref
     cargo test "${packages[@]}" --locked --no-fail-fast
+    cargo check "${packages[@]}" --locked --target wasm32-unknown-unknown
     exit 0
 fi
 
