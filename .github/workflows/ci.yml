@@ -41,18 +41,10 @@ jobs:
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
           rustup toolchain install "$version" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
-      - name: Format check
-        run: cargo fmt --all -- --check
-      - name: Clippy, tests, and WASM check
+      - name: Rust CI
         env:
           WEFT_READ_TOKEN: ${{ secrets.WEFT_READ_TOKEN }}
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: credential.https://github.com.helper
           GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then printf "%s\n" username=x-access-token "password=$WEFT_READ_TOKEN"; fi; }; f'
-        run: |
-          cargo clippy --workspace --all-targets --locked -- \
-            -D clippy::await_holding_lock \
-            -D clippy::await_holding_refcell_ref \
-            -D clippy::dbg_macro
-          cargo test --workspace --locked --no-fail-fast
-          cargo check --workspace --locked --target wasm32-unknown-unknown
+        run: bash tools/ci.sh all
