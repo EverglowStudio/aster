@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from apple_sources import ROOT, sources  # noqa: E402
+from apple_sources import ROOT, build_generator, owned_target, sources  # noqa: E402
 
 
 def run(argv: list[str], *, cwd: Path = ROOT, env: dict[str, str]) -> str:
@@ -26,49 +26,47 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=None, help="Cargo target directory")
     parser.add_argument("--offline", action="store_true", help="Use offline Cargo metadata and builds")
-    parser.add_argument("--skip-build", action="store_true", help="Reuse already built bindings")
     args = parser.parse_args()
 
+    if args.target_dir:
+        os.environ["CARGO_TARGET_DIR"] = str(owned_target(args.target_dir))
     origin = sources(args.offline)
-    target = (
-        args.target_dir.resolve()
-        if args.target_dir
-        else Path(os.environ.get("CARGO_TARGET_DIR") or (ROOT / "target")).resolve()
-    )
+    target = owned_target(origin["cargo_target_directory"])
     package_dir = target / "bindings/aster-node"
     napi_cache = target / "binding-cache/aster-node"
     jobs = (os.environ.get("CARGO_BUILD_JOBS") or "").strip() or str(os.cpu_count() or 4)
     env = {
         **os.environ,
         "CARGO_TARGET_DIR": str(target),
+        "WEFT_CARGO_CONSUMER_ROOT": str(ROOT),
+        "WEFT_CARGO_CONSUMER_TARGET": str(target),
         "CARGO_BUILD_JOBS": jobs,
         "CARGO_INCREMENTAL": "0",
     }
     if args.offline:
         env["CARGO_NET_OFFLINE"] = "true"
 
-    if not args.skip_build:
-        run(["cargo", "build", "--locked", "--manifest-path", origin["generator_manifest"]], env=env)
-        run(
-            [
-                str(target / "debug/weft-bindgen"),
-                "artifacts",
-                "build",
-                "--manifest-path",
-                str(ROOT / "crates/aster-ffi/Cargo.toml"),
-                "--target",
-                "node",
-                "--managed-layout",
-                "--package-dir",
-                str(package_dir),
-                "--no-format",
-                "--crate",
-                "aster_ffi",
-                "--napi-target-dir",
-                str(napi_cache),
-            ],
-            env=env,
-        )
+    generator = build_generator(origin, env)
+    run(
+        [
+            str(generator),
+            "artifacts",
+            "build",
+            "--manifest-path",
+            str(ROOT / "crates/aster-ffi/Cargo.toml"),
+            "--target",
+            "node",
+            "--managed-layout",
+            "--package-dir",
+            str(package_dir),
+            "--no-format",
+            "--crate",
+            "aster_ffi",
+            "--napi-target-dir",
+            str(napi_cache),
+        ],
+        env=env,
+    )
 
     entry = package_dir / "src/index.node.js"
     if not entry.is_file():
@@ -76,6 +74,8 @@ def main() -> int:
 
     stdout = run(["node", str(ROOT / "tools/node-smoke.mjs"), str(entry)], env=env)
     payload = json.loads(stdout.strip())
+    payload["binding_entry"] = str(entry)
+    payload["generator"] = str(generator)
     payload["platform_revision"] = origin["platform"]["revision"]
     print(json.dumps(payload, ensure_ascii=False))
     return 0
