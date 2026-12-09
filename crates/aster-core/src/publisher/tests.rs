@@ -191,11 +191,14 @@ async fn publisher_cancelled_batch_is_resumable_and_close_retains_worker_error()
     f.sync().await;
     let source = f.sources().await.remove(0);
     fs::write(f.root.join("a.md"), "after cancellation").unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(5), f.publisher.reconcile_batch())
-            .await
-            .is_err()
-    );
+    {
+        let mut batch = std::pin::pin!(f.publisher.reconcile_batch());
+        poll_fn(|cx| {
+            assert!(batch.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
     f.publisher.close().await.unwrap();
     assert_eq!(f.body(&source).await, "before");
     f.publisher = Publisher::open(f.owner.clone(), "publisher-tests".into())
@@ -1125,4 +1128,100 @@ async fn publisher_drop_releases_queued_hints_without_observer_retaining_owner()
     assert!(weak_owner.upgrade().is_none());
     assert_eq!(window.finish().current, closed);
     assert_eq!(retained.snapshot(), queue.snapshot());
+}
+
+#[tokio::test]
+async fn reconcile_skips_redundant_watch_rebuild_and_recovers_dirty_watches() {
+    let mut f = Fixture::new().await;
+    fs::write(f.root.join("a.md"), "v1").unwrap();
+    let open_rebuilds = f.publisher.watch.rebuilds;
+    assert_eq!(open_rebuilds, 1);
+
+    f.select("a.md", SelectionKind::File).await;
+    let after_select = f.publisher.watch.rebuilds;
+    assert_eq!(after_select, open_rebuilds + 1);
+    assert!(!f.publisher.watches_dirty);
+
+    // Initial publication right after select must not tear down and recreate the watcher.
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_select);
+    let source = f.sources().await.remove(0);
+    assert_eq!(f.body(&source).await, "v1");
+
+    // Normal content changes must not rebuild a healthy watcher either.
+    fs::write(f.root.join("a.md"), "v2").unwrap();
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_select);
+    assert_eq!(f.body(&source).await, "v2");
+
+    // Explicit reconcile request rebuilds watches once and clears watches_dirty.
+    f.publisher.request_reconcile();
+    assert!(f.publisher.watches_dirty);
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_select + 1);
+    assert!(!f.publisher.watches_dirty);
+
+    // Hint::Unavailable triggers a single recovery rebuild on the next cycle.
+    f.publisher.accept_hint(watch::Hint::Unavailable);
+    assert!(f.publisher.watch.unavailable);
+    assert!(f.publisher.watches_dirty);
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_select + 2);
+    assert!(!f.publisher.watch.unavailable);
+    assert!(!f.publisher.watches_dirty);
+
+    // Kernel rescan flag triggers a watch rebuild even without watch.unavailable.
+    f.publisher.hint(Ok(
+        Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    ));
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_select + 3);
+    assert!(!f.publisher.watches_dirty);
+
+    // Structural events on a selected directory root trigger a watch rebuild.
+    let subdir = f.root.join("dir");
+    fs::create_dir(&subdir).unwrap();
+    f.select("dir", SelectionKind::Directory).await;
+    let after_dir_select = f.publisher.watch.rebuilds;
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_dir_select);
+    f.publisher.hint(Ok(Event::new(EventKind::Create(
+        notify::event::CreateKind::Folder,
+    ))
+    .add_path(subdir)));
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_dir_select + 1);
+    assert!(!f.publisher.watches_dirty);
+
+    // Direct reconcile_batch() still repairs watches once next_watch_refresh elapses,
+    // even when next_reconcile was pushed forward by recent content edits.
+    f.publisher.next_reconcile = Instant::now() + Duration::from_secs(60);
+    f.publisher.next_watch_refresh = Instant::now();
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_dir_select + 2);
+    assert!(!f.publisher.watches_dirty);
+
+    // Same-instance cancellation and resumption of reconcile_batch() does not rebuild redundantly.
+    fs::write(f.root.join("a.md"), "v3").unwrap();
+    {
+        let mut batch = std::pin::pin!(f.publisher.reconcile_batch());
+        poll_fn(|cx| {
+            assert!(batch.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+    f.sync().await;
+    assert_eq!(f.publisher.watch.rebuilds, after_dir_select + 2);
+    assert_eq!(f.body(&source).await, "v3");
+
+    // Idle next_batch() wakes at next_watch_refresh even if next_reconcile is later.
+    f.publisher.dirty = false;
+    f.publisher.next_reconcile = Instant::now() + Duration::from_secs(60);
+    f.publisher.next_watch_refresh = Instant::now();
+    f.publisher.next_batch().await.unwrap();
+    assert_eq!(f.publisher.watch.rebuilds, after_dir_select + 3);
+    assert!(!f.publisher.watches_dirty);
+
+    f.close().await;
 }

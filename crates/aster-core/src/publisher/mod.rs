@@ -68,8 +68,11 @@ pub struct Publisher {
     epoch: String,
     cycle: bool,
     dirty: bool,
+    watches_dirty: bool,
+    file_scope_dirty: bool,
     reset_pending: bool,
     next_reconcile: Instant,
+    next_watch_refresh: Instant,
     candidate: Option<String>,
     read: Option<JoinHandle<Observation>>,
     closed: bool,
@@ -92,8 +95,11 @@ impl Publisher {
             epoch: String::new(),
             cycle: false,
             dirty: true,
+            watches_dirty: true,
+            file_scope_dirty: false,
             reset_pending: false,
             next_reconcile: Instant::now(),
+            next_watch_refresh: Instant::now(),
             candidate: None,
             read: None,
             closed: false,
@@ -170,6 +176,7 @@ impl Publisher {
 
     pub fn request_reconcile(&mut self) {
         self.dirty = true;
+        self.watches_dirty = true;
     }
 
     /// Waits for work when idle; hosts can cancel this future and later resume it.
@@ -181,16 +188,28 @@ impl Publisher {
             && !self.reset_pending
             && self.renames.is_empty()
             && self.rename_candidates.is_empty()
-            && Instant::now() < self.next_reconcile
         {
-            let lifetime = self.repository.owner.lifetime();
-            tokio::select! {
-                _ = lifetime.cancelled() => return Err(ConnectError::failed_precondition("publisher owner is closed")),
-                hint = self.watch.recv() => {
-                    if let Some(hint) = hint { self.accept_hint(hint); }
-                    tokio::time::sleep(DEBOUNCE).await;
-                },
-                _ = tokio::time::sleep_until(self.next_reconcile) => self.dirty = true,
+            let deadline = self.next_reconcile.min(self.next_watch_refresh);
+            if Instant::now() < deadline {
+                let lifetime = self.repository.owner.lifetime();
+                tokio::select! {
+                    _ = lifetime.cancelled() => return Err(ConnectError::failed_precondition("publisher owner is closed")),
+                    hint = self.watch.recv() => {
+                        if let Some(hint) = hint { self.accept_hint(hint); }
+                        tokio::time::sleep(DEBOUNCE).await;
+                    },
+                    _ = tokio::time::sleep_until(deadline) => {
+                        self.dirty = true;
+                        if Instant::now() >= self.next_watch_refresh {
+                            self.watches_dirty = true;
+                        }
+                    }
+                }
+            } else {
+                self.dirty = true;
+                if Instant::now() >= self.next_watch_refresh {
+                    self.watches_dirty = true;
+                }
             }
         }
         self.reconcile_batch().await
@@ -216,6 +235,7 @@ impl Publisher {
             self.rename_candidates.clear();
             self.live.clear();
             self.dirty = true;
+            self.watches_dirty = true;
         }
         report.watch_unavailable = self.watch.unavailable;
         self.recover_renames(&mut report).await?;
@@ -225,6 +245,8 @@ impl Publisher {
         if !self.renames.is_empty() || !self.rename_candidates.is_empty() {
             // Reconcile hints without restarting the directory walk; a frequently
             // renamed file must not starve other selected files.
+            self.watches_dirty = true;
+            self.file_scope_dirty = true;
             if let Some(job) = self.read.as_mut() {
                 let result = job.await;
                 self.read = None;
@@ -263,8 +285,16 @@ impl Publisher {
             self.refresh_file_scope().await?;
             self.refresh_watches().await?;
         }
+        if self.file_scope_dirty {
+            self.refresh_file_scope().await?;
+        }
         if !self.cycle {
-            self.refresh_watches().await?;
+            if self.watches_dirty
+                || self.watch.unavailable
+                || Instant::now() >= self.next_watch_refresh
+            {
+                self.refresh_watches().await?;
+            }
             report.watch_unavailable = self.watch.unavailable;
             self.selections = self.repository.scan_selections(true).await?.into();
             self.epoch = uuid::Uuid::now_v7().to_string();
@@ -778,6 +808,10 @@ impl Publisher {
             ));
         }
         self.watch.rebuild(&paths);
+        self.watches_dirty = self.watch.unavailable;
+        if !self.watch.unavailable {
+            self.next_watch_refresh = Instant::now() + RECONCILE_INTERVAL;
+        }
         Ok(())
     }
 
@@ -789,15 +823,19 @@ impl Publisher {
             }
         }
         let Some(scope) = self.scope.as_mut() else {
+            self.file_scope_dirty = false;
             return Ok(());
         };
         if scope.selection.kind != SelectionKind::File {
+            self.file_scope_dirty = false;
             return Ok(());
         }
         let Some(current) = active.iter().find(|s| s.id == scope.selection.id) else {
+            self.file_scope_dirty = false;
             return Ok(());
         };
         if current.relative_path == scope.selection.relative_path {
+            self.file_scope_dirty = false;
             return Ok(());
         }
         if let Some(job) = scope.scan_job.as_mut() {
@@ -816,26 +854,38 @@ impl Publisher {
         scope.scanning_done = false;
         scope.sweep_done = false;
         self.candidate = None;
+        self.file_scope_dirty = false;
         Ok(())
     }
 
     fn accept_hint(&mut self, hint: watch::Hint) {
         self.dirty = true;
         match hint {
-            watch::Hint::Rename(from, to) if self.renames.len() < EVENT_CAPACITY => {
-                self.renames.push_back((from, to))
+            watch::Hint::RefreshWatches => self.watches_dirty = true,
+            watch::Hint::Rename(from, to) => {
+                self.watches_dirty = true;
+                if self.renames.len() < EVENT_CAPACITY {
+                    self.renames.push_back((from, to));
+                }
             }
-            watch::Hint::RenameCandidate(path) if self.rename_candidates.len() < EVENT_CAPACITY => {
-                self.rename_candidates.push_back(path)
+            watch::Hint::RenameCandidate(path) => {
+                self.watches_dirty = true;
+                if self.rename_candidates.len() < EVENT_CAPACITY {
+                    self.rename_candidates.push_back(path);
+                }
             }
-            watch::Hint::Unavailable => self.watch.unavailable = true,
-            _ => {}
+            watch::Hint::Unavailable => {
+                self.watch.unavailable = true;
+                self.watches_dirty = true;
+            }
+            watch::Hint::Changed => {}
         }
     }
 
     fn invalidate_cycle(&mut self) {
         self.reset_pending = true;
         self.dirty = true;
+        self.watches_dirty = true;
     }
 
     async fn reset_cycle(&mut self) -> Result<()> {
@@ -860,6 +910,7 @@ impl Publisher {
         self.selections.clear();
         self.cycle = false;
         self.dirty = true;
+        self.file_scope_dirty = false;
         self.reset_pending = false;
         failure.map_or(Ok(()), Err)
     }

@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 pub(super) enum Hint {
     Changed,
+    RefreshWatches,
     Rename(PathBuf, PathBuf),
     RenameCandidate(PathBuf),
     Unavailable,
@@ -28,6 +29,8 @@ pub(super) struct Watch {
     overflow: Arc<AtomicBool>,
     pub unavailable: bool,
     interests: Vec<(PathBuf, SelectionKind)>,
+    #[cfg(test)]
+    pub(super) rebuilds: usize,
 }
 
 impl Watch {
@@ -42,10 +45,16 @@ impl Watch {
             overflow,
             unavailable: false,
             interests: Vec::new(),
+            #[cfg(test)]
+            rebuilds: 0,
         }
     }
 
     pub fn rebuild(&mut self, paths: &[(PathBuf, SelectionKind)]) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         self.watcher.take();
         self.unavailable = false;
         self.interests = paths.to_vec();
@@ -156,12 +165,32 @@ fn send(
         {
             Hint::RenameCandidate(event.paths[0].clone())
         }
+        Ok(event) if event.need_rescan() => Hint::RefreshWatches,
+        Ok(event) if touches_selected_directory(&event, interests) => Hint::RefreshWatches,
         Ok(_) => Hint::Changed,
         Err(_) => Hint::Unavailable,
     };
     if queue.try_send(tx, hint).is_err() {
         overflow.store(true, Ordering::Release);
     }
+}
+
+fn touches_selected_directory(event: &Event, interests: &[(PathBuf, SelectionKind)]) -> bool {
+    use notify::event::{CreateKind, RemoveKind};
+    let structural = matches!(
+        event.kind,
+        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
+            | EventKind::Modify(ModifyKind::Name(_))
+            | EventKind::Any
+            | EventKind::Other
+    );
+    structural
+        && event.paths.iter().any(|path| {
+            interests
+                .iter()
+                .any(|(selected, kind)| *kind == SelectionKind::Directory && path == selected)
+        })
 }
 
 fn relevant(event: &Event, interests: &[(PathBuf, SelectionKind)]) -> bool {
