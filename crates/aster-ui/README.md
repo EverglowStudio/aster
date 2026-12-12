@@ -75,7 +75,9 @@ exact body version and text digest. `interrupt`, `respond_approval` and
 `respond_input` use the complete canonical turn/request identities.
 
 These methods return an immutable `PreparedCommand`, without dispatching it.
-`submit()` and `submit_relay()` transport the same command ID, target and digest.
+`submit()` and `submit_relay()` share the same command ID, target and digest.
+Approval decisions and answers require live delivery through `submit()`.
+`submit_relay()` rejects them before the relay can persist their payloads.
 `prepared(envelope)` also accepts an existing canonical envelope for explicit
 retry after a route change. UI preparation and observer state are in memory;
 the persistent inbox/outbox and all scheduling belong to execution owner. There is no claim

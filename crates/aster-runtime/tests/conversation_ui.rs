@@ -327,11 +327,13 @@ async fn binding_requests_keep_full_tokens_and_stale_controls_never_dispatch() {
     let fixture = Fixture::new("normal").await;
     let execution = fixture.open().await;
     let endpoint = Endpoint::open(fixture.owner.clone(), execution.handle()).await;
+    let relay_owner = Owner::open("sqlite::memory:").await.unwrap();
+    let relay = Client::direct(relay_owner.clone());
     let binding = AsterConversations::from_clients(
         endpoint.client.clone(),
         WORKSPACE.into(),
         Some(endpoint.execution.clone()),
-        None,
+        Some(relay.clone()),
         false,
     )
     .unwrap();
@@ -457,20 +459,32 @@ async fn binding_requests_keep_full_tokens_and_stale_controls_never_dispatch() {
             },
         )
         .unwrap();
+    for response in [&answer, &decision] {
+        assert!(matches!(
+            response.submit_relay().await,
+            Err(AsterError::Failure { code, .. }) if code == "FailedPrecondition"
+        ));
+        let state = response.current();
+        assert!(matches!(state.phase, ChatDeliveryPhase::Prepared));
+        assert!(state.relay.is_none() && state.owner.is_none());
+    }
+    let page = relay
+        .relay_pull(PullRelay {
+            target: execution.handle().target(),
+            after: 0,
+            limit: 64,
+        })
+        .await
+        .unwrap();
+    assert!(page.entries.is_empty());
     answer.submit().await.unwrap();
     decision.submit().await.unwrap();
     ffi_status(&answer, ChatCommandStatus::AwaitingResolution).await;
     ffi_status(&decision, ChatCommandStatus::AwaitingResolution).await;
-    tokio::time::timeout(WAIT, async {
-        while fixture.count("response") != 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
     fixture.gate("resolve-requests");
     ffi_status(&question, ChatCommandStatus::Completed).await;
     ffi_status(&approval, ChatCommandStatus::Completed).await;
+    assert_eq!(fixture.count("response"), 2);
     let mut one = question.states();
     let mut two = question.states();
     assert!(matches!(
@@ -501,6 +515,8 @@ async fn binding_requests_keep_full_tokens_and_stale_controls_never_dispatch() {
     assert!(two.next().await.is_none());
     binding.close().await.unwrap();
     assert!(actions.requests().await.is_err());
+    relay.close().await;
+    relay_owner.close().await.unwrap();
     assert!(
         endpoint
             .execution

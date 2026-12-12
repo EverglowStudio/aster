@@ -661,6 +661,12 @@ impl PreparedCommand {
         if self.stop.is_cancelled() {
             return Err(UiError::closed());
         }
+        if !self.envelope.payload.command.retain_payload() {
+            return Err(UiError::new(
+                "FailedPrecondition",
+                "approval decisions and answers require live delivery",
+            ));
+        }
         let relay = self.relay.clone().ok_or_else(|| {
             UiError::new("FailedPrecondition", "no relay connection was supplied")
         })?;
