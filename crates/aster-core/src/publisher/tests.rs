@@ -1119,6 +1119,92 @@ async fn publisher_notify_wakeup_and_close_leave_the_owner_usable() {
     f.owner.close().await.unwrap();
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn native_vnodes_follow_replacement_rename_and_nested_edits() {
+    let mut f = Fixture::new().await;
+    let old = f.root.join("old.md");
+    let renamed = f.root.join("renamed.md");
+    let nested = f.root.join("docs/sub/note.txt");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(&old, "original").unwrap();
+    fs::write(&nested, "nested").unwrap();
+    fs::write(f.root.join("unselected.md"), "private").unwrap();
+    f.select("old.md", SelectionKind::File).await;
+    f.select("docs", SelectionKind::Directory).await;
+    f.sync().await;
+    let original = f
+        .sources()
+        .await
+        .into_iter()
+        .find(|s| s.relative_path == "old.md")
+        .unwrap();
+    async fn change(
+        f: &mut Fixture,
+        path: &Path,
+        expected: &str,
+        apply: impl FnOnce(),
+    ) -> PublishedSource {
+        let queue = f.publisher.queue_observer();
+        let before = queue.snapshot().dequeued;
+        let mut next = Box::pin(f.publisher.next_batch());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        apply();
+        let report = tokio::time::timeout(Duration::from_secs(8), next)
+            .await
+            .expect("native notification")
+            .unwrap();
+        assert!(report.complete && !report.watch_unavailable);
+        assert!(queue.snapshot().dequeued > before);
+        let sources = f.sources().await;
+        assert!(!sources.iter().any(|s| s.relative_path == "unselected.md"));
+        let source = sources
+            .into_iter()
+            .find(|s| f.root.join(&s.relative_path) == path)
+            .unwrap();
+        assert_eq!(f.body(&source).await, expected);
+        source
+    }
+
+    let temp = f.root.join("save.tmp");
+    let replaced = change(&mut f, &old, "replaced", || {
+        fs::write(&temp, "replaced").unwrap();
+        fs::rename(&temp, &old).unwrap();
+    })
+    .await;
+    assert_eq!(replaced.document, original.document);
+    change(&mut f, &old, "edited", || {
+        fs::write(&old, "edited").unwrap()
+    })
+    .await;
+    let moved = change(&mut f, &renamed, "edited", || {
+        fs::rename(&old, &renamed).unwrap()
+    })
+    .await;
+    assert_eq!(moved.source_id, original.source_id);
+    assert_eq!(moved.document, original.document);
+    change(&mut f, &renamed, "after move", || {
+        fs::write(&renamed, "after move").unwrap()
+    })
+    .await;
+    change(&mut f, &nested, "nested edit", || {
+        fs::write(&nested, "nested edit").unwrap()
+    })
+    .await;
+    let new_note = f.root.join("docs/sub/new/deeper/note.md");
+    change(&mut f, &new_note, "new", || {
+        fs::create_dir_all(new_note.parent().unwrap()).unwrap();
+        fs::write(&new_note, "new").unwrap();
+    })
+    .await;
+    change(&mut f, &new_note, "new edit", || {
+        fs::write(&new_note, "new edit").unwrap();
+    })
+    .await;
+    assert_eq!(f.sources().await.len(), 3);
+    f.close().await;
+}
+
 #[tokio::test]
 async fn notify_edits_wake_during_watch_backoff_and_after_atomic_replacement() {
     use notify::{RecursiveMode, Watcher};

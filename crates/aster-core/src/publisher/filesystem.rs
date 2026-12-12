@@ -190,6 +190,8 @@ fn read_once(
 
 pub(super) enum ScanEntry {
     Candidate(String),
+    #[cfg(target_os = "macos")]
+    Directory(String),
     Skipped,
     Problem(String, SourceProblem),
 }
@@ -268,9 +270,12 @@ impl Scan {
                     return Some(ScanEntry::Problem(path, SourceProblem::DepthLimit));
                 }
                 match self.directory(&path) {
-                    Ok(dir) => self.stack.push((path, dir)),
+                    Ok(dir) => self.stack.push((path.clone(), dir)),
                     Err(e) => return Some(ScanEntry::Problem(path, e)),
                 }
+                #[cfg(target_os = "macos")]
+                return Some(ScanEntry::Directory(path));
+                #[cfg(not(target_os = "macos"))]
                 return Some(ScanEntry::Skipped);
             }
             return Some(if text_extension(Path::new(&path)) {

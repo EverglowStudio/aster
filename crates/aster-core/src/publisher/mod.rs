@@ -329,8 +329,18 @@ impl Publisher {
             if !scope.entries.is_empty() {
                 match scope.entries.pop_front().ok_or_else(invalid_schema)? {
                     ScanEntry::Candidate(path) => {
+                        #[cfg(target_os = "macos")]
+                        if scope.selection.kind == SelectionKind::Directory {
+                            self.watch.observe(&scope.root.join(&path));
+                            report.watch_unavailable |= self.watch.unavailable;
+                        }
                         self.candidate = Some(path);
                         continue;
+                    }
+                    #[cfg(target_os = "macos")]
+                    ScanEntry::Directory(path) => {
+                        self.watch.observe(&scope.root.join(path));
+                        report.watch_unavailable |= self.watch.unavailable;
                     }
                     ScanEntry::Problem(path, problem) => {
                         report.rejected += 1;

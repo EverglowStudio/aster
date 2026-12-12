@@ -1,8 +1,15 @@
 use super::{queue::PublisherQueueObserver, types::*};
+#[cfg(target_os = "macos")]
+#[path = "vnode.rs"]
+mod vnode;
+#[cfg(any(test, not(target_os = "macos")))]
+use notify::Config;
 use notify::{
-    Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    Event, EventKind,
     event::{ModifyKind, RenameMode},
 };
+#[cfg(not(target_os = "macos"))]
+use notify::{RecommendedWatcher as NativeWatcher, RecursiveMode, Watcher};
 use std::{
     future::poll_fn,
     path::PathBuf,
@@ -12,6 +19,8 @@ use std::{
     },
 };
 use tokio::sync::mpsc;
+#[cfg(target_os = "macos")]
+use vnode::NativeWatcher;
 
 pub(super) enum Hint {
     Changed,
@@ -22,7 +31,7 @@ pub(super) enum Hint {
 }
 
 pub(super) struct Watch {
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<NativeWatcher>,
     tx: mpsc::Sender<Hint>,
     rx: mpsc::Receiver<Hint>,
     queue: PublisherQueueObserver,
@@ -66,7 +75,34 @@ impl Watch {
         self.watcher.take();
         self.unavailable = false;
         self.interests = paths.to_vec();
-        let watcher = RecommendedWatcher::new(
+        self.install(paths);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn install(&mut self, paths: &[(PathBuf, SelectionKind)]) {
+        if paths.is_empty() {
+            return;
+        }
+        let Ok(mut watcher) = NativeWatcher::new(self.event_handler()) else {
+            self.unavailable = true;
+            return;
+        };
+        for (path, kind) in paths {
+            self.unavailable |= watcher.select(path, *kind).is_err();
+        }
+        self.watcher = Some(watcher);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn observe(&mut self, path: &std::path::Path) {
+        if let Some(watcher) = &mut self.watcher {
+            self.unavailable |= watcher.observe(path).is_err();
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn install(&mut self, paths: &[(PathBuf, SelectionKind)]) {
+        let watcher = NativeWatcher::new(
             self.event_handler(),
             Config::default().with_follow_symlinks(false),
         );
