@@ -567,7 +567,12 @@ async fn rejected_thread_read_or_resume_isolated_to_its_conversation() {
             Conversations::new(ipc.platform_client(), fixture.config.workspace.clone()).unwrap();
         let error = client.reconcile(id.clone()).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::FailedPrecondition);
-        assert!(!error.message.contains("synthetic refusal"));
+        assert!(
+            !error
+                .message
+                .as_deref()
+                .is_some_and(|text| text.contains("synthetic refusal"))
+        );
         assert_eq!(client.query("create".into()).await.unwrap(), Some(original));
 
         // An old generation also forces read/resume before a new Send can start.
