@@ -111,6 +111,10 @@ def checkout(root: Path) -> dict:
 
 
 def sources(offline: bool = False) -> dict:
+    return {"aster": checkout(ROOT), **rust_sources(offline)}
+
+
+def rust_sources(offline: bool = False) -> dict:
     data = metadata(ROOT / "Cargo.toml", offline)
     for key in ("target_directory", "build_directory"):
         owned_target(data[key])
@@ -173,7 +177,7 @@ def sources(offline: bool = False) -> dict:
     discovery = root / "apple/WeftPeerDiscovery"
     if not (discovery / "Package.swift").is_file():
         raise RuntimeError("固定 Weft 来源缺少 Apple Bonjour package；请先集成正式 pin")
-    return {"aster": checkout(ROOT), "platform": platform_git, "platform_source": source,
+    return {"platform": platform_git, "platform_source": source,
             "uniffi": fork_git, "uniffi_gitlink": gitlink[2],
             "napi_source": unique(generator, "napi-uniffi-engine")["source"],
             "generator_manifest": str(manifest), "generator_lock": digest(manifest.with_name("Cargo.lock")),

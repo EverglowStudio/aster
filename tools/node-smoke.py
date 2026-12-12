@@ -11,7 +11,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from apple_sources import (ROOT, build_generator, check_uniffi, digest,  # noqa: E402
-                           metadata, output, owned_target, sources, unique)
+                           metadata, output, owned_target, rust_sources, unique)
 
 
 def run(argv: list[str], *, env: dict[str, str], timeout: int | None = None) -> str:
@@ -36,6 +36,14 @@ def check_host(package_dir: Path, origin: dict, offline: bool) -> dict:
             "napi_source": origin["napi_source"], "uniffi_revision": origin["uniffi"]["revision"]}
 
 
+def inputs(offline: bool) -> dict:
+    # The checkout may contain the caller's untracked Cargo output directory.
+    return {**rust_sources(offline), "scripts": {
+        name: digest(ROOT / "tools" / name)
+        for name in ("apple_sources.py", "node-smoke.py", "node-smoke.mjs")
+    }}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=None, help="Cargo target directory")
@@ -44,7 +52,7 @@ def main() -> int:
 
     if args.target_dir:
         os.environ["CARGO_TARGET_DIR"] = str(owned_target(args.target_dir))
-    origin = sources(args.offline)
+    origin = inputs(args.offline)
     target = owned_target(origin["cargo_target_directory"])
     package_dir = target / "bindings/aster-node"
     napi_cache = target / "binding-cache/aster-node"
@@ -86,7 +94,7 @@ def main() -> int:
     entry = package_dir / "src/ffi/node/index.js"
     receipt = check_host(package_dir, origin, args.offline)
     stdout = run(["node", str(ROOT / "tools/node-smoke.mjs"), str(entry)], env=env, timeout=60)
-    if origin != sources(args.offline) or digest(generator) != generator_sha256:
+    if origin != inputs(args.offline) or digest(generator) != generator_sha256:
         raise RuntimeError("binding inputs changed during the Node smoke")
     payload = json.loads(stdout.strip())
     payload["host"] = receipt
