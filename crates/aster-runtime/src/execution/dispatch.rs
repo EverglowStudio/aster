@@ -60,6 +60,7 @@ pub(super) enum Completion {
     Resumed {
         conversation: String,
         thread: String,
+        running_turn: Option<String>,
         request: Reconcile,
         result: RpcResult<ThreadResponse>,
     },
@@ -623,11 +624,14 @@ impl Worker {
                 result: Ok(response),
             } => {
                 let thread = response.thread.id.clone();
-                if let Err(error) = self.reconciled(&conversation, response.thread).await {
-                    self.reconciling.remove(&conversation);
-                    request.reply(Err(error.clone()));
-                    return Err(error);
-                }
+                let running_turn = match self.reconciled(&conversation, response.thread).await {
+                    Ok(turn) => turn,
+                    Err(error) => {
+                        self.reconciling.remove(&conversation);
+                        request.reply(Err(error.clone()));
+                        return Err(error);
+                    }
+                };
                 // Publish readback before resume can produce new deltas.
                 let pending = own(self.codex.thread_resume(ThreadResumeParams {
                     thread_id: thread.clone(),
@@ -641,6 +645,7 @@ impl Worker {
                     Completion::Resumed {
                         conversation,
                         thread,
+                        running_turn,
                         request,
                         result: pending.await,
                     }
@@ -649,13 +654,14 @@ impl Worker {
             Completion::Resumed {
                 conversation,
                 thread,
+                running_turn,
                 request,
                 result: Ok(response),
             } => {
                 self.reconciling.remove(&conversation);
                 let result = if response.thread.id == thread {
                     self.repository
-                        .resumed(&conversation, self.codex.generation())
+                        .resumed(&conversation, running_turn, self.codex.generation())
                         .await
                 } else {
                     Err(ConnectError::failed_precondition(

@@ -479,9 +479,14 @@ impl Repository {
             })
             .await
     }
-    pub async fn resumed(&self, conversation: &str, generation: Generation) -> Result<()> {
+    pub async fn resumed(
+        &self,
+        conversation: &str,
+        running_turn: Option<String>,
+        generation: Generation,
+    ) -> Result<()> {
         let id = self.session_key(conversation);
-        self.write(move |tx, _| {
+        self.write(move |tx, s| {
             Box::pin(async move {
                 let mut session = session::Entity::find_by_id(id)
                     .one(tx)
@@ -489,6 +494,24 @@ impl Repository {
                     .map_err(db)?
                     .ok_or_else(schema)?;
                 session.generation = Some(json(&generation)?);
+                // A terminal notification may have cleared the active command
+                // while resume was in flight. Never revive it from readback.
+                if let (Some(turn), Some(active)) = (running_turn, &session.active_command) {
+                    let command = row::Entity::find_by_id(key(&[&s.id, "command", active]))
+                        .one(tx)
+                        .await
+                        .map_err(db)?
+                        .ok_or_else(schema)?;
+                    if session.turn_id.as_ref() != Some(&turn) || command.turn_id != session.turn_id
+                    {
+                        return Err(conflict());
+                    }
+                    if command.failure.as_deref().map(decode).transpose()?
+                        != Some(CommandFailure::Publication)
+                    {
+                        save_turn_binding(tx, s, &session, command).await?;
+                    }
+                }
                 save_session(tx, session).await
             })
         })
@@ -738,7 +761,7 @@ impl Repository {
                     return Err(conflict());
                 }
                 let active = session.active_command.as_deref().ok_or_else(schema)?;
-                let mut command = row::Entity::find_by_id(key(&[&s.id, "command", active]))
+                let command = row::Entity::find_by_id(key(&[&s.id, "command", active]))
                     .one(tx)
                     .await
                     .map_err(db)?
@@ -773,19 +796,9 @@ impl Repository {
                 {
                     return Ok(Some(session));
                 }
-                session.turn_id = Some(turn.clone());
+                session.turn_id = Some(turn);
                 session.generation = Some(json(&generation)?);
-                command.turn_id = Some(turn);
-                command.generation = session.generation.clone();
-                command.status = "running".into();
-                command.failure = None;
-                command.revision = bump(s)?;
-                command
-                    .into_active_model()
-                    .reset_all()
-                    .update(tx)
-                    .await
-                    .map_err(db)?;
+                save_turn_binding(tx, s, &session, command).await?;
                 save_session(tx, session.clone()).await?;
                 Ok(Some(session))
             })
@@ -1120,6 +1133,28 @@ impl Repository {
             .await
     }
 }
+async fn save_turn_binding(
+    tx: &DatabaseTransaction,
+    scope: &mut scope::Model,
+    session: &session::Model,
+    mut command: row::Model,
+) -> Result<()> {
+    command.turn_id = session.turn_id.clone();
+    command.generation = session.generation.clone();
+    if CommandStatus::parse(&command.status)? != CommandStatus::WaitingForUser {
+        command.status = CommandStatus::Running.name().into();
+    }
+    command.failure = None;
+    command.revision = bump(scope)?;
+    command
+        .into_active_model()
+        .reset_all()
+        .update(tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 async fn save_session(tx: &DatabaseTransaction, session: session::Model) -> Result<()> {
     if session::Entity::find_by_id(&session.id)
         .one(tx)

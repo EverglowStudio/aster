@@ -604,6 +604,63 @@ async fn rejected_thread_read_or_resume_isolated_to_its_conversation() {
 }
 
 #[tokio::test]
+async fn rejected_resume_of_running_turn_can_retry_in_the_same_daemon() {
+    let fixture = execution_fixture("reject-resume");
+    let (daemon, ipc) = fixture.start().await;
+    let client = execution(&fixture, &daemon, ipc.platform_client());
+    let (conversations, id) = conversation(&fixture, &daemon, &ipc).await;
+    create_task(&client, "create", &id).await;
+    send(&conversations, &client, &id, "hold").await;
+    let original = status(&client, "send", CommandStatus::Running).await;
+    ipc.close().await.unwrap();
+    daemon.close().await.unwrap();
+
+    let daemon = Daemon::open(fixture.config.clone()).await.unwrap();
+    let ipc = fixture.connect(&daemon).await;
+    let client = execution(&fixture, &daemon, ipc.platform_client());
+    let unknown = status(&client, "send", CommandStatus::OutcomeUnknown).await;
+    let generation = client.observation().await.unwrap().generation;
+    assert_ne!(original.generation, Some(generation));
+    let interrupt = |command| {
+        envelope(
+            &client,
+            command,
+            &id,
+            Command::Interrupt {
+                target: aster_codex::TurnTarget {
+                    generation,
+                    thread_id: original.thread_id.clone().unwrap(),
+                    turn_id: original.turn_id.clone().unwrap(),
+                },
+            },
+        )
+    };
+    let refusal = client.reconcile(id.clone()).await.unwrap_err();
+    assert_eq!(refusal.code, ErrorCode::FailedPrecondition);
+    let rejected = client.query("send".into()).await.unwrap().unwrap();
+    assert!(rejected.revision > unknown.revision && !rejected.publication_pending);
+    assert_eq!(rejected.status, CommandStatus::OutcomeUnknown);
+    assert_eq!(rejected.failure, unknown.failure);
+    assert_eq!(rejected.generation, original.generation);
+    assert_eq!(rejected.turn_id, original.turn_id);
+    let stale = client.accept(interrupt("before-resume")).await.unwrap();
+    assert_eq!(stale.failure, Some(CommandFailure::StaleControl));
+
+    write_private(&fixture.directory.path().join("allow-reconcile"), b"");
+    client.reconcile(id.clone()).await.unwrap();
+    let resumed = client.query("send".into()).await.unwrap().unwrap();
+    assert_eq!(resumed.status, CommandStatus::Running);
+    assert_eq!(resumed.generation, Some(generation));
+    assert_eq!(resumed.turn_id, original.turn_id);
+    assert!(resumed.failure.is_none());
+    client.accept(interrupt("after-resume")).await.unwrap();
+    status(&client, "send", CommandStatus::Cancelled).await;
+    assert_eq!(calls(&fixture, "turn/start"), 1);
+    ipc.close().await.unwrap();
+    daemon.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn wrong_thread_during_reconciliation_still_stops_the_daemon() {
     let fixture = execution_fixture("wrong-thread");
     let (daemon, ipc) = fixture.start().await;

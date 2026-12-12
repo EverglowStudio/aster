@@ -590,7 +590,11 @@ impl Worker {
         Ok(())
     }
 
-    pub async fn reconciled(&mut self, conversation: &str, thread: Thread) -> Result<()> {
+    pub async fn reconciled(
+        &mut self,
+        conversation: &str,
+        thread: Thread,
+    ) -> Result<Option<String>> {
         let session = self
             .repository
             .session(conversation)
@@ -605,9 +609,15 @@ impl Worker {
             && let Some(turn_id) = &session.turn_id
             && let Some(turn) = thread.turns.into_iter().find(|turn| &turn.id == turn_id)
         {
+            let running = turn.status == TurnStatus::InProgress;
             self.readback_turn(conversation, turn).await?;
+            // Readback publishes content. Only a successful resume establishes
+            // ownership of the running turn in this process generation.
+            if running {
+                return Ok(session.turn_id);
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub async fn readback_turn(&mut self, conversation: &str, turn: Turn) -> Result<()> {
@@ -648,9 +658,6 @@ impl Worker {
                     return Ok(());
                 }
             }
-            self.repository
-                .bind_turn(conversation, turn.id, self.codex.generation())
-                .await?;
         } else {
             let event = Event::Notification {
                 generation: self.codex.generation(),
