@@ -198,19 +198,10 @@ impl Publisher {
                         if let Some(hint) = hint { self.accept_hint(hint); }
                         tokio::time::sleep(DEBOUNCE).await;
                     },
-                    _ = tokio::time::sleep_until(deadline) => {
-                        self.dirty = true;
-                        if Instant::now() >= self.next_watch_refresh {
-                            self.watches_dirty = true;
-                        }
-                    }
-                }
-            } else {
-                self.dirty = true;
-                if Instant::now() >= self.next_watch_refresh {
-                    self.watches_dirty = true;
+                    _ = tokio::time::sleep_until(deadline) => {}
                 }
             }
+            self.dirty = true;
         }
         self.reconcile_batch().await
     }
@@ -289,10 +280,7 @@ impl Publisher {
             self.refresh_file_scope().await?;
         }
         if !self.cycle {
-            if self.watches_dirty
-                || self.watch.unavailable
-                || Instant::now() >= self.next_watch_refresh
-            {
+            if self.watches_dirty || Instant::now() >= self.next_watch_refresh {
                 self.refresh_watches().await?;
             }
             report.watch_unavailable = self.watch.unavailable;
@@ -808,10 +796,10 @@ impl Publisher {
             ));
         }
         self.watch.rebuild(&paths);
-        self.watches_dirty = self.watch.unavailable;
-        if !self.watch.unavailable {
-            self.next_watch_refresh = Instant::now() + RECONCILE_INTERVAL;
-        }
+        // An unavailable watch is a reported condition, not pending work.
+        // Advance the idle deadline after every attempt, including failures.
+        self.watches_dirty = false;
+        self.next_watch_refresh = Instant::now() + RECONCILE_INTERVAL;
         Ok(())
     }
 
@@ -875,8 +863,8 @@ impl Publisher {
                 }
             }
             watch::Hint::Unavailable => {
+                self.watches_dirty |= !self.watch.unavailable;
                 self.watch.unavailable = true;
-                self.watches_dirty = true;
             }
             watch::Hint::Changed => {}
         }

@@ -1131,6 +1131,49 @@ async fn publisher_drop_releases_queued_hints_without_observer_retaining_owner()
 }
 
 #[tokio::test]
+async fn missing_watch_parent_waits_between_attempts_and_recovers_on_deadline() {
+    let mut f = Fixture::new().await;
+    let parent = f.root.join("notes");
+    let away = f.root.join("away");
+    fs::create_dir(&parent).unwrap();
+    fs::write(parent.join("a.md"), "recovered").unwrap();
+    f.select("notes/a.md", SelectionKind::File).await;
+    f.publisher.close().await.unwrap();
+    fs::rename(&parent, &away).unwrap();
+    f.publisher = Publisher::open(f.owner.clone(), "publisher-tests".into())
+        .await
+        .unwrap();
+
+    for attempt in 1..=2 {
+        let report = f.publisher.next_batch().await.unwrap();
+        assert!(report.complete && report.watch_unavailable);
+        let retry = f.publisher.next_watch_refresh;
+        assert!(retry > Instant::now());
+        f.publisher.accept_hint(watch::Hint::Unavailable);
+        assert!(f.publisher.next_batch().await.unwrap().watch_unavailable);
+        assert_eq!(f.publisher.watch.rebuilds, attempt);
+        assert_eq!(f.publisher.next_watch_refresh, retry);
+
+        // Freeze only the idle wait. SQLite and file operations use real I/O.
+        tokio::time::pause();
+        assert!(
+            tokio::time::timeout_at(retry - Duration::from_secs(1), f.publisher.next_batch())
+                .await
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+    }
+
+    fs::rename(away, parent).unwrap();
+    let report = f.publisher.next_batch().await.unwrap();
+    assert!(report.complete && !report.watch_unavailable);
+    let source = f.sources().await.remove(0);
+    assert_eq!(f.body(&source).await, "recovered");
+    f.close().await;
+}
+
+#[tokio::test]
 async fn reconcile_skips_redundant_watch_rebuild_and_recovers_dirty_watches() {
     let mut f = Fixture::new().await;
     fs::write(f.root.join("a.md"), "v1").unwrap();
