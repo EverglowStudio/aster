@@ -94,6 +94,13 @@ def handle(message):
             held_creates.append(message)
         else:
             create(message)
+    elif (method in ("thread/read", "thread/resume")
+          and mode == "reject-" + method.split("/")[1]
+          and params["threadId"] == "thread-1"
+          and not pathlib.Path("allow-reconcile").exists()):
+        emit({"id": message["id"], "error": {"code": -32000, "message": "synthetic refusal"}})
+    elif method == "thread/read" and mode == "wrong-thread":
+        reply(message, {"thread": dict(state["threads"][params["threadId"]], id="another-thread")})
     elif method == "thread/read":
         reply(message, {"thread": state["threads"][params["threadId"]]})
     elif method == "thread/resume":

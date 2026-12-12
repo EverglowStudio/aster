@@ -18,6 +18,20 @@ use crate::{
 };
 
 type RpcResult<T> = std::result::Result<T, CallError>;
+
+pub(super) enum Reconcile {
+    Explicit(oneshot::Sender<Result<()>>),
+    BeforeDispatch(String),
+}
+
+impl Reconcile {
+    fn reply(self, result: Result<()>) {
+        if let Self::Explicit(reply) = self {
+            let _ = reply.send(result);
+        }
+    }
+}
+
 pub(super) enum Completion {
     PublicationInterrupt {
         result: RpcResult<()>,
@@ -40,13 +54,13 @@ pub(super) enum Completion {
     Read {
         conversation: String,
         root: String,
-        reply: Option<oneshot::Sender<Result<()>>>,
+        request: Reconcile,
         result: RpcResult<ThreadReadResponse>,
     },
     Resumed {
         conversation: String,
         thread: String,
-        reply: Option<oneshot::Sender<Result<()>>>,
+        request: Reconcile,
         result: RpcResult<ThreadResponse>,
     },
 }
@@ -248,19 +262,11 @@ impl Worker {
                 && session.generation.as_deref().map(decode).transpose()?
                     != Some(self.codex.generation())
             {
-                if let Err((error, _)) = self.start_reconcile(conversation.clone(), None).await {
-                    if storage_failure(&error) {
-                        return Err(error);
-                    }
-                    self.repository
-                        .status(
-                            &row.command_id,
-                            CommandStatus::WaitingForProject,
-                            None,
-                            false,
-                        )
-                        .await?;
-                }
+                self.start_reconcile(
+                    conversation.clone(),
+                    Reconcile::BeforeDispatch(row.command_id),
+                )
+                .await?;
                 continue;
             }
             match &payload.command {
@@ -566,86 +572,98 @@ impl Worker {
             },
             Completion::Read {
                 conversation,
-                root,
-                reply,
-                result,
+                request,
+                ..
+            }
+            | Completion::Resumed {
+                conversation,
+                request,
+                ..
+            } if self.stopping => {
+                self.reconciling.remove(&conversation);
+                request.reply(Err(super::closed()));
+            }
+            Completion::Read {
+                conversation,
+                request,
+                result: Err(error),
+                ..
+            }
+            | Completion::Resumed {
+                conversation,
+                request,
+                result: Err(error),
+                ..
             } => {
-                if self.stopping {
+                self.reconciling.remove(&conversation);
+                // Only a definite RPC rejection belongs to this conversation.
+                // Protocol errors and adapter loss still stop the owner.
+                if error.outcome != Outcome::Rejected {
+                    let error = ConnectError::unavailable("owned thread reconciliation failed");
+                    request.reply(Err(error.clone()));
+                    return Err(error);
+                }
+                match request {
+                    Reconcile::Explicit(reply) => {
+                        let _ = reply.send(Err(ConnectError::failed_precondition(
+                            "owned thread reconciliation was rejected",
+                        )));
+                    }
+                    // The queued command has not been dispatched. Settle only
+                    // that command so scheduler ticks cannot replay the refusal.
+                    Reconcile::BeforeDispatch(command) => {
+                        self.failed(&command, error, false).await?;
+                    }
+                }
+            }
+            Completion::Read {
+                conversation,
+                root,
+                request,
+                result: Ok(response),
+            } => {
+                let thread = response.thread.id.clone();
+                if let Err(error) = self.reconciled(&conversation, response.thread).await {
                     self.reconciling.remove(&conversation);
-                    if let Some(reply) = reply {
-                        let _ = reply.send(Err(super::closed()));
-                    }
-                    return Ok(());
+                    request.reply(Err(error.clone()));
+                    return Err(error);
                 }
-                let result = match result {
-                    Ok(response) => {
-                        let thread = response.thread.id.clone();
-                        self.reconciled(&conversation, response.thread)
-                            .await
-                            .map(|_| thread)
+                // Publish readback before resume can produce new deltas.
+                let pending = own(self.codex.thread_resume(ThreadResumeParams {
+                    thread_id: thread.clone(),
+                    cwd: Some(root),
+                    approval_policy: Some(ApprovalPolicy::OnRequest),
+                    sandbox: Some(SandboxMode::WorkspaceWrite),
+                    exclude_turns: true,
+                    ..Default::default()
+                }));
+                self.calls.push(Box::pin(async move {
+                    Completion::Resumed {
+                        conversation,
+                        thread,
+                        request,
+                        result: pending.await,
                     }
-                    Err(_) => Err(ConnectError::unavailable("owned thread read failed")),
-                };
-                match result {
-                    Ok(thread) => {
-                        // Publish readback before resume can produce new deltas.
-                        let pending = own(self.codex.thread_resume(ThreadResumeParams {
-                            thread_id: thread.clone(),
-                            cwd: Some(root),
-                            approval_policy: Some(ApprovalPolicy::OnRequest),
-                            sandbox: Some(SandboxMode::WorkspaceWrite),
-                            exclude_turns: true,
-                            ..Default::default()
-                        }));
-                        self.calls.push(Box::pin(async move {
-                            Completion::Resumed {
-                                conversation,
-                                thread,
-                                reply,
-                                result: pending.await,
-                            }
-                        }));
-                    }
-                    Err(error) => {
-                        self.reconciling.remove(&conversation);
-                        if let Some(reply) = reply {
-                            let _ = reply.send(Err(error.clone()));
-                        }
-                        return Err(error);
-                    }
-                }
+                }));
             }
             Completion::Resumed {
                 conversation,
                 thread,
-                reply,
-                result,
+                request,
+                result: Ok(response),
             } => {
                 self.reconciling.remove(&conversation);
-                let result = match result {
-                    Ok(response) if response.thread.id == thread => {
-                        self.repository
-                            .resumed(&conversation, self.codex.generation())
-                            .await
-                    }
-                    Ok(_) => Err(ConnectError::failed_precondition(
+                let result = if response.thread.id == thread {
+                    self.repository
+                        .resumed(&conversation, self.codex.generation())
+                        .await
+                } else {
+                    Err(ConnectError::failed_precondition(
                         "resume returned another thread",
-                    )),
-                    Err(_) => Err(ConnectError::unavailable(
-                        "owned thread reconciliation failed",
-                    )),
+                    ))
                 };
-                let fatal = result
-                    .as_ref()
-                    .err()
-                    .filter(|error| storage_failure(error))
-                    .cloned();
-                if let Some(reply) = reply {
-                    let _ = reply.send(result);
-                }
-                if let Some(error) = fatal {
-                    return Err(error);
-                }
+                request.reply(result.clone());
+                return result;
             }
         }
         Ok(())
@@ -681,11 +699,24 @@ impl Worker {
     pub async fn start_reconcile(
         &mut self,
         conversation: String,
-        reply: Option<oneshot::Sender<Result<()>>>,
-    ) -> std::result::Result<(), (ConnectError, Option<oneshot::Sender<Result<()>>>)> {
+        request: Reconcile,
+    ) -> Result<()> {
         let (thread, root) = match self.prepare_reconcile(&conversation).await {
             Ok(value) => value,
-            Err(error) => return Err((error, reply)),
+            Err(error) if storage_failure(&error) => {
+                request.reply(Err(error.clone()));
+                return Err(error);
+            }
+            Err(error) => {
+                if let Reconcile::BeforeDispatch(command) = request {
+                    return self
+                        .repository
+                        .status(&command, CommandStatus::WaitingForProject, None, false)
+                        .await;
+                }
+                request.reply(Err(error));
+                return Ok(());
+            }
         };
         self.reconciling.insert(conversation.clone());
         let pending = own(self.codex.thread_read(ThreadReadParams {
@@ -703,7 +734,7 @@ impl Worker {
             Completion::Read {
                 conversation,
                 root,
-                reply,
+                request,
                 result,
             }
         }));

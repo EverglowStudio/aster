@@ -57,7 +57,10 @@ Startup has an owned task. Dropping its observer allows bounded startup to
 finish, then closes an unclaimed daemon; it does not abandon an initializing
 process or release its database lease before cleanup. Failed adapter startup
 waits for its existing process cleanup before returning a finite host error.
-During serving, an execution failure stops the host and survives repeated close.
+During serving, an execution owner failure stops the host and survives repeated close.
+A rejected thread read or resume affects only its conversation. Explicit recovery
+returns `FailedPrecondition` and preserves unknown outcomes. A queued command
+requiring recovery fails as `Rejected` before dispatch.
 Shutdown stops source admission and starts owned execution cleanup, withdraws
 Bonjour, cancels/joins listeners, joins execution cleanup, drains Publisher and
 route, and finally closes the shared Owner and releases the socket/database

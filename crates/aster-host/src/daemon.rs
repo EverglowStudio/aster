@@ -368,6 +368,8 @@ impl Daemon {
                     let Some(execution) = &execution else {
                         return futures::future::pending::<ConnectError>().await;
                     };
+                    // The worker handles individual thread refusals. Once the
+                    // owner exits, every mounted execution endpoint is unusable.
                     match execution
                         .wait_closed()
                         .await

@@ -123,15 +123,18 @@ async fn conversation(
 
 async fn status(client: &ExecutionClient, id: &str, expected: CommandStatus) -> CommandReceipt {
     tokio::time::timeout(WAIT, async {
-        loop {
+        let mut changes = client.changes();
+        while let Some(state) = changes.next().await {
+            let state = state.unwrap();
+            assert!(!state.closed && state.failure.is_none());
             if let Some(receipt) = client.query(id.into()).await.unwrap()
                 && receipt.status == expected
                 && (expected != CommandStatus::Completed || !receipt.publication_pending)
             {
                 return receipt;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        panic!("execution watch ended before the expected receipt")
     })
     .await
     .expect("durable execution state did not converge")
@@ -163,6 +166,19 @@ fn calls(fixture: &Fixture, method: &str) -> usize {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|value| value["method"] == method)
         .count()
+}
+
+async fn create_task(client: &ExecutionClient, id: &str, conversation: &str) -> CommandReceipt {
+    client
+        .accept(envelope(
+            client,
+            id,
+            conversation,
+            Command::CreateTask { model: None },
+        ))
+        .await
+        .unwrap();
+    status(client, id, CommandStatus::Completed).await
 }
 
 async fn send(
@@ -505,16 +521,7 @@ async fn dropped_close_waits_for_execution_reap_before_shared_owner_and_lease() 
     let (daemon, ipc) = fixture.start().await;
     let client = execution(&fixture, &daemon, ipc.platform_client());
     let (_, id) = conversation(&fixture, &daemon, &ipc).await;
-    client
-        .accept(envelope(
-            &client,
-            "create",
-            &id,
-            Command::CreateTask { model: None },
-        ))
-        .await
-        .unwrap();
-    status(&client, "create", CommandStatus::Completed).await;
+    create_task(&client, "create", &id).await;
     let root = fixture.directory.path();
     write_private(&root.join("hold-exit"), b"");
     let mut close = Box::pin(daemon.close());
@@ -543,21 +550,78 @@ async fn dropped_close_waits_for_execution_reap_before_shared_owner_and_lease() 
 }
 
 #[tokio::test]
+async fn rejected_thread_read_or_resume_isolated_to_its_conversation() {
+    for mode in ["reject-read", "reject-resume"] {
+        let fixture = execution_fixture(mode);
+        let (daemon, ipc) = fixture.start().await;
+        let client = execution(&fixture, &daemon, ipc.platform_client());
+        let (_, id) = conversation(&fixture, &daemon, &ipc).await;
+        let original = create_task(&client, "create", &id).await;
+        ipc.close().await.unwrap();
+        daemon.close().await.unwrap();
+
+        let daemon = Daemon::open(fixture.config.clone()).await.unwrap();
+        let ipc = fixture.connect(&daemon).await;
+        let client = execution(&fixture, &daemon, ipc.platform_client());
+        let conversations =
+            Conversations::new(ipc.platform_client(), fixture.config.workspace.clone()).unwrap();
+        let error = client.reconcile(id.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert!(!error.message.contains("synthetic refusal"));
+        assert_eq!(client.query("create".into()).await.unwrap(), Some(original));
+
+        // An old generation also forces read/resume before a new Send can start.
+        send(&conversations, &client, &id, "quick").await;
+        let failed = status(&client, "send", CommandStatus::Failed).await;
+        assert_eq!(failed.failure, Some(CommandFailure::Rejected));
+        assert!(failed.turn_id.is_none());
+        let sibling = conversations
+            .create_conversation(
+                "sibling",
+                "Still available".into(),
+                conversations.conversation(&id).await.unwrap().project_id,
+                daemon.address().node_id,
+            )
+            .await
+            .unwrap()
+            .conversation;
+        create_task(&client, "create-sibling", &sibling.item_id).await;
+        client.reconcile(sibling.item_id).await.unwrap();
+
+        write_private(&fixture.directory.path().join("allow-reconcile"), b"");
+        client.reconcile(id).await.unwrap();
+        assert_eq!(client.query("send".into()).await.unwrap(), Some(failed));
+        assert_eq!(calls(&fixture, "turn/start"), 0);
+        ipc.close().await.unwrap();
+        daemon.close().await.unwrap();
+        process_gone(&fixture.directory.path().join("execution.pid"));
+    }
+}
+
+#[tokio::test]
+async fn wrong_thread_during_reconciliation_still_stops_the_daemon() {
+    let fixture = execution_fixture("wrong-thread");
+    let (daemon, ipc) = fixture.start().await;
+    let client = execution(&fixture, &daemon, ipc.platform_client());
+    let (_, id) = conversation(&fixture, &daemon, &ipc).await;
+    create_task(&client, "create", &id).await;
+    assert!(client.reconcile(id).await.is_err());
+    tokio::time::timeout(WAIT, daemon.wait_stopped())
+        .await
+        .unwrap()
+        .unwrap_err();
+    process_gone(&fixture.directory.path().join("execution.pid"));
+    assert!(!fixture.config.socket.exists());
+    ipc.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn execution_failure_stops_host_and_reopen_keeps_unknown_without_resend() {
-    let fixture = execution_fixture("normal");
+    let fixture = execution_fixture("reject-read");
     let (daemon, ipc) = fixture.start().await;
     let client = execution(&fixture, &daemon, ipc.platform_client());
     let (conversations, id) = conversation(&fixture, &daemon, &ipc).await;
-    client
-        .accept(envelope(
-            &client,
-            "create",
-            &id,
-            Command::CreateTask { model: None },
-        ))
-        .await
-        .unwrap();
-    status(&client, "create", CommandStatus::Completed).await;
+    create_task(&client, "create", &id).await;
     send(&conversations, &client, &id, "crash-unknown").await;
     let error = tokio::time::timeout(WAIT, daemon.wait_stopped())
         .await
@@ -574,7 +638,13 @@ async fn execution_failure_stops_host_and_reopen_keeps_unknown_without_resend() 
     let reopened = Daemon::open(fixture.config.clone()).await.unwrap();
     let next = fixture.connect(&reopened).await;
     let next_execution = execution(&fixture, &reopened, next.platform_client());
-    status(&next_execution, "send", CommandStatus::OutcomeUnknown).await;
+    let unknown = status(&next_execution, "send", CommandStatus::OutcomeUnknown).await;
+    let refused = next_execution.reconcile(id).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::FailedPrecondition);
+    assert_eq!(
+        next_execution.query("send".into()).await.unwrap(),
+        Some(unknown)
+    );
     assert_eq!(calls(&fixture, "turn/start"), 1);
     next.close().await.unwrap();
     reopened.close().await.unwrap();
@@ -649,16 +719,7 @@ async fn late_remote_input_is_selected_and_fetched_by_existing_authenticated_bod
             .selected
     );
     let client = execution(&fixture, &daemon, ipc.platform_client());
-    client
-        .accept(envelope(
-            &client,
-            "create",
-            &conversation.item_id,
-            Command::CreateTask { model: None },
-        ))
-        .await
-        .unwrap();
-    status(&client, "create", CommandStatus::Completed).await;
+    create_task(&client, "create", &conversation.item_id).await;
     client
         .accept(envelope(
             &client,

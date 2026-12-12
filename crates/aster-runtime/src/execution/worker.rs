@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use weft_core::CancellationToken;
 use weft_core::{ConnectError, ErrorCode, relay::RelayCommand};
 
-use super::dispatch::Completion;
+use super::dispatch::{Completion, Reconcile};
 use super::events::AppendBatch;
 use super::{ExecutionCloseReport, ExecutionObservation, ExecutionState, PendingRequest, closed};
 use crate::{command::*, persistence::Repository};
@@ -198,15 +198,8 @@ impl Worker {
                 }
             }
             Operation::Reconcile(conversation, reply) => {
-                if let Err((error, reply)) = self.start_reconcile(conversation, Some(reply)).await {
-                    let fatal = storage_failure(&error);
-                    if let Some(reply) = reply {
-                        let _ = reply.send(Err(error.clone()));
-                    }
-                    if fatal {
-                        return Err(error);
-                    }
-                }
+                self.start_reconcile(conversation, Reconcile::Explicit(reply))
+                    .await?;
             }
         }
         Ok(())
