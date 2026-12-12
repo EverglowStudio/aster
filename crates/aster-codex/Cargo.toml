@@ -18,3 +18,4 @@ uuid = { version = "1", features = ["v7", "serde"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

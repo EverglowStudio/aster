@@ -11,6 +11,8 @@ use aster_codex::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
+
 struct Fixture {
     directory: TempDir,
     options: Options,
@@ -31,7 +33,7 @@ impl Fixture {
     }
 
     async fn spawn(&self) -> (Codex, Events) {
-        tokio::time::timeout(Duration::from_secs(10), Codex::spawn(self.options.clone()))
+        tokio::time::timeout(SPAWN_TIMEOUT, Codex::spawn(self.options.clone()))
             .await
             .unwrap()
             .unwrap()
@@ -416,11 +418,23 @@ async fn remote_errors_are_rejections_and_do_not_close_the_transport() {
     assert!(adapter.close().await.failure.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn timeout_and_explicit_close_reap_and_do_not_retry() {
     let mut fixture = Fixture::new("hang");
     fixture.options.request_timeout = Duration::from_millis(500);
-    let (adapter, _events) = fixture.spawn().await;
+    // The adapter also uses the request timeout for the version probe and
+    // handshake. A blocking watchdog bounds real startup and prevents Tokio
+    // from auto-advancing its clock while the peer is starting.
+    let (ready, wait) = std::sync::mpsc::channel();
+    let mut watchdog = tokio::task::spawn_blocking(move || wait.recv_timeout(SPAWN_TIMEOUT));
+    let (adapter, _events) = tokio::select! {
+        result = Codex::spawn(fixture.options.clone()) => result.unwrap(),
+        _ = &mut watchdog => panic!("protocol fixture startup timed out"),
+    };
+    tokio::time::resume();
+    ready.send(()).unwrap();
+    watchdog.await.unwrap().unwrap();
+
     let error = adapter
         .turn_start(start())
         .unwrap()
