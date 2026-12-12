@@ -1,14 +1,16 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -IS
 """Protocol peer only. This fixture is never evidence of real model execution."""
-import json
-import os
-import pathlib
 import sys
-import time
 
+# The adapter performs a separate, deadline-bound version probe.
 if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.142.5")
     sys.exit(0)
+
+import json
+import os
+import pathlib
+import time
 
 assert sys.argv[1:4] == ["app-server", "--listen", "stdio://"]
 mode = next((arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("fixture=")), "normal")

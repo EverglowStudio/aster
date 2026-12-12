@@ -1,15 +1,17 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -IS
 """Isolated protocol peer; never evidence of real Codex model execution."""
+import sys
+
+# The adapter performs a separate, deadline-bound version probe.
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli 0.142.5")
+    sys.exit(0)
+
 import json
 import os
 import pathlib
 import select
-import sys
 import time
-
-if sys.argv[1:] == ["--version"]:
-    print("codex-cli 0.142.5")
-    sys.exit(0)
 
 assert sys.argv[1:4] == ["app-server", "--listen", "stdio://"]
 mode = next((arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("fixture=")), "normal")
@@ -235,26 +237,26 @@ def handle(message):
 # Use unbuffered descriptor reads: select must not overlook Python read-ahead.
 buffer = b""
 while True:
-    if pathlib.Path("release-create").exists():
+    if held_creates and pathlib.Path("release-create").exists():
         while held_creates:
             create(held_creates.pop(0))
-    if pathlib.Path("resolve-requests").exists():
+    if waiting and pathlib.Path("resolve-requests").exists():
         for identity, (thread, turn, responded) in list(waiting.items()):
             if responded:
                 notify("serverRequest/resolved", {"threadId": thread["id"], "requestId": identity})
                 finish(thread, turn)
                 del waiting[identity]
-    if mode == "control-burst" and pathlib.Path("release-control-terminal").exists():
-        pending = waiting.pop("control-terminal", None)
-        if pending is not None:
-            finish(pending[0], pending[1], "interrupted")
-    if mode == "receipt-segments" and pathlib.Path("release-receipt-terminal").exists():
-        pending = waiting.pop("receipt-terminal", None)
-        if pending is not None:
-            finish(pending[0], pending[1])
-    readable, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
-    if not readable:
-        continue
+    if "control-terminal" in waiting and pathlib.Path("release-control-terminal").exists():
+        pending = waiting.pop("control-terminal")
+        finish(pending[0], pending[1], "interrupted")
+    if "receipt-terminal" in waiting and pathlib.Path("release-receipt-terminal").exists():
+        pending = waiting.pop("receipt-terminal")
+        finish(pending[0], pending[1])
+    # Without an outstanding gate, wait directly for a request or stdin EOF.
+    if held_creates or waiting:
+        readable, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
+        if not readable:
+            continue
     chunk = os.read(sys.stdin.fileno(), 65536)
     if not chunk:
         if mode == "control-burst":
