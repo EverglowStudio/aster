@@ -50,6 +50,14 @@ impl Watch {
         }
     }
 
+    fn event_handler(&self) -> impl notify::EventHandler + use<> {
+        let tx = self.tx.clone();
+        let queue = self.queue.clone();
+        let overflow = self.overflow.clone();
+        let interests = self.interests.clone();
+        move |event| send(&tx, &queue, &overflow, &interests, event)
+    }
+
     pub fn rebuild(&mut self, paths: &[(PathBuf, SelectionKind)]) {
         #[cfg(test)]
         {
@@ -58,12 +66,8 @@ impl Watch {
         self.watcher.take();
         self.unavailable = false;
         self.interests = paths.to_vec();
-        let tx = self.tx.clone();
-        let queue = self.queue.clone();
-        let overflow = self.overflow.clone();
-        let interests = self.interests.clone();
         let watcher = RecommendedWatcher::new(
-            move |event| send(&tx, &queue, &overflow, &interests, event),
+            self.event_handler(),
             Config::default().with_follow_symlinks(false),
         );
         let mut watcher = match watcher {

@@ -54,6 +54,19 @@ impl Fixture {
             .await
             .unwrap()
     }
+    async fn reopen_with_missing_watch_parent(&mut self) -> (PathBuf, PathBuf) {
+        let parent = self.root.join("notes");
+        let away = self.root.join("away");
+        fs::create_dir(&parent).unwrap();
+        fs::write(parent.join("a.md"), "recovered").unwrap();
+        self.select("notes/a.md", SelectionKind::File).await;
+        self.publisher.close().await.unwrap();
+        fs::rename(&parent, &away).unwrap();
+        self.publisher = Publisher::open(self.owner.clone(), "publisher-tests".into())
+            .await
+            .unwrap();
+        (away, parent)
+    }
     async fn sync(&mut self) -> Vec<BatchReport> {
         reconcile(&mut self.publisher).await
     }
@@ -1074,6 +1087,7 @@ async fn publisher_notify_wakeup_and_close_leave_the_owner_usable() {
     f.sync().await;
     let source = f.sources().await.remove(0);
     f.publisher.dirty = false;
+    let before = queue.snapshot();
     fs::write(f.root.join("a.md"), "notify change").unwrap();
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
@@ -1084,8 +1098,14 @@ async fn publisher_notify_wakeup_and_close_leave_the_owner_usable() {
         }
     })
     .await
-    .expect("native notify did not wake publication");
-    assert!(queue.snapshot().dequeued > 0);
+    .unwrap_or_else(|_| {
+        panic!(
+            "native notify did not wake publication (unavailable={}, before={before:?}, after={:?})",
+            f.publisher.watch.unavailable,
+            queue.snapshot()
+        )
+    });
+    assert!(queue.snapshot().dequeued > before.dequeued);
     let window = queue.start_window().unwrap();
     f.publisher.close().await.unwrap();
     f.publisher.close().await.unwrap();
@@ -1097,6 +1117,64 @@ async fn publisher_notify_wakeup_and_close_leave_the_owner_usable() {
     assert!(f.publisher.reconcile_batch().await.is_err());
     assert_eq!(f.body(&source).await, "notify change");
     f.owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn notify_edits_wake_during_watch_backoff_and_after_atomic_replacement() {
+    use notify::{RecursiveMode, Watcher};
+
+    let mut f = Fixture::new().await;
+    fs::create_dir_all(f.root.join("docs/sub")).unwrap();
+    fs::write(f.root.join("a.md"), "before").unwrap();
+    fs::write(f.root.join("docs/sub/b.md"), "nested").unwrap();
+    f.select("a.md", SelectionKind::File).await;
+    f.select("docs", SelectionKind::Directory).await;
+    f.reopen_with_missing_watch_parent().await;
+    assert!(f.sync().await.last().unwrap().watch_unavailable);
+    let sources = f.sources().await;
+    let mut watcher = f.publisher.watch.manual_watcher();
+    watcher.watch(&f.root, RecursiveMode::NonRecursive).unwrap();
+    watcher
+        .watch(&f.root.join("docs"), RecursiveMode::Recursive)
+        .unwrap();
+    let queue = f.publisher.queue_observer();
+    let rebuilds = f.publisher.watch.rebuilds;
+    let retry = f.publisher.next_watch_refresh;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for (relative, text, replace) in [
+            ("a.md", "edited", false),
+            ("a.md", "replaced", true),
+            ("a.md", "edited again", false),
+            ("docs/sub/b.md", "nested edit", false),
+        ] {
+            let path = f.root.join(relative);
+            let source = sources
+                .iter()
+                .find(|s| s.relative_path == relative)
+                .unwrap();
+            let before = queue.snapshot().dequeued;
+            let mut batch = Box::pin(f.publisher.next_batch());
+            assert!(futures::poll!(batch.as_mut()).is_pending());
+            if replace {
+                let tmp = f.root.join("save.tmp");
+                fs::write(&tmp, text).unwrap();
+                fs::rename(tmp, &path).unwrap();
+            } else {
+                fs::write(&path, text).unwrap();
+            }
+            watcher.poll().unwrap();
+            let report = batch.await.unwrap();
+            assert!(report.complete && report.watch_unavailable);
+            assert_eq!(f.body(source).await, text);
+            assert!(queue.snapshot().dequeued > before);
+            assert_eq!(f.publisher.watch.rebuilds, rebuilds);
+            assert_eq!(f.publisher.next_watch_refresh, retry);
+        }
+    })
+    .await
+    .expect("a failed watch must not delay notify events for a healthy file");
+    drop(watcher);
+    f.close().await;
 }
 
 #[tokio::test]
@@ -1133,16 +1211,7 @@ async fn publisher_drop_releases_queued_hints_without_observer_retaining_owner()
 #[tokio::test]
 async fn missing_watch_parent_waits_between_attempts_and_recovers_on_deadline() {
     let mut f = Fixture::new().await;
-    let parent = f.root.join("notes");
-    let away = f.root.join("away");
-    fs::create_dir(&parent).unwrap();
-    fs::write(parent.join("a.md"), "recovered").unwrap();
-    f.select("notes/a.md", SelectionKind::File).await;
-    f.publisher.close().await.unwrap();
-    fs::rename(&parent, &away).unwrap();
-    f.publisher = Publisher::open(f.owner.clone(), "publisher-tests".into())
-        .await
-        .unwrap();
+    let (away, parent) = f.reopen_with_missing_watch_parent().await;
 
     for attempt in 1..=2 {
         let report = f.publisher.next_batch().await.unwrap();

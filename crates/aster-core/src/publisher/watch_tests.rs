@@ -2,6 +2,22 @@ use super::*;
 use crate::publisher::PublisherQueueSnapshot;
 use std::time::Duration;
 
+impl Watch {
+    // Only the fixture drives the poll. Delivery still uses the production
+    // filter, bounded queue and receiver waker.
+    pub(in crate::publisher) fn manual_watcher(&mut self) -> notify::PollWatcher {
+        self.watcher.take();
+        notify::PollWatcher::new(
+            self.event_handler(),
+            Config::default()
+                .with_follow_symlinks(false)
+                .with_compare_contents(true)
+                .with_manual_polling(),
+        )
+        .unwrap()
+    }
+}
+
 fn changed(watch: &Watch) {
     watch.hint(Ok(Event::new(EventKind::Any)));
 }
