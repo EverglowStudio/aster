@@ -122,11 +122,13 @@ def check_binary(binary: Path, variant: str) -> None:
 
 
 def check_package(package: Path) -> dict:
-    manifest = package / "Package.swift"
-    if not manifest.is_file() or "AsterFfiApple" not in manifest.read_text():
+    manifest = json.loads(output(["swift", "package", "--package-path", str(package),
+                                  "--scratch-path", str(OUT / "swiftpm"), "dump-package"]))
+    if not any(product["name"] == "AsterFfiApple" and "library" in product["type"]
+               for product in manifest["products"]):
         raise RuntimeError("需要 aster-ffi 真实生成的 AsterFfiApple Swift package")
-    if ".macCatalyst(" not in manifest.read_text():
-        raise RuntimeError("生成的 Swift package 缺少 macCatalyst 平台声明")
+    if not {"ios", "maccatalyst"}.issubset(platform["platformName"] for platform in manifest["platforms"]):
+        raise RuntimeError("生成的 Swift package 缺少 iOS 或 macCatalyst 平台声明")
     frameworks = list(package.glob("*.xcframework"))
     if len(frameworks) != 1:
         raise RuntimeError("Swift package 必须包含唯一 XCFramework")
@@ -162,7 +164,9 @@ def bindings(args, evidence: Path, env: dict) -> None:
     if missing:
         raise RuntimeError("未安装 Rust target；请由主 agent 协调：" + ", ".join(sorted(missing)))
     generator = build_generator(before, env)
-    write(evidence / "generator.json", {"manifest": before["generator_manifest"], "executable": str(generator)})
+    generator_sha256 = digest(generator)
+    write(evidence / "generator.json", {"manifest": before["generator_manifest"], "executable": str(generator),
+                                        "sha256": generator_sha256})
     command = [generator, "artifacts", "build", "--release",
                "--manifest-path", ROOT / "crates/aster-ffi/Cargo.toml", "--target", "apple",
                "--managed-layout", "--package-dir", OUT / "bindings", "--no-format"]
@@ -172,8 +176,11 @@ def bindings(args, evidence: Path, env: dict) -> None:
     artifacts = check_package(PACKAGE)
     after = sources(args.offline)
     write(evidence / "sources-after.json", after)
+    if digest(generator) != generator_sha256:
+        raise RuntimeError("执行期间生成器已变化；需重新生成 bindings")
     require_unchanged(inputs, {"rust": rust_inputs(after), "orchestration": orchestration_inputs()}, evidence)
     write(REPORT, {"package": str(PACKAGE), "sources": before, "artifacts": artifacts,
+                   "orchestration": inputs["orchestration"],
                    "evidence": str(evidence), "build": "passed", "runtime": "not run"})
     print(PACKAGE)
 
@@ -185,8 +192,10 @@ def build(args, evidence: Path, env: dict) -> None:
     before = sources(args.offline)
     artifacts = check_package(PACKAGE)
     write(evidence / "sources.json", before)
-    stale = changes({"rust": rust_inputs(receipt["sources"]), "artifacts": receipt["artifacts"]},
-                    {"rust": rust_inputs(before), "artifacts": artifacts})
+    stale = changes({"rust": rust_inputs(receipt["sources"]), "artifacts": receipt["artifacts"],
+                     "orchestration": receipt["orchestration"]},
+                    {"rust": rust_inputs(before), "artifacts": artifacts,
+                     "orchestration": orchestration_inputs()})
     if stale:
         write(evidence / "stale-bindings.json", {"changed": stale})
         raise RuntimeError("Rust 来源或生成包已变化；需重新生成 bindings：" + ", ".join(stale))

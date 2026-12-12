@@ -4,23 +4,13 @@ use crate::{
 };
 use weft_core::peer::{RouteKind, RoutePhase, RouteStatus};
 
-#[derive(Clone, Debug, uniffi::Record)]
+pub type LibraryProject = aster_client::ProjectRef;
+#[uniffi::remote(Record)]
 pub struct LibraryProject {
     pub project_id: String,
     pub execution_node_id: String,
     pub title: String,
     pub item_id: String,
-}
-
-impl From<aster_client::ProjectRef> for LibraryProject {
-    fn from(value: aster_client::ProjectRef) -> Self {
-        Self {
-            project_id: value.project_id,
-            execution_node_id: value.execution_node_id,
-            title: value.title,
-            item_id: value.item_id,
-        }
-    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -37,7 +27,8 @@ pub enum LibrarySourceStatus {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub type LibrarySourceProblem = aster_client::SourceProblem;
+#[uniffi::remote(Enum)]
 pub enum LibrarySourceProblem {
     PermissionDenied,
     Symlink,
@@ -91,26 +82,12 @@ impl From<aster_client::SourceDTO> for LibrarySource {
 fn source_status(
     value: aster_client::SourceStatus,
 ) -> (LibrarySourceStatus, Option<LibrarySourceProblem>) {
-    use aster_client::{SourceProblem as P, SourceStatus as S};
+    use aster_client::SourceStatus as S;
     match value {
         S::Ready => (LibrarySourceStatus::Ready, None),
         S::Missing => (LibrarySourceStatus::Missing, None),
         S::Deselected => (LibrarySourceStatus::Deselected, None),
-        S::Failed(problem) => (
-            LibrarySourceStatus::Failed,
-            Some(match problem {
-                P::PermissionDenied => LibrarySourceProblem::PermissionDenied,
-                P::Symlink => LibrarySourceProblem::Symlink,
-                P::NotRegular => LibrarySourceProblem::NotRegular,
-                P::InvalidUtf8 => LibrarySourceProblem::InvalidUtf8,
-                P::Binary => LibrarySourceProblem::Binary,
-                P::TooLarge => LibrarySourceProblem::TooLarge,
-                P::Unstable => LibrarySourceProblem::Unstable,
-                P::Io => LibrarySourceProblem::Io,
-                P::DepthLimit => LibrarySourceProblem::DepthLimit,
-                P::InvalidPath => LibrarySourceProblem::InvalidPath,
-            }),
-        ),
+        S::Failed(problem) => (LibrarySourceStatus::Failed, Some(problem)),
     }
 }
 
@@ -159,43 +136,21 @@ pub struct LibraryLocalSourcePage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type LibrarySelectionKind = aster_client::SelectionKind;
+#[uniffi::remote(Enum)]
 pub enum LibrarySelectionKind {
     File,
     Directory,
 }
 
-impl From<LibrarySelectionKind> for aster_client::SelectionKind {
-    fn from(value: LibrarySelectionKind) -> Self {
-        match value {
-            LibrarySelectionKind::File => Self::File,
-            LibrarySelectionKind::Directory => Self::Directory,
-        }
-    }
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
+pub type LibrarySelection = aster_client::Selection;
+#[uniffi::remote(Record)]
 pub struct LibrarySelection {
     pub id: String,
     pub project_id: String,
     pub relative_path: String,
     pub kind: LibrarySelectionKind,
     pub selected: bool,
-}
-
-impl From<aster_client::Selection> for LibrarySelection {
-    fn from(value: aster_client::Selection) -> Self {
-        Self {
-            id: value.id,
-            project_id: value.project_id,
-            relative_path: value.relative_path,
-            kind: match value.kind {
-                aster_client::SelectionKind::File => LibrarySelectionKind::File,
-                aster_client::SelectionKind::Directory => LibrarySelectionKind::Directory,
-            },
-            selected: value.selected,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]

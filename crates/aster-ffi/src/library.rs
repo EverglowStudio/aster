@@ -84,7 +84,7 @@ impl AsterLibrary {
         self.verify_daemon().await?;
         let page = self.catalog.projects(after, limit).await?;
         Ok(LibraryProjectPage {
-            entries: page.entries.into_iter().map(Into::into).collect(),
+            entries: page.entries,
             next_cursor: page.next_cursor,
         })
     }
@@ -179,7 +179,7 @@ impl AsterLibrary {
                     },
                     route: LibraryRoute::Daemon,
                     generation: 0,
-                    error: Some(aster_core::UiError::from(error).into()),
+                    error: Some(error.into()),
                 },
             })
         }))
@@ -449,14 +449,11 @@ impl AsterDaemonControl {
     /// Read-only project capability; source mutations still validate local ownership in the daemon.
     pub fn can_manage_project(&self, project: LibraryProject) -> bool {
         !self.library.closing.load(Ordering::Acquire)
-            && self.library.daemon.as_ref().is_some_and(|daemon| {
-                daemon.can_manage_project(&aster_client::ProjectRef {
-                    project_id: project.project_id,
-                    execution_node_id: project.execution_node_id,
-                    title: project.title,
-                    item_id: project.item_id,
-                })
-            })
+            && self
+                .library
+                .daemon
+                .as_ref()
+                .is_some_and(|daemon| daemon.can_manage_project(&project))
     }
 
     pub async fn register_project(
@@ -466,12 +463,11 @@ impl AsterDaemonControl {
         root: String,
     ) -> Result<LibraryProject, AsterError> {
         self.library.verify_daemon().await?;
-        Ok(self
-            .daemon()?
+        self.daemon()?
             .register_project(command_id, title, root)
             .await
-            .map_err(aster_core::UiError::write)?
-            .into())
+            .map_err(aster_core::UiError::write)
+            .map_err(Into::into)
     }
 
     pub async fn select(
@@ -481,12 +477,11 @@ impl AsterDaemonControl {
         kind: LibrarySelectionKind,
     ) -> Result<LibrarySelection, AsterError> {
         self.library.verify_daemon().await?;
-        Ok(self
-            .daemon()?
-            .select(project_id, relative_path, kind.into())
+        self.daemon()?
+            .select(project_id, relative_path, kind)
             .await
-            .map_err(aster_core::UiError::write)?
-            .into())
+            .map_err(aster_core::UiError::write)
+            .map_err(Into::into)
     }
 
     pub async fn deselect(&self, selection_id: String) -> Result<(), AsterError> {
@@ -500,13 +495,7 @@ impl AsterDaemonControl {
 
     pub async fn selections(&self) -> Result<Vec<LibrarySelection>, AsterError> {
         self.library.verify_daemon().await?;
-        Ok(self
-            .daemon()?
-            .selections()
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+        self.daemon()?.selections().await.map_err(Into::into)
     }
 
     pub fn source_changes(&self) -> BoxStream<'static, Result<LibrarySourceChange, AsterError>> {
@@ -534,7 +523,7 @@ impl AsterDaemonControl {
                             },
                             Err(error) => LibrarySourceChange {
                                 revision: None,
-                                error: Some(aster_core::UiError::from(error).into()),
+                                error: Some(error.into()),
                             },
                         })
                     }),

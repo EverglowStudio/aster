@@ -2,10 +2,13 @@
 pub mod durable;
 pub use durable::*;
 
-use crate::{DocumentErrorInfo, DocumentIdentity, DocumentPeerVersion, DocumentPhase};
+use crate::{
+    DocumentBodyAvailability, DocumentErrorInfo, DocumentIdentity, DocumentPeerVersion,
+    DocumentPhase,
+};
 use aster_client::execution::command;
 use aster_core::conversation as core;
-use weft_core::items::{ItemBodyAvailability, ItemBodyValue};
+use weft_core::items::ItemBodyValue;
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatConversation {
@@ -29,7 +32,8 @@ pub struct ChatConversationPage {
     pub entries: Vec<ChatConversation>,
     pub next_cursor: Option<String>,
 }
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatRole = core::TurnRole;
+#[uniffi::remote(Enum)]
 pub enum ChatRole {
     User,
     Assistant,
@@ -49,10 +53,7 @@ impl From<core::TurnRecord> for ChatTurn {
         Self {
             identity: v.key.into(),
             conversation_id: v.conversation_id,
-            role: match v.role {
-                core::TurnRole::User => ChatRole::User,
-                core::TurnRole::Assistant => ChatRole::Assistant,
-            },
+            role: v.role,
             execution_node_id: v.execution_node_id,
             cause_item_id: v.cause_item_id,
             thread_id: v.source.as_ref().map(|v| v.thread_id.clone()),
@@ -60,24 +61,9 @@ impl From<core::TurnRecord> for ChatTurn {
         }
     }
 }
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
-pub enum ChatAvailability {
-    NotLoaded,
-    AwaitingInitialization,
-    Ready,
-}
-impl From<ItemBodyAvailability> for ChatAvailability {
-    fn from(v: ItemBodyAvailability) -> Self {
-        match v {
-            ItemBodyAvailability::NotLoaded => Self::NotLoaded,
-            ItemBodyAvailability::AwaitingInitialization => Self::AwaitingInitialization,
-            ItemBodyAvailability::Ready => Self::Ready,
-        }
-    }
-}
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatBodyHeader {
-    pub availability: ChatAvailability,
+    pub availability: DocumentBodyAvailability,
     pub version: Vec<DocumentPeerVersion>,
     pub head: u64,
     pub pending: u32,
@@ -86,8 +72,8 @@ pub struct ChatBodyHeader {
 impl From<weft_core::items::ItemBodyState> for ChatBodyHeader {
     fn from(v: weft_core::items::ItemBodyState) -> Self {
         Self {
-            availability: v.availability.into(),
-            version: v.applied_version.into_iter().map(Into::into).collect(),
+            availability: v.availability,
+            version: v.applied_version,
             head: v.head,
             pending: v.pending,
             selected: v.selected,
@@ -106,7 +92,8 @@ pub struct ChatTurnPage {
     pub entries: Vec<ChatTurnRow>,
     pub next_cursor: Option<String>,
 }
-#[derive(Clone, Debug, uniffi::Record)]
+pub type ChatCatalogChange = aster_ui::CatalogChange;
+#[uniffi::remote(Record)]
 pub struct ChatCatalogChange {
     pub epoch: String,
     pub change_head: u64,
@@ -121,7 +108,7 @@ impl From<core::EntryCursor> for ChatEntryCursor {
     fn from(v: core::EntryCursor) -> Self {
         Self {
             identity: v.key.into(),
-            version: v.version.into_iter().map(Into::into).collect(),
+            version: v.version,
             next_index: v.next_index,
         }
     }
@@ -136,29 +123,21 @@ impl From<ChatEntryCursor> for core::EntryCursor {
                 },
                 item_id: v.identity.item_id,
             },
-            version: v.version.into_iter().map(Into::into).collect(),
+            version: v.version,
             next_index: v.next_index,
         }
     }
 }
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatTurnStatus = core::TurnStatus;
+#[uniffi::remote(Enum)]
 pub enum ChatTurnStatus {
     Running,
     Completed,
     Interrupted,
     Failed,
 }
-impl From<core::TurnStatus> for ChatTurnStatus {
-    fn from(v: core::TurnStatus) -> Self {
-        match v {
-            core::TurnStatus::Running => Self::Running,
-            core::TurnStatus::Completed => Self::Completed,
-            core::TurnStatus::Interrupted => Self::Interrupted,
-            core::TurnStatus::Failed => Self::Failed,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatEntryRole = core::EntryRole;
+#[uniffi::remote(Enum)]
 pub enum ChatEntryRole {
     User,
     Assistant,
@@ -178,13 +157,9 @@ impl From<core::Entry> for ChatEntry {
         Self {
             entry_id: v.entry_id,
             source_item_id: v.source_item_id,
-            role: match v.role {
-                core::EntryRole::User => ChatEntryRole::User,
-                core::EntryRole::Assistant => ChatEntryRole::Assistant,
-                core::EntryRole::Tool => ChatEntryRole::Tool,
-            },
+            role: v.role,
             tool_call_id: v.tool_call_id,
-            status: v.status.into(),
+            status: v.status,
             blocks: v.blocks.into_iter().map(Into::into).collect(),
         }
     }
@@ -220,13 +195,15 @@ pub enum ChatBlockContent {
         item_id: String,
     },
 }
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatPlanStatus = core::PlanStepStatus;
+#[uniffi::remote(Enum)]
 pub enum ChatPlanStatus {
     Pending,
     InProgress,
     Completed,
 }
-#[derive(Clone, Debug, uniffi::Record)]
+pub type ChatPlanStep = core::PlanStep;
+#[uniffi::remote(Record)]
 pub struct ChatPlanStep {
     pub step: String,
     pub status: ChatPlanStatus,
@@ -250,26 +227,13 @@ impl From<core::Block> for ChatBlock {
                     result,
                 } => ChatBlockContent::Tool {
                     name,
-                    status: status.into(),
+                    status,
                     input: input.into(),
                     output,
                     result: result.into(),
                 },
                 core::BlockContent::PlanSteps { explanation, steps } => {
-                    ChatBlockContent::PlanSteps {
-                        explanation,
-                        steps: steps
-                            .into_iter()
-                            .map(|v| ChatPlanStep {
-                                step: v.step,
-                                status: match v.status {
-                                    core::PlanStepStatus::Pending => ChatPlanStatus::Pending,
-                                    core::PlanStepStatus::InProgress => ChatPlanStatus::InProgress,
-                                    core::PlanStepStatus::Completed => ChatPlanStatus::Completed,
-                                },
-                            })
-                            .collect(),
-                    }
+                    ChatBlockContent::PlanSteps { explanation, steps }
                 }
             },
         }
@@ -316,7 +280,7 @@ impl From<ItemBodyValue> for ChatValue {
 pub enum ChatBodyContent {
     Loading,
     Unavailable {
-        availability: ChatAvailability,
+        availability: DocumentBodyAvailability,
     },
     Preparing,
     Page {
@@ -339,19 +303,13 @@ impl From<aster_ui::TurnViewState> for ChatTurnState {
     fn from(v: aster_ui::TurnViewState) -> Self {
         Self {
             sequence: v.sequence,
-            phase: match v.phase {
-                aster_ui::UiPhase::Connecting => DocumentPhase::Connecting,
-                aster_ui::UiPhase::Ready => DocumentPhase::Ready,
-                aster_ui::UiPhase::Reconnecting => DocumentPhase::Reconnecting,
-                aster_ui::UiPhase::Disconnected => DocumentPhase::Disconnected,
-                aster_ui::UiPhase::Closed => DocumentPhase::Closed,
-            },
+            phase: v.phase,
             turn: v.record.into(),
             body: v.body.map(Into::into),
             content: match v.content {
                 aster_ui::BodyContent::Loading => ChatBodyContent::Loading,
                 aster_ui::BodyContent::Unavailable(value) => ChatBodyContent::Unavailable {
-                    availability: value.into(),
+                    availability: value,
                 },
                 aster_ui::BodyContent::Preparing => ChatBodyContent::Preparing,
                 aster_ui::BodyContent::Page {
@@ -360,18 +318,19 @@ impl From<aster_ui::TurnViewState> for ChatTurnState {
                     entries,
                     next,
                 } => ChatBodyContent::Page {
-                    status: status.into(),
+                    status,
                     error,
                     entries: entries.into_iter().map(Into::into).collect(),
                     next: next.map(Into::into),
                 },
             },
-            error: v.error.map(Into::into),
+            error: v.error,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatCommandStatus = command::CommandStatus;
+#[uniffi::remote(Enum)]
 pub enum ChatCommandStatus {
     Queued,
     WaitingForInput,
@@ -386,25 +345,8 @@ pub enum ChatCommandStatus {
     Withdrawn,
     OutcomeUnknown,
 }
-impl From<command::CommandStatus> for ChatCommandStatus {
-    fn from(v: command::CommandStatus) -> Self {
-        match v {
-            command::CommandStatus::Queued => Self::Queued,
-            command::CommandStatus::WaitingForInput => Self::WaitingForInput,
-            command::CommandStatus::WaitingForProject => Self::WaitingForProject,
-            command::CommandStatus::Dispatching => Self::Dispatching,
-            command::CommandStatus::Running => Self::Running,
-            command::CommandStatus::WaitingForUser => Self::WaitingForUser,
-            command::CommandStatus::AwaitingResolution => Self::AwaitingResolution,
-            command::CommandStatus::Completed => Self::Completed,
-            command::CommandStatus::Cancelled => Self::Cancelled,
-            command::CommandStatus::Failed => Self::Failed,
-            command::CommandStatus::Withdrawn => Self::Withdrawn,
-            command::CommandStatus::OutcomeUnknown => Self::OutcomeUnknown,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatCommandFailure = command::CommandFailure;
+#[uniffi::remote(Enum)]
 pub enum ChatCommandFailure {
     InvalidInput,
     InvalidProject,
@@ -415,21 +357,6 @@ pub enum ChatCommandFailure {
     ProcessLost,
     Publication,
     Storage,
-}
-impl From<command::CommandFailure> for ChatCommandFailure {
-    fn from(v: command::CommandFailure) -> Self {
-        match v {
-            command::CommandFailure::InvalidInput => Self::InvalidInput,
-            command::CommandFailure::InvalidProject => Self::InvalidProject,
-            command::CommandFailure::UnknownTask => Self::UnknownTask,
-            command::CommandFailure::StaleControl => Self::StaleControl,
-            command::CommandFailure::NotSent => Self::NotSent,
-            command::CommandFailure::Rejected => Self::Rejected,
-            command::CommandFailure::ProcessLost => Self::ProcessLost,
-            command::CommandFailure::Publication => Self::Publication,
-            command::CommandFailure::Storage => Self::Storage,
-        }
-    }
 }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatReceipt {
@@ -453,8 +380,8 @@ impl From<command::CommandReceipt> for ChatReceipt {
             conversation_id: v.conversation_id,
             accepted_sequence: v.accepted_sequence,
             revision: v.revision,
-            status: v.status.into(),
-            failure: v.failure.map(Into::into),
+            status: v.status,
+            failure: v.failure,
             thread_id: v.thread_id,
             turn_id: v.turn_id,
             generation: v.generation.map(|v| v.to_string()),
@@ -467,6 +394,15 @@ pub struct ChatReceiptPage {
     pub entries: Vec<ChatReceipt>,
     pub through: u64,
     pub has_more: bool,
+}
+impl From<command::CommandPage> for ChatReceiptPage {
+    fn from(value: command::CommandPage) -> Self {
+        Self {
+            entries: value.entries.into_iter().map(Into::into).collect(),
+            through: value.through,
+            has_more: value.has_more,
+        }
+    }
 }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatRelayReceipt {
@@ -489,7 +425,8 @@ impl From<weft_core::relay::RelayReceipt> for ChatRelayReceipt {
         }
     }
 }
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatDeliveryPhase = aster_ui::DeliveryPhase;
+#[uniffi::remote(Enum)]
 pub enum ChatDeliveryPhase {
     Prepared,
     Submitting,
@@ -498,7 +435,8 @@ pub enum ChatDeliveryPhase {
     OutcomeUnknown,
     Failed,
 }
-#[derive(Clone, Copy, Debug, uniffi::Enum)]
+pub type ChatWithdrawalState = aster_ui::WithdrawalState;
+#[uniffi::remote(Enum)]
 pub enum ChatWithdrawalState {
     NotRequested,
     AwaitingOwner,
@@ -530,24 +468,12 @@ impl From<aster_ui::CommandViewState> for ChatCommandState {
             command_id: v.command_id,
             digest: v.digest,
             conversation_id: v.conversation_id,
-            phase: match v.phase {
-                aster_ui::DeliveryPhase::Prepared => ChatDeliveryPhase::Prepared,
-                aster_ui::DeliveryPhase::Submitting => ChatDeliveryPhase::Submitting,
-                aster_ui::DeliveryPhase::RelayAccepted => ChatDeliveryPhase::RelayAccepted,
-                aster_ui::DeliveryPhase::OwnerObserved => ChatDeliveryPhase::OwnerObserved,
-                aster_ui::DeliveryPhase::OutcomeUnknown => ChatDeliveryPhase::OutcomeUnknown,
-                aster_ui::DeliveryPhase::Failed => ChatDeliveryPhase::Failed,
-            },
+            phase: v.phase,
             owner: v.owner.map(Into::into),
             relay: v.relay.map(Into::into),
-            withdrawal: match v.withdrawal {
-                aster_ui::WithdrawalState::NotRequested => ChatWithdrawalState::NotRequested,
-                aster_ui::WithdrawalState::AwaitingOwner => ChatWithdrawalState::AwaitingOwner,
-                aster_ui::WithdrawalState::Withdrawn => ChatWithdrawalState::Withdrawn,
-                aster_ui::WithdrawalState::TooLate => ChatWithdrawalState::TooLate,
-            },
-            error: v.error.map(Into::into),
-            observation_error: v.observation_error.map(Into::into),
+            withdrawal: v.withdrawal,
+            error: v.error,
+            observation_error: v.observation_error,
             closed: v.closed,
         }
     }
@@ -562,4 +488,13 @@ pub struct ChatExecutionChange {
     pub revision: u64,
     pub closed: bool,
     pub failure: Option<DocumentErrorInfo>,
+}
+impl From<aster_client::execution::ExecutionState> for ChatExecutionChange {
+    fn from(value: aster_client::execution::ExecutionState) -> Self {
+        Self {
+            revision: value.revision,
+            closed: value.closed,
+            failure: value.failure.map(Into::into),
+        }
+    }
 }

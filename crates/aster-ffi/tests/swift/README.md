@@ -3,13 +3,17 @@
 `Sources/ConversationSmoke` imports the official generated `AsterFfiApple` package.
 It contains no handwritten binding declarations or alternate business RPC. The
 native fixture mounts the production Weft router and `ExecutionService` around a
-real SQLite execution owner owner, while reusing execution owner's synthetic protocol subprocess. This is
+real SQLite execution owner, using a synthetic protocol subprocess. This is
 an ABI/typed-consumer contract, not an installed-model or Apple UI/IME test.
 
 The consumer creates a task, sends immutable input, repeats the same command,
 reads one-entry metadata pages, checks the typed membership/cause identities and
-SQL-filtered conversation page, then reads a typed assistant entry/body and closes
-streams, readers and actions. The runner signals the fixture to drain/reap before
+SQL-filtered conversation page, then reads a typed assistant entry/body. It closes
+one stream from a cancelled waiter and checks that a direct reader close still
+reports cancellation. Independent close calls drain the reader. The surviving
+stream receives the final closed snapshot before EOF, and a later page request
+throws `AsterError.Failure` with code `Closed` and a correlation ID.
+The runner signals the fixture to drain/reap before
 its temporary database/project are removed. Failure exits nonzero and leaves
 only synthetic evidence. Existing Apple document app product files are not changed.
 

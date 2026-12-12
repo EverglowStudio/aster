@@ -72,7 +72,10 @@ The committed lockfile pins the standalone dependency graph. Run:
 ```sh
 cargo test --locked
 cargo check --locked --target wasm32-unknown-unknown
+python3 tools/node-smoke.py --offline
 ```
+
+The Node smoke builds the resolved generator and N-API host, checks their Cargo sources, and reopens a temporary SQLite library. The managed package exports business calls from `src/ffi/node/index.js` and session cleanup from `src/ffi/node/platform.js`. Await the Rust close methods before calling `releaseReference`. A closed action still exposes its terminal snapshot, and new calls report `AsterError.Failure` with code `Closed` until the reference is released. The smoke also checks independent stream cancellation and the final snapshot before EOF.
 
 Cargo configuration limits builds to two jobs, disables incremental compilation, and fetches Git dependencies through the Git CLI. Set `CARGO_TARGET_DIR` externally when reusing a build cache. Serialize builds that share it, and keep compilation separate from performance sampling.
 

@@ -10,16 +10,30 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from apple_sources import ROOT, build_generator, owned_target, sources  # noqa: E402
+from apple_sources import (ROOT, build_generator, check_uniffi, digest,  # noqa: E402
+                           metadata, output, owned_target, sources, unique)
 
 
-def run(argv: list[str], *, cwd: Path = ROOT, env: dict[str, str]) -> str:
-    result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True)
+def run(argv: list[str], *, env: dict[str, str], timeout: int | None = None) -> str:
+    result = subprocess.run(argv, cwd=ROOT, env=env, text=True, capture_output=True, timeout=timeout)
     if result.returncode != 0:
         sys.stderr.write(result.stdout)
         sys.stderr.write(result.stderr)
         raise RuntimeError(f"command failed ({result.returncode}): {' '.join(argv)}")
     return result.stdout
+
+
+def check_host(package_dir: Path, origin: dict, offline: bool) -> dict:
+    manifest = package_dir / "native/hosts/napi/Cargo.toml"
+    host = metadata(manifest, offline, platform=output(["rustc", "--print", "host-tuple"]))
+    if Path(unique(host, "aster-ffi")["manifest_path"]).resolve() != ROOT / "crates/aster-ffi/Cargo.toml":
+        raise RuntimeError("generated host does not use this Aster checkout")
+    check_uniffi(host, Path(origin["uniffi"]["root"]), origin["platform_source"])
+    for name in ("napi", "napi-derive", "napi-build", "napi-uniffi-engine"):
+        if unique(host, name)["source"] != origin["napi_source"]:
+            raise RuntimeError(f"{name} source differs from the generator's N-API engine")
+    return {"manifest_sha256": digest(manifest), "lock_sha256": digest(manifest.with_name("Cargo.lock")),
+            "napi_source": origin["napi_source"], "uniffi_revision": origin["uniffi"]["revision"]}
 
 
 def main() -> int:
@@ -47,6 +61,7 @@ def main() -> int:
         env["CARGO_NET_OFFLINE"] = "true"
 
     generator = build_generator(origin, env)
+    generator_sha256 = digest(generator)
     run(
         [
             str(generator),
@@ -68,14 +83,16 @@ def main() -> int:
         env=env,
     )
 
-    entry = package_dir / "src/index.node.js"
-    if not entry.is_file():
-        raise RuntimeError(f"missing generated Node binding entry: {entry}")
-
-    stdout = run(["node", str(ROOT / "tools/node-smoke.mjs"), str(entry)], env=env)
+    entry = package_dir / "src/ffi/node/index.js"
+    receipt = check_host(package_dir, origin, args.offline)
+    stdout = run(["node", str(ROOT / "tools/node-smoke.mjs"), str(entry)], env=env, timeout=60)
+    if origin != sources(args.offline) or digest(generator) != generator_sha256:
+        raise RuntimeError("binding inputs changed during the Node smoke")
     payload = json.loads(stdout.strip())
+    payload["host"] = receipt
     payload["binding_entry"] = str(entry)
     payload["generator"] = str(generator)
+    payload["generator_sha256"] = generator_sha256
     payload["platform_revision"] = origin["platform"]["revision"]
     print(json.dumps(payload, ensure_ascii=False))
     return 0
@@ -84,6 +101,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, RuntimeError, json.JSONDecodeError) as error:
+    except (OSError, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(1)

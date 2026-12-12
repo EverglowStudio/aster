@@ -202,13 +202,7 @@ impl AsterConversations {
         })
     }
     pub fn changes(&self) -> BoxStream<'static, Result<ChatCatalogChange, AsterError>> {
-        Box::pin(self.ui.changes().map(|v| {
-            v.map(|v| ChatCatalogChange {
-                epoch: v.epoch,
-                change_head: v.change_head,
-            })
-            .map_err(Into::into)
-        }))
+        Box::pin(self.ui.changes().map(|value| value.map_err(Into::into)))
     }
     pub async fn open_turn(
         &self,
@@ -518,12 +512,7 @@ impl AsterConversationActions {
         }))
     }
     pub async fn receipts(&self, after: u64, limit: u32) -> Result<ChatReceiptPage, AsterError> {
-        let page = self.inner.receipts(after, limit).await?;
-        Ok(ChatReceiptPage {
-            entries: page.entries.into_iter().map(Into::into).collect(),
-            through: page.through,
-            has_more: page.has_more,
-        })
+        Ok(self.inner.receipts(after, limit).await?.into())
     }
     pub async fn requests(&self) -> Result<Vec<ChatPendingRequest>, AsterError> {
         Ok(self
@@ -535,14 +524,11 @@ impl AsterConversationActions {
             .collect())
     }
     pub fn changes(&self) -> BoxStream<'static, Result<ChatExecutionChange, AsterError>> {
-        Box::pin(self.inner.changes().map(|v| {
-            v.map(|v| ChatExecutionChange {
-                revision: v.revision,
-                closed: v.closed,
-                failure: v.failure.map(|v| aster_ui::UiError::from(v).into()),
-            })
-            .map_err(Into::into)
-        }))
+        Box::pin(
+            self.inner
+                .changes()
+                .map(|value| value.map(Into::into).map_err(Into::into)),
+        )
     }
     pub async fn reconcile(&self, conversation_id: String) -> Result<(), AsterError> {
         self.inner
@@ -575,17 +561,7 @@ impl AsterPreparedCommand {
         Ok(self.inner.submit_relay().await?.into())
     }
     pub async fn withdraw(&self) -> Result<ChatWithdrawal, AsterError> {
-        use aster_client::execution::command::Withdrawal;
-        Ok(match self.inner.withdraw().await? {
-            Withdrawal::Withdrawn(receipt) => ChatWithdrawal {
-                too_late: false,
-                receipt: receipt.into(),
-            },
-            Withdrawal::TooLate(receipt) => ChatWithdrawal {
-                too_late: true,
-                receipt: receipt.into(),
-            },
-        })
+        Ok(self.inner.withdraw().await?.into())
     }
     pub async fn withdraw_relay(&self) -> Result<ChatRelayReceipt, AsterError> {
         Ok(self.inner.withdraw_relay().await?.into())

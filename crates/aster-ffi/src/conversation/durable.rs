@@ -63,12 +63,7 @@ impl AsterDurableConversationActions {
     /// Unix owner receipts, including commands from other clients. This cursor
     /// is independent of the local outbox; mobile retains its existing outbox API.
     pub async fn receipts(&self, after: u64, limit: u32) -> Result<ChatReceiptPage, AsterError> {
-        let page = self.daemon_actions()?.receipts(after, limit).await?;
-        Ok(ChatReceiptPage {
-            entries: page.entries.into_iter().map(Into::into).collect(),
-            through: page.through,
-            has_more: page.has_more,
-        })
+        Ok(self.daemon_actions()?.receipts(after, limit).await?.into())
     }
     /// Explicit Unix owner readback of its original thread. Unknown is never resent.
     pub async fn reconcile(&self, conversation_id: String) -> Result<(), AsterError> {

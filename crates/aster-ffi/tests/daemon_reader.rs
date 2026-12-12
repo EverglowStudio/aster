@@ -271,13 +271,7 @@ async fn exercise(root: &Path, owned: &mut Owned) -> Result<()> {
         original.text.as_deref() == Some(text.as_str()),
         "publisher body differs",
     )?;
-    let version: Vec<DocumentPeerVersion> = original
-        .state
-        .applied_version
-        .iter()
-        .cloned()
-        .map(Into::into)
-        .collect();
+    let version = &original.state.applied_version;
     // A real ordinary document is replicated only as organization data; it is a negative source case.
     let ordinary = aster_core::create_document(
         direct.clone(),
@@ -476,7 +470,7 @@ async fn exercise(root: &Path, owned: &mut Owned) -> Result<()> {
 
     // Only the FFI open performs the successful SelectBody; no manifests/body pages are copied by this test.
     let reader = owned.reader(library.clone(), &source.item_id).await?;
-    readable(&reader, &text, &version).await?;
+    readable(&reader, &text, version).await?;
     let received = client.item_body_get(key.clone()).await?;
     check(
         received.text == original.text
@@ -522,7 +516,7 @@ async fn exercise(root: &Path, owned: &mut Owned) -> Result<()> {
         "reader acquired a filesystem source",
     )?;
     let reader = owned.reader(control.library(), &source.item_id).await?;
-    readable(&reader, &text, &version).await
+    readable(&reader, &text, version).await
 }
 
 #[tokio::test]

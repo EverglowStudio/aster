@@ -126,7 +126,7 @@ impl AsterLocalStore {
         .await?;
         Ok(CreatedDocument {
             identity: created.key.into(),
-            receipt: created.receipt.into(),
+            receipt: created.receipt,
         })
     }
 
@@ -184,14 +184,9 @@ impl AsterDocumentSession {
     ) -> Result<DocumentReceipt, AsterError> {
         Ok(self
             .inner
-            .save_title_expected(
-                command_id,
-                expected_version.into_iter().map(Into::into).collect(),
-                title,
-            )
+            .save_title_expected(command_id, expected_version, title)
             .await?
-            .receipt
-            .into())
+            .receipt)
     }
 
     pub async fn save_body(
@@ -202,14 +197,9 @@ impl AsterDocumentSession {
     ) -> Result<DocumentReceipt, AsterError> {
         Ok(self
             .inner
-            .save_body_expected(
-                command_id,
-                expected_version.into_iter().map(Into::into).collect(),
-                text,
-            )
+            .save_body_expected(command_id, expected_version, text)
             .await?
-            .receipt
-            .into())
+            .receipt)
     }
 
     pub async fn close(&self) -> Result<(), AsterError> {

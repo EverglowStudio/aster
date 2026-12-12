@@ -17,8 +17,10 @@ def output(argv: list[str], cwd: Path = ROOT, *, env=None) -> str:
     return result.stdout.strip()
 
 
-def metadata(manifest: Path, offline: bool) -> dict:
+def metadata(manifest: Path, offline: bool, *, platform: str | None = None) -> dict:
     argv = ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", str(manifest)]
+    if platform:
+        argv.extend(["--filter-platform", platform])
     if offline:
         argv.append("--offline")
     return json.loads(output(argv))
@@ -78,6 +80,16 @@ def unique(data: dict, name: str) -> dict:
     return matches[0]
 
 
+def check_uniffi(data: dict, fork: Path, source: str | None, *extra: str) -> None:
+    names = {"uniffi", "uniffi_core", "uniffi_macros", "uniffi_pipeline", *extra}
+    names.update(p["name"] for p in data["packages"] if p["name"].startswith("uniffi_"))
+    for name in sorted(names):
+        package = unique(data, name)
+        if (Path(package["manifest_path"]).resolve() != fork / name / "Cargo.toml"
+                or package["source"] != source):
+            raise RuntimeError(f"{name} 未使用实际 Weft 的 UniFFI 源码")
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -121,14 +133,9 @@ def sources(offline: bool = False) -> dict:
     gitlink = output(["git", "ls-tree", "HEAD", "--", "uniffi-rs"], root).split()
     if len(gitlink) != 4 or gitlink[:2] != ["160000", "commit"]:
         raise RuntimeError("实际 Weft 来源缺少 UniFFI gitlink")
-    if source is not None and fork_git["revision"] != gitlink[2]:
-        raise RuntimeError("固定 Weft 的 UniFFI checkout 与 gitlink 不符")
-    runtime_names = ("uniffi", "uniffi_core", "uniffi_macros", "uniffi_pipeline")
-    for name in runtime_names:
-        package = unique(data, name)
-        if (Path(package["manifest_path"]).resolve() != fork / name / "Cargo.toml"
-                or package["source"] != source):
-            raise RuntimeError(f"{name} 未使用实际 Weft 的 UniFFI 源码")
+    if fork_git["revision"] != gitlink[2]:
+        raise RuntimeError("实际 Weft 的 UniFFI checkout 与 gitlink 不符")
+    check_uniffi(data, fork, source)
 
     manifest = root / "tools/weft-bindgen/Cargo.toml"
     generator = metadata(manifest, offline)
@@ -136,11 +143,8 @@ def sources(offline: bool = False) -> dict:
     if (Path(tool["manifest_path"]).resolve() != manifest or tool["source"] is not None
             or generator["workspace_members"] != [tool["id"]]):
         raise RuntimeError("生成器必须来自实际 Weft 的独立工具 workspace")
-    for name in (*runtime_names, "uniffi_bindgen", "uniffi_bindgen_javascript"):
-        package = unique(generator, name)
-        if (Path(package["manifest_path"]).resolve() != fork / name / "Cargo.toml"
-                or package["source"] is not None):
-            raise RuntimeError(f"生成器 {name} 与运行时源码不一致")
+    check_uniffi(generator, fork, None, "uniffi_bindgen", "uniffi_bindgen_javascript",
+                 "uniffi_js_facade", "uniffi_runtime_javascript")
     inputs = {
         name: digest(ROOT / name)
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")
@@ -171,6 +175,7 @@ def sources(offline: bool = False) -> dict:
         raise RuntimeError("固定 Weft 来源缺少 Apple Bonjour package；请先集成正式 pin")
     return {"aster": checkout(ROOT), "platform": platform_git, "platform_source": source,
             "uniffi": fork_git, "uniffi_gitlink": gitlink[2],
+            "napi_source": unique(generator, "napi-uniffi-engine")["source"],
             "generator_manifest": str(manifest), "generator_lock": digest(manifest.with_name("Cargo.lock")),
             "cargo_target_directory": data["target_directory"], "aster_inputs": inputs,
             "peer_discovery": {"root": str(discovery), "sha256": {

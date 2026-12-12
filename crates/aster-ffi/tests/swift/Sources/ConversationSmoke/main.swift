@@ -10,6 +10,43 @@ private struct Fixture: Decodable {
 private enum ContractError: Error { case missingFact(String) }
 
 @main struct ConversationSmoke {
+    static func checkReaderClose(_ reader: AsterTurnReader) async throws {
+        let remaining = reader.states()
+        var iterator = remaining.makeAsyncIterator()
+        guard let first = try await iterator.next(), first.phase != .closed else {
+            throw ContractError.missingFact("independent reader subscription")
+        }
+        // Stream cleanup is shared. An ordinary business call remains cancellable.
+        let retired = reader.states()
+        let waiter = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await retired.close()
+            do {
+                try await reader.close()
+                throw ContractError.missingFact("direct close cancellation")
+            } catch is CancellationError {}
+        }
+        try await waiter.value
+        try await retired.close()
+        async let firstClose: Void = reader.close()
+        async let secondClose: Void = reader.close()
+        _ = try await (firstClose, secondClose)
+        guard try await iterator.next()?.phase == .closed, try await iterator.next() == nil,
+              reader.current().phase == .closed else {
+            throw ContractError.missingFact("final reader snapshot before EOF")
+        }
+        try await remaining.close()
+        try await reader.close()
+        do {
+            _ = try await reader.page(cursor: nil, limit: 1)
+            throw ContractError.missingFact("closed reader admitted a page")
+        } catch let AsterError.Failure(code, _, errorId) {
+            guard code == "Closed", UUID(uuidString: errorId) != nil else {
+                throw ContractError.missingFact("typed closed reader error")
+            }
+        }
+    }
+
     static func completed(_ actions: AsterDurableConversationActions, id: String) async throws -> ChatOutboxEntry {
         let stream = actions.watch()
         defer { stream.cancel() }
@@ -86,10 +123,10 @@ private enum ContractError: Error { case missingFact(String) }
             }
             try await stream.close()
             guard sawText else { throw ContractError.missingFact("assistant body") }
-            try await reader.close()
+            try await checkReaderClose(reader)
             try await actions.close()
             try await view.close()
-            print("{\"typedConversation\":true,\"typedBody\":true,\"duplicateReceipt\":true,\"closed\":true}")
+            print("{\"typedConversation\":true,\"typedBody\":true,\"duplicateReceipt\":true,\"closed\":true,\"typedClosed\":true,\"terminalSnapshot\":true,\"isolatedCancellation\":true}")
         } catch {
             // Preserve both errors if cleanup itself fails.
             do { try await view.close() }

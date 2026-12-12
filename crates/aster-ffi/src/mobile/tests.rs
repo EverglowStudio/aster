@@ -73,8 +73,12 @@ async fn cache_failure_is_retained_after_runtime_client_route_and_owner_are_clos
     );
     // Repairing the filesystem does not erase the completed close's first failure.
     std::fs::remove_dir(&mobile.cache.path).unwrap();
-    assert_eq!(
-        mobile.close().await.unwrap_err().to_string(),
-        first.to_string()
-    );
+    let AsterError::Failure { error_id, .. } = first;
+    let AsterError::Failure {
+        code,
+        error_id: repeated_id,
+        ..
+    } = mobile.close().await.unwrap_err();
+    assert_eq!(code, "Unavailable");
+    assert_eq!(repeated_id, error_id);
 }

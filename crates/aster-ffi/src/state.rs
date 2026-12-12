@@ -16,46 +16,21 @@ impl From<core::ItemBodyKey> for DocumentIdentity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub type DocumentPeerVersion = core::ItemPeerVersion;
+#[uniffi::remote(Record)]
 pub struct DocumentPeerVersion {
     pub peer_id: u64,
     pub counter: u32,
 }
-impl From<core::ItemPeerVersion> for DocumentPeerVersion {
-    fn from(value: core::ItemPeerVersion) -> Self {
-        Self {
-            peer_id: value.peer_id,
-            counter: value.counter,
-        }
-    }
-}
-impl From<DocumentPeerVersion> for core::ItemPeerVersion {
-    fn from(value: DocumentPeerVersion) -> Self {
-        Self {
-            peer_id: value.peer_id,
-            counter: value.counter,
-        }
-    }
-}
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub type DocumentReceipt = core::ItemBatchReceipt;
+#[uniffi::remote(Record)]
 pub struct DocumentReceipt {
     pub durable: bool,
     pub applied: bool,
     pub duplicate: bool,
     pub batch_id: String,
     pub sequence: u64,
-}
-impl From<core::ItemBatchReceipt> for DocumentReceipt {
-    fn from(value: core::ItemBatchReceipt) -> Self {
-        Self {
-            durable: value.durable,
-            applied: value.applied,
-            duplicate: value.duplicate,
-            batch_id: value.batch_id,
-            sequence: value.sequence,
-        }
-    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -64,21 +39,15 @@ pub struct CreatedDocument {
     pub receipt: DocumentReceipt,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+pub type DocumentErrorInfo = core::UiError;
+#[uniffi::remote(Record)]
 pub struct DocumentErrorInfo {
     pub code: String,
     pub message: String,
 }
-impl From<core::UiError> for DocumentErrorInfo {
-    fn from(value: core::UiError) -> Self {
-        Self {
-            code: value.code,
-            message: value.message,
-        }
-    }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub type DocumentPhase = core::UiPhase;
+#[uniffi::remote(Enum)]
 pub enum DocumentPhase {
     Connecting,
     Ready,
@@ -87,14 +56,16 @@ pub enum DocumentPhase {
     Closed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub type DocumentBodyAvailability = core::ItemBodyAvailability;
+#[uniffi::remote(Enum)]
 pub enum DocumentBodyAvailability {
     NotLoaded,
     AwaitingInitialization,
     Ready,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub type DocumentSaveOutcome = core::ItemDocumentUiOutcome;
+#[uniffi::remote(Enum)]
 pub enum DocumentSaveOutcome {
     Idle,
     Acknowledged,
@@ -134,18 +105,10 @@ impl From<core::ItemDocumentSaveState> for DocumentSaveState {
         Self {
             pending: value.pending,
             command_id: value.last_command_id,
-            expected_version: value
-                .last_expected_version
-                .map(|v| v.into_iter().map(Into::into).collect()),
-            outcome: match value.outcome {
-                core::ItemDocumentUiOutcome::Idle => DocumentSaveOutcome::Idle,
-                core::ItemDocumentUiOutcome::Acknowledged => DocumentSaveOutcome::Acknowledged,
-                core::ItemDocumentUiOutcome::Conflict => DocumentSaveOutcome::Conflict,
-                core::ItemDocumentUiOutcome::Failure => DocumentSaveOutcome::Failure,
-                core::ItemDocumentUiOutcome::OutcomeUnknown => DocumentSaveOutcome::OutcomeUnknown,
-            },
-            receipt: value.last_ack.map(Into::into),
-            error: value.error.map(Into::into),
+            expected_version: value.last_expected_version,
+            outcome: value.outcome,
+            receipt: value.last_ack,
+            error: value.error,
         }
     }
 }
@@ -166,44 +129,22 @@ impl From<core::ItemDocumentUiState> for DocumentState {
         Self {
             sequence: value.sequence,
             identity: value.key.into(),
-            phase: match value.phase {
-                core::UiPhase::Connecting => DocumentPhase::Connecting,
-                core::UiPhase::Ready => DocumentPhase::Ready,
-                core::UiPhase::Reconnecting => DocumentPhase::Reconnecting,
-                core::UiPhase::Disconnected => DocumentPhase::Disconnected,
-                core::UiPhase::Closed => DocumentPhase::Closed,
-            },
+            phase: value.phase,
             metadata: value.metadata.map(|metadata| DocumentMetadata {
                 title: metadata.item.summary.title,
                 alive: metadata.item.summary.alive,
                 body_ref: metadata.item.body_ref,
-                version: metadata
-                    .state
-                    .applied_version
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
+                version: metadata.state.applied_version,
             }),
             body: value.body.map(|body| DocumentBody {
-                availability: match body.state.availability {
-                    core::ItemBodyAvailability::NotLoaded => DocumentBodyAvailability::NotLoaded,
-                    core::ItemBodyAvailability::AwaitingInitialization => {
-                        DocumentBodyAvailability::AwaitingInitialization
-                    }
-                    core::ItemBodyAvailability::Ready => DocumentBodyAvailability::Ready,
-                },
+                availability: body.state.availability,
                 text: body.text,
                 selected: body.state.selected,
-                version: body
-                    .state
-                    .applied_version
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
+                version: body.state.applied_version,
             }),
             title_save: value.title_save.into(),
             body_save: value.body_save.into(),
-            error: value.error.map(Into::into),
+            error: value.error,
         }
     }
 }

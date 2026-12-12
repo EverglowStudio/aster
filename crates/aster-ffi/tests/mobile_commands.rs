@@ -30,17 +30,27 @@ fn configuration(root: &Path) -> String {
 
 async fn prepared(actions: &AsterDurableConversationActions, id: &str) -> ChatOutboxEntry {
     tokio::time::timeout(WAIT, async {
-        loop {
+        let mut states = actions.watch();
+        while let Some(state) = states.next().await {
+            let state = state.unwrap();
+            assert!(state.failure.is_none() && !state.closed);
             let entry = actions.query(id.into()).await.unwrap().unwrap();
             if entry.payload == ChatPayloadAvailability::Retained {
                 return entry;
             }
-            assert!(actions.snapshot().failure.is_none());
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        panic!("command observation ended before local preparation finished");
     })
     .await
     .expect("local preparation did not finish")
+}
+
+fn assert_closed<T>(result: Result<T, AsterError>) {
+    let Err(AsterError::Failure { code, error_id, .. }) = result else {
+        panic!("the closed view accepted a new operation");
+    };
+    assert_eq!(code, "Closed");
+    assert_eq!(error_id.len(), 36);
 }
 
 fn assert_local(entry: &ChatOutboxEntry) {
@@ -144,8 +154,8 @@ async fn offline_preparing_is_durable_and_reopens_without_inventing_remote_recei
     library.close().await.unwrap();
     assert!(actions.snapshot().closed);
     assert!(actions.snapshot().live.is_none());
-    assert!(library.conversations().is_err());
-    assert!(actions.refresh().is_err());
+    assert_closed(library.conversations());
+    assert_closed(actions.refresh());
 
     let reopened = AsterLibrary::open_mobile(database, WORKSPACE.into(), config)
         .await
@@ -188,18 +198,19 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     let other = sibling.durable_commands().await.unwrap();
     let mut states = actions.watch();
     assert!(!states.next().await.unwrap().unwrap().closed);
-    actions.close().await.unwrap();
+    let (a, b) = tokio::join!(actions.close(), actions.close());
+    a.unwrap();
+    b.unwrap();
     let closed = states.next().await.unwrap().unwrap();
     assert!(closed.closed && closed.live.is_none());
     assert!(states.next().await.is_none());
     let mut after_close = actions.watch();
     assert!(after_close.next().await.unwrap().unwrap().closed);
     assert!(after_close.next().await.is_none());
-    assert!(
+    assert_closed(
         actions
             .create_task("rejected".into(), "Closed".into(), "project".into(), None)
-            .await
-            .is_err()
+            .await,
     );
     assert!(other.query("rejected".into()).await.unwrap().is_none());
 
@@ -209,7 +220,9 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     first.close().await.unwrap();
     assert!(view_states.next().await.unwrap().unwrap().closed);
     assert!(view_states.next().await.is_none());
-    assert!(borrowed.refresh().is_err());
+    assert_closed(borrowed.refresh());
+    assert_closed(first.page(String::new(), 1).await);
+    first.close().await.unwrap();
     assert!(!other.snapshot().closed);
     let persisted = other
         .create_task(

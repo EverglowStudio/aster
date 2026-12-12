@@ -2,7 +2,8 @@
 use crate::*;
 use aster_client::{execution, outgoing};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub type ChatPayloadAvailability = outgoing::PayloadAvailability;
+#[uniffi::remote(Enum)]
 pub enum ChatPayloadAvailability {
     Preparing,
     Retained,
@@ -10,36 +11,14 @@ pub enum ChatPayloadAvailability {
     Released,
 }
 
-impl From<outgoing::PayloadAvailability> for ChatPayloadAvailability {
-    fn from(value: outgoing::PayloadAvailability) -> Self {
-        match value {
-            outgoing::PayloadAvailability::Preparing => Self::Preparing,
-            outgoing::PayloadAvailability::Retained => Self::Retained,
-            outgoing::PayloadAvailability::NotRetained => Self::NotRetained,
-            outgoing::PayloadAvailability::Released => Self::Released,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub type ChatOutboxDelivery = outgoing::DeliveryState;
+#[uniffi::remote(Enum)]
 pub enum ChatOutboxDelivery {
     Pending,
     Attempted,
     InputNotReady,
     Uncertain,
     Failed,
-}
-
-impl From<outgoing::DeliveryState> for ChatOutboxDelivery {
-    fn from(value: outgoing::DeliveryState) -> Self {
-        match value {
-            outgoing::DeliveryState::Pending => Self::Pending,
-            outgoing::DeliveryState::Attempted => Self::Attempted,
-            outgoing::DeliveryState::InputNotReady => Self::InputNotReady,
-            outgoing::DeliveryState::Uncertain => Self::Uncertain,
-            outgoing::DeliveryState::Failed => Self::Failed,
-        }
-    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -70,15 +49,13 @@ impl From<outgoing::OutboxEntry> for ChatOutboxEntry {
             conversation_id: value.conversation_id,
             sequence: value.sequence,
             revision: value.revision,
-            delivery: value.delivery.into(),
-            payload: value.payload.into(),
+            delivery: value.delivery,
+            payload: value.payload,
             withdraw_requested: value.withdraw_requested,
             owner: value.owner.map(Into::into),
             relay: value.relay.map(Into::into),
             withdrawal: value.withdrawal.map(Into::into),
-            error: value
-                .error
-                .map(|error| aster_ui::UiError::from(error).into()),
+            error: value.error.map(Into::into),
         }
     }
 }
@@ -128,14 +105,7 @@ impl From<execution::ExecutionObservation> for ChatExecutionObservation {
         Self {
             incarnation_revision: value.incarnation_revision,
             generation: value.generation.to_string(),
-            state: ChatExecutionChange {
-                revision: value.state.revision,
-                closed: value.state.closed,
-                failure: value
-                    .state
-                    .failure
-                    .map(|error| aster_ui::UiError::from(error).into()),
-            },
+            state: value.state.into(),
             requests: value.requests.into_iter().map(Into::into).collect(),
         }
     }
@@ -217,9 +187,9 @@ impl From<aster_ui::RuntimeSnapshot> for ChatCommandRuntimeSnapshot {
                     service_generation: None,
                     error: value
                         .observation_error
-                        .clone()
-                        .or(value.failure.clone())
-                        .map(Into::into),
+                        .as_ref()
+                        .or(value.failure.as_ref())
+                        .cloned(),
                     candidates: 0,
                     attempt_in_flight: false,
                 }),
@@ -227,8 +197,8 @@ impl From<aster_ui::RuntimeSnapshot> for ChatCommandRuntimeSnapshot {
                 route_generation: live.route_generation,
                 observation: live.observation.into(),
             }),
-            observation_error: value.observation_error.map(Into::into),
-            failure: value.failure.map(Into::into),
+            observation_error: value.observation_error,
+            failure: value.failure,
             closed: value.closed,
         }
     }
