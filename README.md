@@ -88,3 +88,9 @@ cargo build --release --locked -p aster-host --bin aster-daemon
 The unoptimized development/test profile is a different performance condition. Request and shutdown deadlines remain enforced in both profiles; a release result does not retroactively validate a failed development run. See the [host configuration](crates/aster-host/README.md) for explicit initialization, execution paths and authentication provisioning.
 
 Use the component READMEs for focused test and host setup commands. Keep public documentation and code comments in English, use English Conventional Commits and linear history, and preserve the exact Weft dependency revision. Shared interface or generator changes require rebuilding the affected bindings and checking their actual consumers.
+
+## License
+
+Aster's original source is available under the [MIT License](LICENSE).
+The [Codex adapter](crates/aster-codex/README.md) runs a separately installed
+Codex executable. External tools and dependencies retain their own licenses.
