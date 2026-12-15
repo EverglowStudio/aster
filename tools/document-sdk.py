@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and run the Aster document SDK in Chromium, Electron or an ARM64 emulator."""
+"""Build and run the Aster document SDK in Chromium, Electron or an ARM64 mobile simulator."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from apple_sources import (ROOT, build_generator, check_uniffi, digest, metadata
                            output, owned_target, runtime_sources, rust_sources, unique)
 
 MANIFEST = ROOT / "crates/aster-ffi/Cargo.toml"
+MOBILE_EXAMPLES = {"ios": "Session.swift", "android": "Session.kt", "harmony": "Session.ets"}
 
 
 def document_library(env: dict[str, str]) -> Path:
@@ -65,12 +66,12 @@ def build_package(host: str, generator: Path, origin: dict, env: dict[str, str],
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host", choices=["web", "electron", "android", "harmony"])
-    parser.add_argument("--device", help="Serial or loopback address of a running ARM64 emulator")
+    parser.add_argument("host", choices=["web", "electron", *MOBILE_EXAMPLES])
+    parser.add_argument("--device", help="Booted iOS simulator UDID, Android serial or HarmonyOS loopback address")
     parser.add_argument("--offline", action="store_true", help="Use cached Cargo dependencies")
     args = parser.parse_args()
-    if bool(args.device) != (args.host in {"android", "harmony"}):
-        parser.error("--device is required for Android and HarmonyOS only")
+    if bool(args.device) != (args.host in MOBILE_EXAMPLES):
+        parser.error("--device is required for iOS, Android and HarmonyOS only")
     if args.host == "electron" and not os.environ.get("ASTER_ELECTRON"):
         parser.error("Set ASTER_ELECTRON to the Electron executable")
     origin = rust_sources(args.offline)
@@ -86,20 +87,19 @@ def main() -> None:
     generator = build_generator(origin, env, ohos=args.host == "harmony")
     generator_hash = digest(generator)
     mobile = Path(origin["uniffi"]["root"]) / "tools/mobile"
-    if args.host == "android":
-        command = [sys.executable, "-B", str(mobile / "build.py"), "android",
-                   "--device", args.device, "--generator", str(generator),
-                   "--manifest-path", str(MANIFEST), "--features", "local-documents",
-                   "--no-default-features", "--example", "examples/documents/Session.kt"]
+    if args.host in {"ios", "android"}:
+        command = [sys.executable, "-B", str(mobile / "build.py"), args.host,
+                   "--generator", str(generator), "--manifest-path", str(MANIFEST),
+                   "--features", "local-documents", "--no-default-features"]
     else:
         directory = build_package(args.host, generator, origin, env, args.offline)
         if args.host == "harmony":
             archive = directory / "sdk/artifacts/harmony/aster-documents.har"
-            command = [sys.executable, "-B", str(mobile / "run.py"), "harmony",
-                       "--device", args.device, "--library", str(archive),
-                       "--example", "examples/documents/Session.ets"]
+            command = [sys.executable, "-B", str(mobile / "run.py"), args.host, "--library", str(archive)]
         else:
             command = ["node", "examples/documents/run.mjs", args.host, str(directory)]
+    if args.device:
+        command.extend(["--device", args.device, "--example", f"examples/documents/{MOBILE_EXAMPLES[args.host]}"])
     result = json.loads(output(command, env=env))
     if args.device:
         result["host"] = result.pop("platform")

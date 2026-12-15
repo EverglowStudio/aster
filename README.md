@@ -60,7 +60,8 @@ The crate re-exports the shared Item body, metadata, version and receipt types, 
 ## Standalone document SDK examples
 
 The [Web and Electron](examples/documents/session.mjs),
-[Android](examples/documents/Session.kt) and [HarmonyOS](examples/documents/Session.ets)
+[iOS](examples/documents/Session.swift), [Android](examples/documents/Session.kt)
+and [HarmonyOS](examples/documents/Session.ets)
 examples use the same `aster-ffi` API. Enable `local-documents` to export `AsterLocalStore.open`,
 `createDocument`, `openDocument` and the editable `AsterDocumentSession`.
 Pass a private SQLite URL and a workspace ID. Each session exposes `states()`,
@@ -95,10 +96,27 @@ preload in an isolated renderer with Node integration off. The launcher checks
 the rendered title and body across two process launches, then removes the
 temporary profile.
 
-Use a running, unlocked ARM64 emulator for either mobile example. Replace the
-sample device below with its serial from `adb devices` (Android 15) or local
-address from `hdc list targets` (HarmonyOS API 20+). Keep the app in the
-foreground so the launcher can read its report.
+Each mobile command installs a disposable app on the specified ARM64 simulator
+or emulator, reads its report and uninstalls it. The app closes and reopens
+the store in one process. The JSON report includes the first frame, save and
+external update, cancellation, reopen and drain checks, plus the library and
+generator hashes.
+
+**iOS** uses Swift 6 and the generated Swift bindings. On a Mac with Apple
+silicon, install Xcode and the Rust target `aarch64-apple-ios-sim`. Set
+`ASTER_SIMULATOR` to the UDID of a booted iOS 17+ simulator from
+`xcrun simctl list devices booted`. The example displays the result in SwiftUI
+and writes it to its own app container. Its local editor is separate from
+the [read-only Apple app](apps/apple/README.md).
+
+```sh
+python3 tools/document-sdk.py ios --device "$ASTER_SIMULATOR"
+```
+
+For Android and HarmonyOS, replace the sample device with its serial from
+`adb devices` (Android 15) or local address from `hdc list targets` (HarmonyOS
+API 20+). Keep the emulator unlocked and the app in the foreground so the
+launcher can verify its on-screen report.
 
 **Android** uses Kotlin and the generated JNA bindings. Install the Rust target
 `aarch64-linux-android`, Android SDK 35, build tools 35.0.0, command-line tools
@@ -122,11 +140,6 @@ SDK directories, bundled JDK and Node.js respectively. Put `ohpm`, `hvigorw`,
 ```sh
 python3 tools/document-sdk.py harmony --device 127.0.0.1:5555
 ```
-
-Both mobile commands build and install a disposable app, verify its on-screen report,
-then uninstall it. They close and reopen the store in one process. The JSON
-report includes the first frame, save and external update, cancellation,
-reopen and drain checks, plus the library and generator hashes.
 
 ## Dependencies and validation
 
