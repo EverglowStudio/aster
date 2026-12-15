@@ -27,7 +27,7 @@ final class DocumentModel: ObservableObject {
     private var discovery: PeerDiscoveryBridge?
     private var wantsOpen = false
     #if targetEnvironment(macCatalyst)
-    private var registrationDraft: (root: String, title: String, commandID: String)?
+    private let sourceDraft = AsterSourceDraft()
     #endif
 
     var hostError: String? { frame?.cleanupError?.message ?? nativeError ?? frame?.error?.message }
@@ -170,31 +170,20 @@ final class DocumentModel: ObservableObject {
             do {
                 let directory = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
                 let root = directory ? url : url.deletingLastPathComponent()
-                if registrationDraft?.root != root.path || registrationDraft?.title != root.lastPathComponent {
-                    registrationDraft = (root.path, root.lastPathComponent, makeUUIDv7().uuidString)
-                }
-                guard let draft = registrationDraft else { return }
-                let project = try await control.registerProject(commandId: draft.commandID,
-                    title: draft.title, root: draft.root)
-                registrationDraft = nil
-                _ = try await control.select(projectId: project.projectId,
+                _ = try await control.publish(draft: sourceDraft, title: root.lastPathComponent, root: root.path,
                     relativePath: directory ? "" : url.lastPathComponent, kind: directory ? .directory : .file)
-                // The daemon validates its own access and persists the selection.
                 nativeError = nil
-                selectProject(project)
-                refresh()
             } catch { nativeError = Self.describe(error) }
         }
     }
     #endif
 
     func deselect(_ selection: LibrarySelection) {
-        guard sourceCommand == nil, let control, canManageCurrentProject,
-              selection.projectId == project?.projectId else { return }
+        guard sourceCommand == nil, let control, canManageCurrentProject else { return }
         changingSources = true
         sourceCommand = Task {
             defer { changingSources = false; sourceCommand = nil }
-            do { try await control.deselect(selectionId: selection.id); nativeError = nil; refresh() }
+            do { try await control.stopPublishing(selectionId: selection.id); nativeError = nil }
             catch { nativeError = Self.describe(error) }
         }
     }

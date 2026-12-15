@@ -8,6 +8,8 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiMetric {
     ProjectPage,
+    SourceRegistered,
+    SourceSelected,
     DocumentLink,
     DocumentReconnecting,
     ConversationPage,

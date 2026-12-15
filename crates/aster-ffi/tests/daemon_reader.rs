@@ -539,3 +539,74 @@ async fn fresh_daemon_reader_selects_remote_publication_over_uds_and_reopens_off
         owned.cleanup
     );
 }
+
+#[tokio::test]
+async fn source_draft_and_deselection_use_only_the_current_local_workspace() -> Result<()> {
+    let directory = tempfile::Builder::new()
+        .prefix("draft-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let root = directory.path().canonicalize()?;
+    let files = root.join("published");
+    fs::create_dir(&files)?;
+    fs::write(files.join("example.txt"), "synthetic publication")?;
+    let config = configuration(&root, "draft");
+    Daemon::initialize(&config).await?;
+    let mut owned = Owned::default();
+    owned.daemons.push(Daemon::open(config.clone()).await?);
+    let result: Result<()> = async {
+        let control = owned.connect(&config).await?;
+        let workspace = control.library().workspace()?;
+        let mut states = workspace.states();
+        let project = control
+            .publish(
+                AsterSourceDraft::new(),
+                "Local project".into(),
+                need(files.to_str())?.into(),
+                "example.txt".into(),
+                LibrarySelectionKind::File,
+            )
+            .await?;
+        let selected = tokio::time::timeout(ROUTE, async {
+            loop {
+                let state = need(states.next().await)??;
+                if state.can_manage
+                    && state.project.as_ref() == Some(&project)
+                    && !state.sources.entries.is_empty()
+                    && let Some(active) = state.selections.iter().find(|s| s.selected)
+                {
+                    return Ok::<_, Box<dyn Error + Send + Sync>>(active.id.clone());
+                }
+            }
+        })
+        .await??;
+        workspace.select_project(None);
+        check(
+            control.stop_publishing(selected.clone()).await.is_err(),
+            "stale selection could stop publication",
+        )?;
+        check(
+            control.selections().await?.iter().any(|s| s.selected),
+            "stale selection changed the source",
+        )?;
+        workspace.select_project(Some(project.item_id));
+        tokio::time::timeout(ROUTE, async {
+            loop {
+                let state = need(states.next().await)??;
+                if state.can_manage && state.selections.iter().any(|s| s.selected) {
+                    return Ok::<_, Box<dyn Error + Send + Sync>>(());
+                }
+            }
+        })
+        .await??;
+        control.stop_publishing(selected).await?;
+        check(
+            control.selections().await?.iter().all(|s| !s.selected),
+            "explicit stop failed",
+        )
+    }
+    .await;
+    owned.close().await;
+    check(owned.cleanup.is_empty(), "daemon cleanup failed")?;
+    result
+}

@@ -37,8 +37,9 @@ Catalyst and iOS use the same async typed `durableCommands()` actions. Catalyst
 borrows its original Unix daemon connection; the daemon owns CommandRuntime and
 OutgoingStore. It commits preparation before the User Item write, then recovers
 with that original ID after interruption. Catalyst opens no replica or route.
-Swift holds drafts and an unconfirmed ID only; query/refresh never resends an
-Unknown result. Approval/input answers remain in the existing bounded Rust live
+Swift holds editable drafts. The Rust command panel retains the original command
+identity, admits submissions and projects the current receipt pages. A query or
+refresh never resends an Unknown result. Approval/input answers remain in the existing bounded Rust live
 window. Closing the view drains its calls without stopping daemon work.
 Catalyst also reads a separate bounded owner receipt page so mobile-originated
 turns retain full generation/thread/turn controls. Its explicit Reconcile action
@@ -53,7 +54,7 @@ Catalyst exposes separate **Choose a file…** and **Choose a folder…** action
 
 The picker delegate delivers at most one selection or cancellation and releases its callback. Updates keep the current callback without replacing the controller or changing its content types; dismantling removes the delegate and callback, and ignores late events. Both actions send the selected URL through the same source-control path; canceling either picker does not publish a source. For runtime diagnosis, the public `initForOpeningContentTypes:asCopy:` arguments must show `public.folder` and `false` for the folder action (`documentPickerMode` is open), and text types with `false` for the file action. Record the actual system panel's allowed types and directory-selection flag if selection is still disabled; a successful build or the initializer alone does not prove that a directory can be selected.
 
-The app holds the selected security-scoped URL only while sending a source selection. For a directory, it registers that directory as the project root and selects the empty relative path; for a file, it registers its parent and selects just the filename. Registration alone does not select the rest of the parent directory.
+The app holds the selected security-scoped URL only while sending a source selection. For a directory, it registers that directory as the project root and selects the empty relative path; for a file, it registers its parent and selects just the filename. Registration alone does not select the rest of the parent directory. An opaque Rust source draft reuses the original registration identity only for an explicit retry with the same daemon, workspace, title and root. Changing the visible project retires its stop-publishing controls.
 
 The daemon independently validates actual filesystem access and persists the selection. A picker grant is not passed across processes, and this app does not claim a bookmark grants daemon sandbox permissions. The development daemon runs with its configured user's actual access. Restart the **daemon**, then edit the same source while Catalyst is closed to verify persisted access and continued publication. Access denial is an error to correct at the daemon/source; the app does not silently copy files to a different path. Stop publishing retains originals and previously published history.
 

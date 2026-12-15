@@ -1,4 +1,5 @@
 //! Read-only product sessions and a separate, local-only source control capability.
+mod publication;
 mod workspace;
 use crate::{
     mobile::{CloseResult, LibraryClose, MobileRuntime, close_result, failure, route_error},
@@ -6,6 +7,7 @@ use crate::{
 };
 use aster_client::{DaemonClient, DocumentCatalog};
 use futures::{StreamExt, future, stream};
+pub use publication::*;
 use rust_runtime::BoxStream;
 use std::sync::{
     Arc, Mutex, Weak,
