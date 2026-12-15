@@ -13,6 +13,8 @@ command-runtime-cloud-contracts = ["aster-host/postgres"]
 aster-core = { path = "../aster-core" }
 aster-client = { path = "../aster-client" }
 aster-codex-protocol = { path = "../aster-codex-protocol" }
+rust-state.workspace = true
+rust-runtime.workspace = true
 weft-core.workspace = true
 weft-ui.workspace = true
 futures.workspace = true

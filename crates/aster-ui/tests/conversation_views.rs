@@ -356,6 +356,8 @@ async fn versioned_entry_pages_share_observation_and_release_all_active_leases_o
         panic!("missing first page")
     };
     assert_eq!(entries[0].entry_id, "entry-0");
+    assert!(ui.metrics.drain().events.is_empty());
+    ui.metrics.set_enabled(true);
     let page = reader.page(Some(cursor.clone()), 1).await.unwrap();
     let BodyContent::Page { entries, .. } = page.content else {
         unreachable!()
@@ -386,7 +388,22 @@ async fn versioned_entry_pages_share_observation_and_release_all_active_leases_o
         first.next().await.unwrap().sequence,
         second.next().await.unwrap().sequence
     );
+    // A rejected cursor and two observers add nothing to the single live metric.
+    assert_eq!(ui.metrics.drain().events, [aster_ui::UiMetric::TurnPage]);
     drop(first);
+    for _ in 0..67 {
+        reader.page(None, 1).await.unwrap();
+    }
+    let batch = ui.metrics.drain();
+    assert_eq!(batch.events, vec![aster_ui::UiMetric::TurnPage; 64]);
+    assert_eq!(batch.dropped, 3);
+    assert!(ui.metrics.drain().events.is_empty());
+    reader.page(None, 1).await.unwrap();
+    ui.metrics.set_enabled(false);
+    reader.page(None, 1).await.unwrap();
+    assert!(ui.metrics.drain().events.is_empty());
+    ui.metrics.set_enabled(true);
+    reader.page(None, 1).await.unwrap();
     let mut readers = vec![reader.clone()];
     for _ in 1..aster_ui::MAX_OPEN_TURNS {
         readers.push(
@@ -409,6 +426,7 @@ async fn versioned_entry_pages_share_observation_and_release_all_active_leases_o
     // The shared reader observation holds real Weft activity, even with two UI streams.
     assert!(owner.item_body_activity(activity_window.clone()).is_err());
     ui.close().await.unwrap();
+    assert!(ui.metrics.drain().events.is_empty());
     let entire_window = owner.item_body_activity(activity_window).unwrap();
     drop(entire_window);
     assert_eq!(reader.current().phase, UiPhase::Closed);

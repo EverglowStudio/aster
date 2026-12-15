@@ -11,6 +11,7 @@ pub struct ConversationUi {
     pub(crate) conversations: Conversations,
     pub(crate) stop: CancellationToken,
     pub(crate) parent: CancellationToken,
+    pub metrics: crate::UiMetrics,
     budget: Arc<Semaphore>,
     readers: Mutex<Vec<Weak<TurnReader>>>,
     closed: OnceLock<crate::Completion>,
@@ -26,6 +27,7 @@ impl ConversationUi {
             conversations,
             parent,
             stop: CancellationToken::new(),
+            metrics: crate::UiMetrics::new(),
             budget: Arc::new(Semaphore::new(MAX_OPEN_TURNS)),
             readers: Mutex::new(vec![]),
             closed: OnceLock::new(),
@@ -142,16 +144,7 @@ impl ConversationUi {
             .try_acquire_owned()
             .map_err(|_| UiError::new("ResourceExhausted", "active turn window is full"))?;
         let record = self.conversations.turn(&item_id).await.map_err(domain)?;
-        let reader = TurnReader::open(
-            self.client.clone(),
-            record,
-            select_body,
-            limit,
-            self.stop.clone(),
-            self.parent.clone(),
-            permit,
-        )
-        .await?;
+        let reader = TurnReader::open(self, record, select_body, limit, permit).await?;
         // Serialize registration with close; an in-flight open never escapes the closing view.
         let retained = {
             let mut readers = self.readers.lock().unwrap();
@@ -175,6 +168,7 @@ impl ConversationUi {
                 let readers = {
                     let mut readers = self.readers.lock().unwrap();
                     self.stop.cancel();
+                    self.metrics.set_enabled(false);
                     std::mem::take(&mut *readers)
                         .into_iter()
                         .filter_map(|v| v.upgrade())

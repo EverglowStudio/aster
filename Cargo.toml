@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+rust-state = { git = "https://github.com/EverglowStudio/rust-state.git", rev = "9583107116c928d88585c59775f2de285f2e8947", features = ["runtime"] }
 rust-runtime = { git = "https://github.com/EverglowStudio/rust-runtime.git", rev = "f94664dccad0039ed749247b9ea4b13aa11d3cae" }
 weft-storage = { git = "https://github.com/EverglowStudio/weft.git", rev = "492a76613b9d218f668629d551982b33d845c10d" }
 weft-host-logging = { git = "https://github.com/EverglowStudio/weft.git", rev = "492a76613b9d218f668629d551982b33d845c10d" }

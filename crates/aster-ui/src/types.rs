@@ -8,20 +8,20 @@ pub const MAX_PAGE: u32 = 64;
 pub const MAX_OPEN_TURNS: usize = 8;
 pub const MAX_UI_OPERATIONS: usize = 8;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversationPage {
     pub entries: Vec<Conversation>,
     pub next_cursor: Option<String>,
 }
 
 /// Availability is a storage header, never a claim that Aster publication is complete.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnRow {
     pub summary: TurnSummary,
     pub body: ItemBodyState,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnPage {
     pub entries: Vec<TurnRow>,
     pub next_cursor: Option<String>,
@@ -46,7 +46,7 @@ pub enum BodyContent {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnViewState {
     pub sequence: u64,
     pub phase: UiPhase,

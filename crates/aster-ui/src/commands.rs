@@ -1,10 +1,12 @@
 //! Submission preparation and bounded observations. Scheduling remains in `aster-runtime`.
+mod receipts;
 use crate::{ConversationUi, MAX_UI_OPERATIONS, Result, UiError, domain};
 use aster_client::execution::{
     EXECUTION_CALL_TIMEOUT, ExecutionClient, ExecutionState, PendingRequest, command::*,
 };
 use aster_codex_protocol::{Answers, ServerRequestToken, TurnTarget};
 use futures::{StreamExt, stream::BoxStream};
+use receipts::{Event, Publication};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[cfg(test)]
 use tokio::sync::oneshot;
@@ -30,7 +32,7 @@ pub enum WithdrawalState {
     TooLate,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandViewState {
     pub sequence: u64,
     pub command_id: String,
@@ -371,6 +373,7 @@ impl ConversationActions {
             self.relay.clone(),
             self.operations.clone(),
             self.stop.clone(),
+            self.ui.metrics.clone(),
             permit,
         );
         commands.push(Arc::downgrade(&value));
@@ -542,7 +545,7 @@ pub struct PreparedCommand {
     execution: ExecutionClient,
     relay: Option<Client>,
     operations: Arc<Operations>,
-    publish: watch::Sender<CommandViewState>,
+    publish: Publication,
     stop: CancellationToken,
     done: crate::Completion,
 }
@@ -553,22 +556,26 @@ impl PreparedCommand {
         relay: Option<Client>,
         operations: Arc<Operations>,
         parent: CancellationToken,
+        metrics: crate::UiMetrics,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Arc<Self> {
-        let (publish, _) = watch::channel(CommandViewState {
-            sequence: 1,
-            command_id: envelope.identity.command_id.clone(),
-            target: envelope.identity.target.clone(),
-            digest: envelope.identity.digest.clone(),
-            conversation_id: envelope.payload.conversation_id.clone(),
-            phase: DeliveryPhase::Prepared,
-            owner: None,
-            relay: None,
-            withdrawal: WithdrawalState::NotRequested,
-            error: None,
-            observation_error: None,
-            closed: false,
-        });
+        let publish = Publication::new(
+            CommandViewState {
+                sequence: 1,
+                command_id: envelope.identity.command_id.clone(),
+                target: envelope.identity.target.clone(),
+                digest: envelope.identity.digest.clone(),
+                conversation_id: envelope.payload.conversation_id.clone(),
+                phase: DeliveryPhase::Prepared,
+                owner: None,
+                relay: None,
+                withdrawal: WithdrawalState::NotRequested,
+                error: None,
+                observation_error: None,
+                closed: false,
+            },
+            metrics,
+        );
         let stop = CancellationToken::new();
         let task = weft_core::spawn(observe_command(
             execution.clone(),
@@ -589,10 +596,7 @@ impl PreparedCommand {
                     .map_err(|error| UiError::new("Internal", error.to_string()))
                     .and_then(|v| v);
                 if let Err(error) = &result {
-                    change(&completed, |state| {
-                        state.closed = true;
-                        state.observation_error = Some(error.clone());
-                    });
+                    completed.send(Event::Closed(Some(error.clone())))?;
                 }
                 result
             },
@@ -612,18 +616,10 @@ impl PreparedCommand {
         self.envelope.clone()
     }
     pub fn current(&self) -> CommandViewState {
-        self.publish.borrow().clone()
+        self.publish.current()
     }
     pub fn states(&self) -> BoxStream<'static, CommandViewState> {
-        let mut state = self.publish.subscribe();
-        Box::pin(async_stream::stream! {
-            loop {
-                let value = state.borrow_and_update().clone();
-                let closed = value.closed;
-                yield value;
-                if closed || state.changed().await.is_err() { break; }
-            }
-        })
+        self.publish.states()
     }
     pub async fn submit(&self) -> Result<CommandReceipt> {
         if self.stop.is_cancelled() {
@@ -634,18 +630,15 @@ impl PreparedCommand {
         let publish = self.publish.clone();
         self.operations
             .run(async move {
-                change(&publish, |state| {
-                    state.phase = DeliveryPhase::Submitting;
-                    state.error = None;
-                });
+                publish.send(Event::Submitting)?;
                 match execution.accept(envelope).await {
                     Ok(receipt) => {
-                        owner(&publish, receipt.clone())?;
+                        publish.send(Event::Owner(Box::new(receipt.clone()), None))?;
                         Ok(receipt)
                     }
                     Err(error) => {
                         let error = UiError::write(error);
-                        failed(&publish, &error);
+                        publish.send(Event::Failed(error.clone()))?;
                         Err(error)
                     }
                 }
@@ -669,21 +662,18 @@ impl PreparedCommand {
         let publish = self.publish.clone();
         self.operations
             .run(async move {
-                change(&publish, |state| {
-                    state.phase = DeliveryPhase::Submitting;
-                    state.error = None;
-                });
+                publish.send(Event::Submitting)?;
                 match weft_core::timeout(EXECUTION_CALL_TIMEOUT, relay.relay_submit(envelope))
                     .await
                     .and_then(|v| v)
                 {
                     Ok(receipt) => {
-                        relay_fact(&publish, receipt.clone())?;
+                        publish.send(Event::Relay(Box::new(receipt.clone())))?;
                         Ok(receipt)
                     }
                     Err(error) => {
                         let error = UiError::write(error);
-                        failed(&publish, &error);
+                        publish.send(Event::Failed(error.clone()))?;
                         Err(error)
                     }
                 }
@@ -699,25 +689,19 @@ impl PreparedCommand {
         let publish = self.publish.clone();
         self.operations
             .run(async move {
-                change(&publish, |state| {
-                    if state.withdrawal == WithdrawalState::NotRequested {
-                        state.withdrawal = WithdrawalState::AwaitingOwner;
-                    }
-                    state.error = None;
-                });
+                publish.send(Event::Withdrawing)?;
                 match execution.withdraw(identity).await {
                     Ok(value) => {
                         let (receipt, status) = match &value {
                             Withdrawal::Withdrawn(receipt) => (receipt, WithdrawalState::Withdrawn),
                             Withdrawal::TooLate(receipt) => (receipt, WithdrawalState::TooLate),
                         };
-                        owner(&publish, receipt.clone())?;
-                        change(&publish, |state| state.withdrawal = status);
+                        publish.send(Event::Owner(Box::new(receipt.clone()), Some(status)))?;
                         Ok(value)
                     }
                     Err(error) => {
                         let error = UiError::write(error);
-                        failed(&publish, &error);
+                        publish.send(Event::Failed(error.clone()))?;
                         Err(error)
                     }
                 }
@@ -735,23 +719,18 @@ impl PreparedCommand {
         let publish = self.publish.clone();
         self.operations
             .run(async move {
-                change(&publish, |state| {
-                    if state.withdrawal == WithdrawalState::NotRequested {
-                        state.withdrawal = WithdrawalState::AwaitingOwner;
-                    }
-                    state.error = None;
-                });
+                publish.send(Event::Withdrawing)?;
                 match weft_core::timeout(EXECUTION_CALL_TIMEOUT, relay.relay_withdraw(identity))
                     .await
                     .and_then(|v| v)
                 {
                     Ok(receipt) => {
-                        relay_fact(&publish, receipt.clone())?;
+                        publish.send(Event::Relay(Box::new(receipt.clone())))?;
                         Ok(receipt)
                     }
                     Err(error) => {
                         let error = UiError::write(error);
-                        failed(&publish, &error);
+                        publish.send(Event::Failed(error.clone()))?;
                         Err(error)
                     }
                 }
@@ -770,80 +749,10 @@ impl Drop for PreparedCommand {
     }
 }
 
-fn change(publish: &watch::Sender<CommandViewState>, update: impl FnOnce(&mut CommandViewState)) {
-    publish.send_modify(|state| {
-        update(state);
-        state.sequence = state.sequence.saturating_add(1);
-    });
-}
-fn failed(publish: &watch::Sender<CommandViewState>, error: &UiError) {
-    change(publish, |state| {
-        state.phase = if error.code == "OutcomeUnknown" {
-            DeliveryPhase::OutcomeUnknown
-        } else {
-            DeliveryPhase::Failed
-        };
-        state.error = Some(error.clone());
-    });
-}
-fn owner(publish: &watch::Sender<CommandViewState>, receipt: CommandReceipt) -> Result<()> {
-    let current = publish.borrow();
-    if receipt.command_id != current.command_id
-        || receipt.digest != current.digest
-        || receipt
-            .conversation_id
-            .as_ref()
-            .is_some_and(|v| v != &current.conversation_id)
-    {
-        return Err(UiError::new(
-            "Conflict",
-            "execution receipt identity mismatch",
-        ));
-    }
-    drop(current);
-    change(publish, |state| {
-        if state
-            .owner
-            .as_ref()
-            .is_none_or(|old| old.revision <= receipt.revision)
-        {
-            if receipt.status == CommandStatus::Withdrawn {
-                state.withdrawal = WithdrawalState::Withdrawn;
-            }
-            state.owner = Some(receipt);
-            state.phase = DeliveryPhase::OwnerObserved;
-            state.error = None;
-        }
-    });
-    Ok(())
-}
-fn relay_fact(publish: &watch::Sender<CommandViewState>, receipt: RelayReceipt) -> Result<()> {
-    let current = publish.borrow();
-    if receipt.command.command_id != current.command_id
-        || receipt.command.digest != current.digest
-        || receipt.command.target != current.target
-    {
-        return Err(UiError::new("Conflict", "relay receipt identity mismatch"));
-    }
-    drop(current);
-    change(publish, |state| {
-        if state
-            .relay
-            .as_ref()
-            .is_none_or(|old| old.revision <= receipt.revision)
-        {
-            state.relay = Some(receipt);
-        }
-        if state.owner.is_none() {
-            state.phase = DeliveryPhase::RelayAccepted;
-        }
-    });
-    Ok(())
-}
 async fn observe_command(
     execution: ExecutionClient,
     identity: weft_core::relay::RelayCommand,
-    publish: watch::Sender<CommandViewState>,
+    publish: Publication,
     stop: CancellationToken,
     parent: CancellationToken,
     operations: Arc<Operations>,
@@ -867,55 +776,35 @@ async fn observe_command(
                     _ = operations.cancelled() => break 'watch,
                             value = execution.query(identity.command_id.clone()) => value,
                         };
-                    match receipt {
-                        Ok(Some(receipt)) => {
-                            if let Err(error) = owner(&publish, receipt) {
-                                change(&publish, |state| state.observation_error = Some(error));
-                                break;
-                            }
-                            change(&publish, |state| state.observation_error = None);
-                            if !update.closed {
-                                failures = 0;
-                            }
+                    let recorded = receipt.map_err(UiError::from).and_then(|receipt| {
+                        if let Some(value) = receipt {
+                            publish.send(Event::Owner(Box::new(value), None))?;
                         }
-                        Ok(None) => {
-                            if !update.closed {
-                                failures = 0;
-                            }
-                            change(&publish, |state| state.observation_error = None);
-                        }
-                        Err(error) => {
-                            change(&publish, |state| {
-                                state.observation_error = Some(error.into())
-                            });
-                            break;
-                        }
-                    }
-                    if let Some(error) = update.failure {
-                        change(&publish, |state| {
-                            state.observation_error = Some(error.into())
-                        });
-                    }
-                    if update.closed {
-                        change(&publish, |state| {
-                            state.observation_error.get_or_insert_with(|| {
-                                UiError::new("Unavailable", "execution owner is closed")
-                            });
-                        });
+                        Ok(())
+                    });
+                    if let Err(error) = recorded {
+                        publish.send(Event::Observation(Some(error)))?;
                         break;
                     }
-                }
-                Some(Err(error)) => {
-                    change(&publish, |state| {
-                        state.observation_error = Some(error.into())
+                    let error = update.failure.map(UiError::from).or_else(|| {
+                        update
+                            .closed
+                            .then(|| UiError::new("Unavailable", "execution owner is closed"))
                     });
-                    break;
+                    publish.send(Event::Observation(error))?;
+                    if update.closed {
+                        break;
+                    }
+                    failures = 0;
                 }
-                None => {
-                    change(&publish, |state| {
-                        state.observation_error =
-                            Some(UiError::new("Unavailable", "execution observation ended"))
-                    });
+                value => {
+                    let error = value
+                        .and_then(|v| v.err())
+                        .map(UiError::from)
+                        .unwrap_or_else(|| {
+                            UiError::new("Unavailable", "execution observation ended")
+                        });
+                    publish.send(Event::Observation(Some(error)))?;
                     break;
                 }
             }
@@ -932,8 +821,7 @@ async fn observe_command(
             _ = weft_core::sleep(delay) => {},
         }
     }
-    change(&publish, |state| state.closed = true);
-    Ok(())
+    publish.send(Event::Closed(None))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

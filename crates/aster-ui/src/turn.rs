@@ -1,8 +1,9 @@
-use crate::{Result, UiError, UiPhase, domain, types::*};
+use crate::{ConversationUi, Result, UiError, UiMetric, UiMetrics, UiPhase, domain, types::*};
 use aster_core::conversation::{
     EntryCursor, TurnContent, TurnProjection, TurnRecord, project_body,
 };
 use futures::{StreamExt, stream::BoxStream};
+use rust_state::{Context, Feature, Input, Step, Store};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use weft_core::{
@@ -11,6 +12,7 @@ use weft_core::{
     items::{ItemBodySnapshot, SelectItemBody},
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PageTarget {
     Cursor(Option<EntryCursor>),
     AfterEntry(String),
@@ -32,14 +34,13 @@ pub struct TurnReader {
 
 impl TurnReader {
     pub(crate) async fn open(
-        client: Client,
+        owner: &ConversationUi,
         record: TurnRecord,
         select_body: bool,
         limit: u32,
-        view_stop: CancellationToken,
-        parent: CancellationToken,
         permit: OwnedSemaphorePermit,
     ) -> Result<Arc<Self>> {
+        let client = &owner.client;
         if select_body {
             client
                 .item_body_select(SelectItemBody {
@@ -64,15 +65,18 @@ impl TurnReader {
             stop.clone(),
             Actor {
                 client,
-                state,
+                rules: Store::new(Turn {
+                    state,
+                    content: None,
+                    start: 0,
+                    limit,
+                }),
+                metrics: owner.metrics.clone(),
                 publish,
                 pages,
                 stop: stop.clone(),
-                view_stop,
-                parent,
-                content: None,
-                start: 0,
-                limit,
+                view_stop: owner.stop.clone(),
+                parent: owner.parent.clone(),
                 _permit: permit,
             }
             .run(),
@@ -142,20 +146,21 @@ impl Drop for TurnReader {
 
 struct Actor {
     client: Client,
-    state: TurnViewState,
+    rules: Store<Turn>,
+    metrics: UiMetrics,
     publish: watch::Sender<TurnViewState>,
     pages: mpsc::Receiver<PageRequest>,
     stop: CancellationToken,
     view_stop: CancellationToken,
     parent: CancellationToken,
-    content: Option<TurnProjection>,
-    start: usize,
-    limit: u32,
     _permit: OwnedSemaphorePermit,
 }
 impl Actor {
     async fn run(mut self) -> Result<()> {
-        let mut source = observe(self.client.clone(), self.state.record.key.clone());
+        let mut source = observe(
+            self.client.clone(),
+            self.rules.state().state.record.key.clone(),
+        );
         let mut failure = None;
         loop {
             tokio::select! { biased;
@@ -164,20 +169,17 @@ impl Actor {
                 _ = self.parent.cancelled() => break,
                 request = self.pages.recv() => match request {
                     Some(request) => {
-                        let value = match request.target {
-                            PageTarget::Cursor(cursor) => self.page(cursor, request.limit),
-                            PageTarget::AfterEntry(entry_id) => self.page_after_entry(&entry_id, request.limit),
-                        };
+                        let value = self.apply(Event::Page(request.target, request.limit));
                         let _ = request.reply.send(value);
                     },
                     None => break,
                 },
                 update = source.next() => match update {
                     Some(Ok(body)) => {
-                        if let Err(error) = self.update(body) { failure = Some(error); break; }
+                        if let Err(error) = self.apply(Event::Body(Box::new(body))) { failure = Some(error); break; }
                     },
-                    Some(Err(error)) => { self.state.phase = UiPhase::Reconnecting; self.state.error = Some(error); self.emit(); },
-                    None => { failure = Some(self.state.error.clone().unwrap_or_else(|| UiError::new("Unavailable", "turn observation ended"))); break; },
+                    Some(Err(error)) => { let _ = self.apply(Event::Interrupted(error)); },
+                    None => { failure = Some(self.rules.state().state.error.clone().unwrap_or_else(|| UiError::new("Unavailable", "turn observation ended"))); break; },
                 },
             }
         }
@@ -204,24 +206,108 @@ impl Actor {
                 UiError::new("Unavailable", "turn observations did not drain")
             });
         }
-        self.state.phase = UiPhase::Closed;
-        if failure.is_some() {
-            self.state.error = failure.clone();
-        }
-        self.emit();
+        self.apply(Event::Close(failure.clone()))?;
         failure.map_or(Ok(()), Err)
     }
-    fn update(&mut self, snapshot: ItemBodySnapshot) -> Result<()> {
-        if self.state.body.as_ref().is_some_and(|old| {
-            old.peer_id == snapshot.state.peer_id && old.head > snapshot.state.head
-        }) {
-            return Ok(());
+
+    fn apply(&mut self, event: Event) -> Result<TurnViewState> {
+        let tx = self.rules.send(event);
+        self.metrics.record(tx.metrics);
+        match tx.step.facts.into_iter().next() {
+            Some(Err(error)) => Err(error),
+            Some(Ok(())) => {
+                self.publish.send_replace(tx.view.clone());
+                Ok(tx.view)
+            }
+            None => Ok(tx.view),
         }
-        if self.state.body.as_ref() == Some(&snapshot.state) && self.state.phase == UiPhase::Ready {
-            return Ok(());
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Event {
+    Body(Box<ItemBodySnapshot>),
+    Page(PageTarget, u32),
+    Interrupted(UiError),
+    Close(Option<UiError>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Turn {
+    state: TurnViewState,
+    content: Option<TurnProjection>,
+    start: usize,
+    limit: u32,
+}
+
+impl Feature for Turn {
+    const SCHEMA: &'static str = "aster/turn/v1";
+    type Intent = Event;
+    type Reply = ();
+    type Work = ();
+    type Fact = Result<()>;
+    type View = TurnViewState;
+    type Metric = UiMetric;
+
+    fn view(&self) -> Self::View {
+        self.state.clone()
+    }
+
+    fn reduce(&mut self, input: &Input<Event, ()>, cx: &mut Context<(), Self::Fact>) {
+        let Input::Send(event) = input else { return };
+        if self.state.phase == UiPhase::Closed {
+            return;
         }
-        let content = project_body(&self.state.record, &snapshot).map_err(domain)?;
-        self.state.body = Some(snapshot.state);
+        let result = match event {
+            Event::Body(snapshot) => {
+                if self.state.body.as_ref().is_some_and(|old| {
+                    (old.peer_id == snapshot.state.peer_id && old.head > snapshot.state.head)
+                        || (old == &snapshot.state && self.state.phase == UiPhase::Ready)
+                }) {
+                    return;
+                }
+                self.update(snapshot)
+            }
+            Event::Page(target, limit) => page_limit(*limit).and_then(|()| match target {
+                PageTarget::Cursor(cursor) => self.page(cursor.as_ref(), *limit),
+                PageTarget::AfterEntry(entry) => self.page_after_entry(entry, *limit),
+            }),
+            Event::Interrupted(error) => {
+                self.state.phase = UiPhase::Reconnecting;
+                self.state.error = Some(error.clone());
+                Ok(())
+            }
+            Event::Close(failure) => {
+                self.state.phase = UiPhase::Closed;
+                if failure.is_some() {
+                    self.state.error = failure.clone();
+                }
+                self.content = None;
+                Ok(())
+            }
+        };
+        if result.is_ok() {
+            self.state.sequence = self.state.sequence.saturating_add(1);
+        }
+        cx.fact(result);
+    }
+
+    fn metrics(&self, input: &Input<Event, ()>, step: &Step<(), Self::Fact>) -> Vec<UiMetric> {
+        if !matches!(step.facts.first(), Some(Ok(()))) {
+            return vec![];
+        }
+        match input {
+            Input::Send(Event::Page(..)) => vec![UiMetric::TurnPage],
+            Input::Send(Event::Interrupted(_)) => vec![UiMetric::TurnReconnecting],
+            _ => vec![],
+        }
+    }
+}
+
+impl Turn {
+    fn update(&mut self, snapshot: &ItemBodySnapshot) -> Result<()> {
+        let content = project_body(&self.state.record, snapshot).map_err(domain)?;
+        self.state.body = Some(snapshot.state.clone());
         self.state.phase = UiPhase::Ready;
         self.state.error = None;
         match content {
@@ -239,10 +325,9 @@ impl Actor {
                 self.project_page();
             }
         }
-        self.emit();
         Ok(())
     }
-    fn page(&mut self, cursor: Option<EntryCursor>, limit: u32) -> Result<TurnViewState> {
+    fn page(&mut self, cursor: Option<&EntryCursor>, limit: u32) -> Result<()> {
         let start = if let Some(cursor) = cursor {
             let body =
                 self.state.body.as_ref().ok_or_else(|| {
@@ -273,10 +358,9 @@ impl Actor {
         self.start = start;
         self.limit = limit;
         self.project_page();
-        self.emit();
-        Ok(self.state.clone())
+        Ok(())
     }
-    fn page_after_entry(&mut self, entry_id: &str, limit: u32) -> Result<TurnViewState> {
+    fn page_after_entry(&mut self, entry_id: &str, limit: u32) -> Result<()> {
         let content = self
             .content
             .as_ref()
@@ -304,8 +388,7 @@ impl Actor {
         self.start = start;
         self.limit = limit;
         self.project_page();
-        self.emit();
-        Ok(self.state.clone())
+        Ok(())
     }
     fn project_page(&mut self) {
         let (Some(content), Some(body)) = (&self.content, &self.state.body) else {
@@ -322,10 +405,6 @@ impl Actor {
                 next_index: end as u32,
             }),
         };
-    }
-    fn emit(&mut self) {
-        self.state.sequence = self.state.sequence.saturating_add(1);
-        self.publish.send_replace(self.state.clone());
     }
 }
 

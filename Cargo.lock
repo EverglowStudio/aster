@@ -282,6 +282,8 @@ dependencies = [
  "aster-runtime",
  "async-stream",
  "futures",
+ "rust-runtime",
+ "rust-state",
  "serde_json",
  "tempfile",
  "tokio",
