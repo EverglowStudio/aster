@@ -1,8 +1,4 @@
-use rust_state::{Batch, Metrics};
-use std::{
-    num::NonZeroUsize,
-    sync::{Arc, Mutex},
-};
+use rust_state::{Batch, SharedMetrics};
 
 /// No identity, content, free-form error, path or request payload can be attached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,26 +20,22 @@ pub enum UiMetric {
 
 /// One consent boundary per view. Only the serial writer records a transition.
 #[derive(Clone)]
-pub struct UiMetrics(Arc<Mutex<Metrics<UiMetric>>>);
+pub struct UiMetrics(SharedMetrics<UiMetric>);
 
 impl UiMetrics {
     pub(crate) fn new() -> Self {
-        Self(Arc::new(Mutex::new(Metrics::new(
-            NonZeroUsize::new(64).unwrap(),
-        ))))
+        Self(SharedMetrics::default())
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        self.0.lock().unwrap().set_enabled(enabled);
+        self.0.set_enabled(enabled);
     }
 
     pub fn drain(&self) -> Batch<UiMetric> {
-        self.0.lock().unwrap().drain()
+        self.0.drain()
     }
 
     pub(crate) fn record(&self, events: Vec<UiMetric>) {
-        if !events.is_empty() {
-            self.0.lock().unwrap().extend(events);
-        }
+        self.0.record_all(events);
     }
 }
