@@ -47,11 +47,11 @@ struct SourceManagementView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Selected sources") {
-                    ForEach(model.selections.filter(\.selected), id: \.id) { selection in
+                    ForEach(model.selections, id: \.id) { selection in
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(selection.relativePath.isEmpty ? "Entire selected folder" : selection.relativePath)
-                                Text(model.projects.first(where: { $0.projectId == selection.projectId })?.title ?? "Project")
+                                Text(model.project?.title ?? "Project")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

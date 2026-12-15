@@ -128,6 +128,13 @@ impl AsterLibrary {
     pub fn workspace(self: Arc<Self>) -> Result<Arc<AsterWorkspace>, AsterError> {
         let mut children = self.children.lock().unwrap();
         self.ensure_open()?;
+        if children
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.inner.current().closed)
+        {
+            children.workspace = None;
+        }
         let workspace = children.workspace.get_or_insert_with(|| {
             Arc::new(AsterWorkspace {
                 inner: aster_ui::Workspace::open(self.catalog.clone(), self.daemon.clone()),
@@ -147,20 +154,25 @@ impl AsterWorkspace {
         let mut connections = library.connection_states().fuse();
         let mut states = self.inner.states();
         Box::pin(async_stream::try_stream! {
-            let Some(mut state) = states.next().await else {return;};
+            let Some(mut state) = states.next().await else { return; };
             let mut connection = LibraryConnection::local();
-            loop {
-                yield LibraryWorkspaceState::project(&state,&connection);
-                if state.closed {break;}
+            yield LibraryWorkspaceState::project(&state,&connection);
+            while !state.closed {
                 let update = tokio::select! {
+                    biased;
                     value = states.next() => {
-                        let Some(value) = value else {break;};
+                        let Some(value) = value else { break; };
                         state = value;
                         None
                     }
                     Some(value) = connections.next() => Some(value),
                 };
-                if let Some(value) = update { connection = value?; }
+                if let Some(value) = update {
+                    let next = value?;
+                    if next == connection { continue; }
+                    connection = next;
+                }
+                yield LibraryWorkspaceState::project(&state,&connection);
             }
         })
     }

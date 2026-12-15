@@ -171,7 +171,7 @@ pub enum LibraryConnectionPhase {
     Failed,
 }
 
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct LibraryConnection {
     pub phase: LibraryConnectionPhase,
     pub route: LibraryRoute,

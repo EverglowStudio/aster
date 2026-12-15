@@ -87,7 +87,7 @@ impl Source {
                     .selections()
                     .await?
                     .into_iter()
-                    .filter(|row| row.project_id == project.project_id)
+                    .filter(|row| row.selected && row.project_id == project.project_id)
                     .collect();
                 let local = daemon
                     .local_sources(project.project_id.clone(), position.local, MAX_PAGE)

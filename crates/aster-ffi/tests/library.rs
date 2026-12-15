@@ -492,6 +492,31 @@ async fn workspace_rejects_stale_links_drains_children_and_resumes_from_publishe
     .await;
     assert_eq!(reloaded.selected.unwrap().relative_path, "linked.txt");
     let bookmark = workspace.position().unwrap();
+    // A bookmark cannot select a source on a different execution account.
+    let other = tempfile::tempdir().unwrap();
+    let other_config = configuration(other.path());
+    let config_text = std::fs::read_to_string(&other_config)
+        .unwrap()
+        .replace("offline-node", "other-node");
+    std::fs::write(&other_config, config_text).unwrap();
+    let other_library = AsterLibrary::open_mobile(
+        format!(
+            "sqlite://{}?mode=rwc",
+            other.path().join("empty.sqlite").display()
+        ),
+        "library-test".into(),
+        other_config,
+    )
+    .await
+    .unwrap();
+    let other_workspace = other_library.clone().workspace().unwrap();
+    other_workspace.resume(bookmark.clone());
+    let empty = workspace_until(&mut other_workspace.states(), |s| !s.loading).await;
+    assert!(empty.project.is_none() && empty.selected.is_none() && empty.document.is_none());
+    other_workspace.close().await.unwrap();
+    let replacement = other_library.clone().workspace().unwrap();
+    assert!(!replacement.states().next().await.unwrap().unwrap().closed);
+    other_library.close().await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), library.close())
         .await
         .unwrap()
