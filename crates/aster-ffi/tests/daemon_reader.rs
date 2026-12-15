@@ -1,5 +1,6 @@
 //! Real TLS Publisher peer -> fresh reader daemon -> private UDS -> product FFI.
 //! This is a local peer contract, not deployed cloud/PostgreSQL or rendered Apple UI evidence.
+#![cfg(feature = "native-services")]
 #![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 
 use aster_client::{DaemonClient, proto::aster::documents::v1 as wire};

@@ -57,6 +57,39 @@ A session owns a client handle but does not own client shutdown. Closing or drop
 
 The crate re-exports the shared Item body, metadata, version and receipt types, `ItemDocumentUiState`, `ItemDocumentSaveState`, `ItemDocumentUiOutcome`, `UiError` and `UiPhase`. Business state, conflicts, persistence and cancellation remain in Weft.
 
+## Standalone document SDK examples
+
+The [Web and Electron examples](examples/documents/session.mjs) use the same
+`aster-ffi` API. Enable `local-documents` to export `AsterLocalStore.open`,
+`createDocument`, `openDocument` and the editable `AsterDocumentSession`.
+Pass a private SQLite URL and a workspace ID. Each session exposes `states()`,
+`saveTitle`, `saveBody` and `close`. Close sessions before the store and await
+each close before releasing its reference. Only the local editor can write.
+The default `native-services` bindings retain the published-document reader,
+authenticated connections and execution controls used by the Apple app.
+
+Install the pinned Rust toolchain, Python 3.11+, Node.js 24 and the Bun version
+in `package.json`. Run `bun install --frozen-lockfile --filter aster` once.
+For Web, put LLVM's `clang` and `llvm-ar` on PATH for SQLite, then run
+`bunx playwright install chromium` or set `ASTER_CHROME` to a recent Chrome
+executable. For Electron, set `ASTER_ELECTRON` to an Electron executable
+(tested with 44.1.1). Run either command from the repository root.
+
+```sh
+python3 tools/document-sdk.py web
+python3 tools/document-sdk.py electron
+```
+
+Each command generates the portable API from the pinned Weft toolchain,
+opens an isolated profile and verifies two process launches. Web uses a
+dedicated Wasm Worker and OPFS. Electron uses the generated N-API preload
+in an isolated renderer with Node integration off. A second session saves
+a new body while the reader observes it without acquiring its save receipt.
+The JSON result records subscription cancellation, session drains through
+`Closed` and EOF, and the recovered Item ID and original creation receipt.
+The launcher checks the rendered title and body, then removes the temporary
+profile. Add `--offline` when Cargo sources are already cached.
+
 ## Dependencies and validation
 
 The Rust toolchain is pinned in `rust-toolchain.toml`. Weft dependencies and the product UniFFI runtime use the same full Git revision declared in the root `Cargo.toml`; `Cargo.lock` records the resolved graph. Product FFI and Apple hosts live here and do not depend on the demo. Their generation tools resolve the matching generator from the actual fixed Weft source.

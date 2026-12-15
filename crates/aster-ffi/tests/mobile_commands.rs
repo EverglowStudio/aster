@@ -1,4 +1,5 @@
 //! Real SQLite, RouteSession and typed FFI contracts, with both peers disconnected.
+#![cfg(feature = "native-services")]
 #![cfg(not(target_arch = "wasm32"))]
 
 use aster_ffi::{

@@ -1,3 +1,4 @@
+#![cfg(feature = "native-services")]
 #![cfg(unix)]
 
 use aster_core::publisher::{Publisher, SelectionKind};

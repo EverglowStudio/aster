@@ -64,6 +64,19 @@ async fn ffi_surface_preserves_identity_versions_receipts_and_sqlite_reopen() {
     assert_eq!(initial.body.as_ref().unwrap().text.as_deref(), Some(""));
     assert!(initial.body.as_ref().unwrap().selected);
 
+    let observer = store
+        .open_document(created.identity.item_id.clone())
+        .await
+        .unwrap();
+    let mut updates = observer.states();
+    let before = until(&mut updates, |state| {
+        state.phase == DocumentPhase::Ready
+            && state
+                .body
+                .as_ref()
+                .is_some_and(|body| body.text.as_deref() == Some(""))
+    })
+    .await;
     let body_version = initial.body.unwrap().version;
     let title_version = initial.metadata.unwrap().version;
     let receipt = session
@@ -79,6 +92,24 @@ async fn ffi_surface_preserves_identity_versions_receipts_and_sqlite_reopen() {
         state.body_save.outcome == DocumentSaveOutcome::Acknowledged
     })
     .await;
+    let observed = until(&mut updates, |state| {
+        state
+            .body
+            .as_ref()
+            .is_some_and(|body| body.text.as_deref() == Some("Hello, 世界 🌱\nPersistent body"))
+    })
+    .await;
+    assert_eq!(observed.identity, created.identity);
+    assert!(observed.sequence > before.sequence);
+    assert_eq!(
+        observed.body.unwrap().version,
+        after_body.body.as_ref().unwrap().version
+    );
+    assert_eq!(observed.body_save.outcome, DocumentSaveOutcome::Idle);
+    assert!(observed.body_save.receipt.is_none());
+    observer.close().await.unwrap();
+    until(&mut updates, |state| state.phase == DocumentPhase::Closed).await;
+    assert!(updates.next().await.is_none());
     assert_eq!(after_body.body_save.command_id, "body");
     assert_eq!(
         after_body.body_save.expected_version,
@@ -210,4 +241,42 @@ async fn independent_readers_finish_on_session_and_store_close() {
     })
     .await;
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_the_first_close_waiter_or_dropping_the_store_stops_its_sessions() {
+    for cancel_waiter in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("local.db").display()
+        );
+        let store = AsterLocalStore::open(url, "local".into()).await.unwrap();
+        let created = store
+            .create_document("new".into(), "Notes".into())
+            .await
+            .unwrap();
+        let session = store
+            .open_document(created.identity.item_id.clone())
+            .await
+            .unwrap();
+        ready(&session).await;
+        let mut states = session.states();
+        if cancel_waiter {
+            let mut pending = Box::pin(store.close());
+            assert!(futures::poll!(&mut pending).is_pending());
+            drop(pending);
+            assert!(
+                matches!(store.open_document(created.identity.item_id).await,
+                Err(AsterError::Failure { code, .. }) if code == "Closed")
+            );
+            until(&mut states, |state| state.phase == DocumentPhase::Closed).await;
+            store.close().await.unwrap();
+        } else {
+            drop(store);
+            until(&mut states, |state| state.phase == DocumentPhase::Closed).await;
+        }
+        assert!(states.next().await.is_none());
+        session.close().await.unwrap();
+    }
 }

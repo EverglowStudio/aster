@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "aster",
+      "devDependencies": {
+        "playwright": "1.62.1",
+      },
     },
     "packages/renderer": {
       "name": "@aster/renderer",

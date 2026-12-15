@@ -1,4 +1,5 @@
 //! TLS daemon -> real RouteSession -> typed FFI. Only Codex uses the existing protocol fixture.
+#![cfg(feature = "native-services")]
 #![cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 
 use aster_client::{DaemonClient, execution::ExecutionClient};

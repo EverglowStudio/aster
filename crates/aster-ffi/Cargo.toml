@@ -6,6 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["native-services"]
+native-services = [
+    "dep:aster-client", "dep:aster-ui", "dep:aster-codex-protocol",
+    "dep:weft-storage", "dep:serde", "dep:serde_json",
+]
+local-documents = []
+
 [lib]
 crate-type = ["lib", "cdylib", "staticlib"]
 
@@ -23,14 +31,15 @@ tokio = { version = "1", features = ["sync"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["fs", "io-util"] }
-aster-client = { path = "../aster-client" }
-aster-ui = { path = "../aster-ui" }
-aster-codex-protocol = { path = "../aster-codex-protocol" }
-weft-storage.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+aster-client = { path = "../aster-client", optional = true }
+aster-ui = { path = "../aster-ui", optional = true }
+aster-codex-protocol = { path = "../aster-codex-protocol", optional = true }
+weft-storage = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+serde_json.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 tempfile = "3"
 
