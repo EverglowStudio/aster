@@ -1,6 +1,8 @@
 //! Product conversation bindings. Native execution is supplied by a real client, never embedded.
 pub mod durable;
+mod window;
 pub use durable::*;
+pub use window::*;
 
 use crate::*;
 use aster_client::execution::ExecutionClient;
@@ -15,6 +17,7 @@ use weft_core::client::Client;
 #[derive(uniffi::Object)]
 pub struct AsterConversations {
     ui: Arc<aster_ui::ConversationUi>,
+    window: Mutex<Option<Arc<AsterConversationWindow>>>,
     client: Client,
     execution: Option<ExecutionClient>,
     relay: Option<Client>,
@@ -57,6 +60,7 @@ impl AsterConversations {
         let ui = aster_ui::ConversationUi::new(client.clone(), workspace)?;
         Ok(Arc::new(Self {
             ui,
+            window: Mutex::new(None),
             client,
             execution,
             relay,
@@ -80,6 +84,7 @@ impl AsterConversations {
         let ui = aster_ui::ConversationUi::new(client.clone(), daemon.info().workspace)?;
         Ok(Arc::new(Self {
             ui,
+            window: Mutex::new(None),
             client,
             execution: None,
             relay: None,
@@ -108,6 +113,7 @@ impl AsterConversations {
         let ui = aster_ui::ConversationUi::new(client.clone(), workspace)?;
         Ok(Arc::new(Self {
             ui,
+            window: Mutex::new(None),
             client,
             execution: None,
             relay: None,
@@ -188,16 +194,7 @@ impl AsterConversations {
         self.ensure_open()?;
         let page = self.ui.turns(conversation_id, after, limit).await?;
         Ok(ChatTurnPage {
-            entries: page
-                .entries
-                .into_iter()
-                .map(|v| ChatTurnRow {
-                    turn: v.summary.record.into(),
-                    edge_id: v.summary.edge_id,
-                    position: v.summary.position,
-                    body: v.body.into(),
-                })
-                .collect(),
+            entries: page.entries.into_iter().map(Into::into).collect(),
             next_cursor: page.next_cursor,
         })
     }
@@ -325,6 +322,7 @@ impl AsterConversations {
                     .filter_map(|v| v.upgrade())
                     .collect::<Vec<_>>();
                 let ui = self.ui.clone();
+                let window = self.window.lock().unwrap().take();
                 let durable_actions = std::mem::take(&mut *self.durable_actions.lock().unwrap())
                     .into_iter()
                     .filter_map(|view| view.upgrade())
@@ -332,6 +330,9 @@ impl AsterConversations {
                 let client = self.owns_client.then(|| self.client.clone());
                 crate::mobile::own_close(async move {
                     let mut result = Ok(());
+                    if let Some(window) = window {
+                        result = window.close().await;
+                    }
                     for action in actions {
                         result = result.and(action.close().await);
                     }

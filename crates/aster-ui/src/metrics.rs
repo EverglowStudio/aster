@@ -7,6 +7,7 @@ use std::{
 /// No identity, content, free-form error, path or request payload can be attached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiMetric {
+    ConversationPage,
     TurnPage,
     TurnReconnecting,
     OwnerReceipt,

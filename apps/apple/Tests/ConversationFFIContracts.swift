@@ -46,7 +46,7 @@ final class ConversationFFIContracts: XCTestCase {
         try await eventually { model.conversations.contains { $0.itemId == id } }
         let conversation = try XCTUnwrap(model.conversations.first { $0.itemId == id })
         model.select(conversation)
-        try await eventually { !model.loading && model.commands.available }
+        try await eventually { !model.loading && model.selected?.itemId == id && model.commands.available }
         return conversation
     }
 
@@ -83,12 +83,12 @@ final class ConversationFFIContracts: XCTestCase {
                     return false
                 }
             }
-            XCTAssertLessThanOrEqual(model.bodies.count, Int(ConversationModel.turnPageSize))
+            XCTAssertLessThanOrEqual(model.bodies.count, 4)
             XCTAssertEqual(model.turns.map { $0.turn.role }, [.user, .assistant])
             let item = try XCTUnwrap(model.turns.last?.turn.identity.itemId)
             try await assertGeneratedCancellationBoundary(view: view, item: item)
-            try await assertEntryRequestStaysWithCapturedReader(model, item: item, gate: readerGate)
-            try await assertSelectionWaitsForDrain(model, conversation: conversation, gate: readerGate)
+            try await assertEntryRequestStaysWithCapturedReader(model, item: item)
+            try await assertSelectionReplacesReaders(model, conversation: conversation)
             model.commands.draft = "Unsubmitted 中文 draft"
             model.select(nil)
             try await eventually { !model.loading && model.bodies.isEmpty }
@@ -115,7 +115,7 @@ final class ConversationFFIContracts: XCTestCase {
 
     /// This negative control calls the generated method, not a replacement cancellation handler.
     @MainActor private func assertGeneratedCancellationBoundary(view: AsterConversations, item: String) async throws {
-        let reader = try await view.openTurn(itemId: item, limit: ConversationModel.entryPageSize)
+        let reader = try await view.openTurn(itemId: item, limit: 1)
         try await eventually {
             if case let .page(_, _, entries, _) = reader.current().content { return !entries.isEmpty }
             return false
@@ -125,7 +125,7 @@ final class ConversationFFIContracts: XCTestCase {
         XCTAssertNil(next, "The unchanged quick fixture publishes one assistant entry")
         let anchor = try XCTUnwrap(entries.last?.entryId)
         do {
-            _ = try await reader.pageAfterEntry(entryId: anchor, limit: ConversationModel.entryPageSize)
+            _ = try await reader.pageAfterEntry(entryId: anchor, limit: 1)
             XCTFail("A real entry without a successor must fail without publishing another page")
         } catch {
             guard let error = error as? AsterError, case let .Failure(code, _, errorId) = error else { throw error }
@@ -157,7 +157,7 @@ final class ConversationFFIContracts: XCTestCase {
         await drain.wait()
         XCTAssertNil(closeError, "The owned task must finish the actual FFI close")
         do {
-            _ = try await reader.pageAfterEntry(entryId: anchor, limit: ConversationModel.entryPageSize)
+            _ = try await reader.pageAfterEntry(entryId: anchor, limit: 1)
             XCTFail("The captured reader must keep its typed closed boundary")
         } catch {
             guard let error = error as? AsterError, case let .Failure(code, _, errorId) = error else { throw error }
@@ -167,55 +167,45 @@ final class ConversationFFIContracts: XCTestCase {
     }
 
     @MainActor private func assertEntryRequestStaysWithCapturedReader(_ model: ConversationModel,
-        item: String, gate: DrainGate) async throws {
+        item: String) async throws {
         try await eventually { !model.loading && model.bodies[item] != nil }
-        let beforeWindow = model.bodies
-        let before = try XCTUnwrap(beforeWindow[item])
+        let before = try XCTUnwrap(model.bodies[item])
+        let oldWindow = try XCTUnwrap(model.frame?.window)
         guard case let .page(_, _, entries, next) = before.content else { throw Failure.missingFact }
         XCTAssertNil(next)
         let anchor = try XCTUnwrap(entries.last?.entryId)
-        gate.arm()
-        defer { gate.release() }
-        // Queue a real anchor before the query task can run, then replace its reader.
-        // Forwarding it to the replacement would raise the real OutOfRange checked above.
-        model.entryPage(item: item, afterEntry: anchor)
-        XCTAssertTrue(model.loading)
         model.reloadBodies()
-        try await eventually { gate.entered }
-        XCTAssertTrue(model.loading)
-        // Reload retires readers serially in dictionary order; this gate holds the first close.
-        // Other old pages remain until their reader is retired, with observation already fenced.
-        XCTAssertEqual(model.bodies.count, beforeWindow.count - 1)
-        for (remainingItem, state) in model.bodies {
-            let previous = try XCTUnwrap(beforeWindow[remainingItem])
-            XCTAssertEqual(state, previous, "Only unchanged old pages may remain behind the close gate")
-        }
-        gate.release()
         try await eventually {
-            guard !model.loading, let state = model.bodies[item],
+            guard model.frame?.window != oldWindow, !model.loading, let state = model.bodies[item],
                   case let .page(_, _, entries, _) = state.content else { return false }
             return entries.last?.entryId == anchor
         }
-        XCTAssertNil(model.error, "A retired click must not page the replacement reader")
+        // A click from the retired view must not page this reader. A fresh click on the
+        // same anchor has no successor and must report the real error.
+        model.entryPage(window: oldWindow, item: item, afterEntry: anchor)
+        let current = try XCTUnwrap(model.frame?.window)
+        model.entryPage(window: current, item: item, afterEntry: anchor)
+        try await eventually { !model.loading && model.error != nil }
+        XCTAssertEqual(model.frame?.error?.code, "OutOfRange")
+        model.reloadBodies()
+        try await eventually { model.frame?.window != current && !model.loading && model.bodies[item] != nil }
+        XCTAssertNil(model.error)
         XCTAssertNil(model.cleanupError)
     }
 
-    @MainActor private func assertSelectionWaitsForDrain(_ model: ConversationModel,
-        conversation: ChatConversation, gate: DrainGate) async throws {
-        gate.arm()
-        defer { gate.release() }
+    @MainActor private func assertSelectionReplacesReaders(_ model: ConversationModel,
+        conversation: ChatConversation) async throws {
+        let original = try XCTUnwrap(model.frame?.window)
         model.reloadBodies()
-        try await eventually { gate.entered }
-        // The real old reader is retained immediately before its generated close call.
         model.select(nil)
         model.select(conversation)
         model.reloadBodies()
-        await Task.yield()
-        XCTAssertTrue(model.loading)
-        XCTAssertTrue(model.bodies.isEmpty, "Replacement readers must wait for the old window's close")
-        gate.release()
-        try await eventually { !model.loading && !model.bodies.isEmpty }
-        XCTAssertLessThanOrEqual(model.bodies.count, Int(ConversationModel.turnPageSize))
+        try await eventually {
+            model.frame?.window != original && !model.loading && !model.bodies.isEmpty
+                && model.selected?.itemId == conversation.itemId
+        }
+        XCTAssertTrue(model.bodies.values.allSatisfy { $0.turn.conversationId == conversation.itemId })
+        XCTAssertLessThanOrEqual(model.bodies.count, 4)
         XCTAssertNil(model.cleanupError)
     }
 
@@ -246,11 +236,10 @@ final class ConversationFFIContracts: XCTestCase {
         actionGate.arm()
         defer { readerGate.release(); actionGate.release() }
         model.reloadBodies()
-        try await eventually { readerGate.entered }
         var firstFinished = false
         var secondFinished = false
         let first = Task { let result = await model.close(); firstFinished = true; return result }
-        try await eventually { !model.isOpen }
+        try await eventually { !model.isOpen && readerGate.entered }
         first.cancel()
         let second = Task { let result = await model.close(); secondFinished = true; return result }
         second.cancel()

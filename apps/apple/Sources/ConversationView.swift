@@ -154,15 +154,15 @@ private struct ConversationDetail: View {
                     scale: min(2, max(0.85, fontScale))), onLink: openLink, onError: { rendererError = $0 })
                     .id("\(conversation.itemId):\(rendererID)").accessibilityIdentifier("aster.chat.webview")
                 ForEach(model.turns, id: \.turn.identity.itemId) { row in
-                    if let state = model.bodies[row.turn.identity.itemId] {
+                    if let token = model.frame?.window, let state = model.bodies[row.turn.identity.itemId] {
                         if let error = state.error { Text("\(error.code): \(error.message)").font(.caption).foregroundStyle(.orange) }
                         if case let .page(_, bodyError, entries, next) = state.content {
                             if let bodyError { Text(bodyError).font(.caption).foregroundStyle(.red) }
                             HStack {
                                 Text("\(row.turn.role == .user ? "Your" : "Codex") turn · \(row.turn.identity.itemId.prefix(8))").font(.caption)
-                                Button("First entry") { model.entryPage(item: row.turn.identity.itemId, afterEntry: nil) }
+                                Button("First entry") { model.entryPage(window: token, item: row.turn.identity.itemId, afterEntry: nil) }
                                 if next != nil, let anchor = entries.last?.entryId {
-                                    Button("Next entry") { model.entryPage(item: row.turn.identity.itemId, afterEntry: anchor) }
+                                    Button("Next entry") { model.entryPage(window: token, item: row.turn.identity.itemId, afterEntry: anchor) }
                                 }
                             }.font(.caption).disabled(model.loading).padding(.horizontal)
                         }

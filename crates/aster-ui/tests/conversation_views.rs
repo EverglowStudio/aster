@@ -446,3 +446,115 @@ async fn versioned_entry_pages_share_observation_and_release_all_active_leases_o
     client.close().await;
     owner.close().await.unwrap();
 }
+
+async fn window_page(window: &aster_ui::ConversationWindow, count: usize) -> aster_ui::WindowState {
+    tokio::time::timeout(WAIT, async {
+        let mut states = window.states();
+        while let Some(state) = states.next().await {
+            assert!(state.error.is_none(), "{:?}", state.error);
+            if !state.loading
+                && state.bodies.len() == count
+                && state
+                    .bodies
+                    .values()
+                    .all(|v| matches!(v.content, BodyContent::Page { .. }))
+            {
+                return state;
+            }
+        }
+        panic!("window closed before body observations became ready")
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn window_moves_between_bounded_pages_and_retires_anchors_and_leases() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = owner(&temp, "window.db").await;
+    let client = Client::direct(owner.clone());
+    let repo = Conversations::for_owner(owner.clone(), WORKSPACE.into()).unwrap();
+    let chat = repo
+        .create_conversation(
+            "create",
+            "Window".into(),
+            "project".into(),
+            owner.identity().into(),
+        )
+        .await
+        .unwrap()
+        .conversation;
+    for index in 0..6 {
+        repo.submit_input(
+            &format!("input-{index}"),
+            &chat.item_id,
+            None,
+            format!("message-{index}"),
+        )
+        .await
+        .unwrap();
+    }
+    let ui = ConversationUi::new(client.clone(), WORKSPACE.into()).unwrap();
+    let rows = ui
+        .turns(chat.item_id.clone(), String::new(), 64)
+        .await
+        .unwrap()
+        .entries;
+    let window = aster_ui::ConversationWindow::open(ui.clone(), false).unwrap();
+    window.select(Some(chat.item_id.clone()));
+    let tail = window_page(&window, 4).await;
+    assert_eq!(tail.turns, rows[2..]);
+    assert!(tail.next_turn.is_none());
+    let item = tail
+        .turns
+        .last()
+        .unwrap()
+        .summary
+        .record
+        .key
+        .item_id
+        .clone();
+    window.first_turns();
+    let first = window_page(&window, 4).await;
+    assert_eq!(first.turns, rows[..4]);
+    window.next_turns();
+    assert_eq!(window_page(&window, 2).await.turns, rows[4..]);
+    window.latest_turns();
+    window.reload_bodies();
+    window.select(None);
+    window.select(Some(chat.item_id.clone()));
+    let replacement = window_page(&window, 4).await;
+    assert!(replacement.window > tail.window);
+    window.entry(tail.window, item.clone(), Some("missing".into()));
+    assert_eq!(window.current(), replacement);
+    window.entry(replacement.window, item, Some("missing".into()));
+    let mut states = window.states();
+    let failure = tokio::time::timeout(WAIT, async {
+        while let Some(state) = states.next().await {
+            if let Some(error) = state.error {
+                return error;
+            }
+        }
+        panic!("entry failure missing")
+    })
+    .await
+    .unwrap();
+    assert_eq!(failure.code, "NotFound");
+    window.close().await.unwrap();
+    assert!(states.next().await.unwrap().closed);
+    assert!(states.next().await.is_none());
+    let all: Vec<_> = (0..128)
+        .map(|index| ItemBodyKey {
+            space: repo.space().clone(),
+            item_id: format!("00000000-0000-4000-8000-{index:012x}"),
+        })
+        .collect();
+    drop(owner.item_body_activity(all).unwrap());
+    let reopened = aster_ui::ConversationWindow::open(ui.clone(), false).unwrap();
+    reopened.select(Some(chat.item_id));
+    assert_eq!(window_page(&reopened, 4).await.turns, tail.turns);
+    ui.close().await.unwrap();
+    reopened.close().await.unwrap();
+    client.close().await;
+    owner.close().await.unwrap();
+}
