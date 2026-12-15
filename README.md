@@ -59,8 +59,9 @@ The crate re-exports the shared Item body, metadata, version and receipt types, 
 
 ## Standalone document SDK examples
 
-The [Web and Electron examples](examples/documents/session.mjs) use the same
-`aster-ffi` API. Enable `local-documents` to export `AsterLocalStore.open`,
+The [Web and Electron](examples/documents/session.mjs),
+[Android](examples/documents/Session.kt) and [HarmonyOS](examples/documents/Session.ets)
+examples use the same `aster-ffi` API. Enable `local-documents` to export `AsterLocalStore.open`,
 `createDocument`, `openDocument` and the editable `AsterDocumentSession`.
 Pass a private SQLite URL and a workspace ID. Each session exposes `states()`,
 `saveTitle`, `saveBody` and `close`. Close sessions before the store and await
@@ -68,27 +69,64 @@ each close before releasing its reference. Only the local editor can write.
 The default `native-services` bindings retain the published-document reader,
 authenticated connections and execution controls used by the Apple app.
 
-Install the pinned Rust toolchain, Python 3.11+, Node.js 24 and the Bun version
-in `package.json`. Run `bun install --frozen-lockfile --filter aster` once.
+Install the pinned Rust toolchain and Python 3.11+. Run the commands below
+from the repository root. Add `--offline` when Cargo sources are cached.
+Each example opens a private SQLite database, creates synthetic field notes,
+then cancels one subscription while another stays active. A second session
+saves a new body. The reader must observe that edit without acquiring the
+writer's receipt. All sessions drain through `Closed` and EOF. Reopening the
+store and repeating the creation command must recover the same Item, body
+and original creation receipt.
+
+**Web and Electron** require Node.js 24 and the Bun version in `package.json`.
+Run `bun install --frozen-lockfile --filter aster` once.
 For Web, put LLVM's `clang` and `llvm-ar` on PATH for SQLite, then run
 `bunx playwright install chromium` or set `ASTER_CHROME` to a recent Chrome
 executable. For Electron, set `ASTER_ELECTRON` to an Electron executable
-(tested with 44.1.1). Run either command from the repository root.
+(tested with 44.1.1).
 
 ```sh
 python3 tools/document-sdk.py web
 python3 tools/document-sdk.py electron
 ```
 
-Each command generates the portable API from the pinned Weft toolchain,
-opens an isolated profile and verifies two process launches. Web uses a
-dedicated Wasm Worker and OPFS. Electron uses the generated N-API preload
-in an isolated renderer with Node integration off. A second session saves
-a new body while the reader observes it without acquiring its save receipt.
-The JSON result records subscription cancellation, session drains through
-`Closed` and EOF, and the recovered Item ID and original creation receipt.
-The launcher checks the rendered title and body, then removes the temporary
-profile. Add `--offline` when Cargo sources are already cached.
+Web uses a dedicated Wasm Worker and OPFS. Electron uses the generated N-API
+preload in an isolated renderer with Node integration off. The launcher checks
+the rendered title and body across two process launches, then removes the
+temporary profile.
+
+Use a running, unlocked ARM64 emulator for either mobile example. Replace the
+sample device below with its serial from `adb devices` (Android 15) or local
+address from `hdc list targets` (HarmonyOS API 20+). Keep the app in the
+foreground so the launcher can read its report.
+
+**Android** uses Kotlin and the generated JNA bindings. Install the Rust target
+`aarch64-linux-android`, Android SDK 35, build tools 35.0.0, command-line tools
+under `cmdline-tools/latest`, platform tools, the NDK, JDK 21 and Kotlin 2.2+.
+Set `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME` and `KOTLIN_HOME`. Put `adb`,
+`java`, `keytool`, `kotlinc`, `openssl` and `unzip` on PATH. Point `JNA_AAR` at
+JNA's Android AAR and `COROUTINES_JAR` at the kotlinx-coroutines-core-jvm JAR
+(tested with JNA 5.18.1 and coroutines 1.10.2).
+
+```sh
+python3 tools/document-sdk.py android --device emulator-5554
+```
+
+**HarmonyOS** builds the ArkTS bindings and native HAR with the pinned Weft
+generator's `ohos` feature. Install the Rust target `aarch64-unknown-linux-ohos`
+and DevEco Studio with HarmonyOS API 20. Set `DEVECO_SDK_HOME`, `OHOS_NDK_HOME`,
+`HOS_NDK_HOME`, `JAVA_HOME` and `NODE_HOME` to the SDK, OpenHarmony and HMS
+SDK directories, bundled JDK and Node.js respectively. Put `ohpm`, `hvigorw`,
+`hdc`, `java` and `node` on PATH. Use an emulator that accepts unsigned debug HAPs.
+
+```sh
+python3 tools/document-sdk.py harmony --device 127.0.0.1:5555
+```
+
+Both mobile commands build and install a disposable app, verify its on-screen report,
+then uninstall it. They close and reopen the store in one process. The JSON
+report includes the first frame, save and external update, cancellation,
+reopen and drain checks, plus the library and generator hashes.
 
 ## Dependencies and validation
 
