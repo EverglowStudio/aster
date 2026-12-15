@@ -116,6 +116,7 @@ final class ConversationDurableFFIContracts: XCTestCase {
                 let firstID = try XCTUnwrap(commands.outbox.first?.commandId)
                 let created = try await self.prepared(actions, id: firstID)
                 let conversationID = try XCTUnwrap(created.conversationId)
+                commands.bind(conversationID)
                 let conversation = ChatConversation(itemId: conversationID, title: "Offline", projectId: fixture.project.projectId,
                     executionNodeId: fixture.node)
                 let target = ChatTurnTarget(generation: "019b76da-a800-70f5-b938-05b58fc0f72c", threadId: "old-thread", turnId: "old-turn")

@@ -126,9 +126,7 @@ struct ConversationCommandView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(entry.commandId).font(.caption).textSelection(.enabled)
                     Text(outboxPayloadLabel(entry.payload)).font(.caption)
-                    // Delivery records an earlier attempt once an owner receipt or
-                    // withdrawal intent exists; do not present it as current waiting.
-                    if entry.owner == nil && !entry.withdrawRequested {
+                    if entry.showDelivery {
                         Text(outboxDeliveryLabel(entry.delivery))
                             .accessibilityIdentifier("aster.chat.outbox.delivery.\(entry.commandId)")
                     }
@@ -157,7 +155,7 @@ struct ConversationCommandView: View {
                         receiptContent(owner)
                     }
                     if let error = entry.error { Text("Last local delivery error · \(error.code): \(error.message)").foregroundStyle(.orange) }
-                    if !entry.withdrawRequested {
+                    if entry.mayRequestWithdrawal {
                         Button("Request withdrawal") { commands.withdraw(id: entry.commandId) }
                             .disabled(commands.busy || !commands.available)
                             .buttonStyle(.borderless)

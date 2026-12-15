@@ -137,6 +137,30 @@ async fn mobile_running_without_daemon_outbox_is_controlled_by_unix_owner_receip
         actions.snapshot().live.unwrap().observation.generation,
         target.generation
     );
+    let panel = actions.panel(daemon.address().node_id).unwrap();
+    panel.select(Some(conversation.clone()));
+    let mut updates = panel.states();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let view = updates.next().await.unwrap().unwrap();
+            if view
+                .owner_only
+                .iter()
+                .any(|row| row.command_id == "remote-running" && row.control_target.is_some())
+            {
+                assert!(view.outbox.is_empty());
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(panel.can_control(target.clone()));
+    let mut other_turn = target.clone();
+    other_turn.turn_id.push_str("-retired");
+    assert!(!panel.can_control(other_turn.clone()));
+    assert!(!panel.interrupt(conversation.clone(), other_turn).unwrap());
+    assert!(!panel.interrupt("other".into(), target.clone()).unwrap());
     actions
         .steer(
             "unix-steer".into(),
@@ -157,6 +181,23 @@ async fn mobile_running_without_daemon_outbox_is_controlled_by_unix_owner_receip
         .unwrap();
     completed(&actions, "unix-stop").await;
     let cancelled = owner_receipt(&actions, "remote-running", ChatCommandStatus::Cancelled).await;
+    panel.refresh().unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let view = updates.next().await.unwrap().unwrap();
+            if !view.refreshing
+                && view.owner_only.iter().any(|row| {
+                    row.command_id == "remote-running"
+                        && matches!(row.status, ChatCommandStatus::Cancelled)
+                })
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!panel.can_control(target.clone()));
     assert_eq!(cancelled.generation, Some(target.generation));
     assert_eq!(cancelled.thread_id, Some(target.thread_id.clone()));
     assert_eq!(cancelled.turn_id, Some(target.turn_id));
@@ -269,6 +310,40 @@ async fn unix_durable_explicit_reconcile_reads_original_thread_without_restartin
         let before =
             owner_receipt(&actions, "crashed-send", ChatCommandStatus::OutcomeUnknown).await;
         assert_eq!(before.turn_id.is_some(), text == "crash-known");
+        let panel = actions.panel(daemon.address().node_id).unwrap();
+        panel.select(Some(conversation.clone()));
+        panel.refresh().unwrap();
+        let mut updates = panel.states();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let view = updates.next().await.unwrap().unwrap();
+                if !view.refreshing
+                    && view
+                        .owner_receipts
+                        .iter()
+                        .any(|r| r.command_id == "crashed-send" && r.needs_reconciliation)
+                {
+                    assert!(
+                        !view
+                            .owner_only
+                            .iter()
+                            .any(|r| r.command_id == "crashed-send")
+                    );
+                    assert_eq!(
+                        view.outbox
+                            .iter()
+                            .filter(|r| r.command_id == "crashed-send"
+                                && r.owner.as_ref().is_some_and(|r| r.needs_reconciliation))
+                            .count(),
+                        1
+                    );
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!panel.reconcile("unrelated".into()).unwrap());
         actions.refresh().unwrap();
         let refreshed =
             owner_receipt(&actions, "crashed-send", ChatCommandStatus::OutcomeUnknown).await;

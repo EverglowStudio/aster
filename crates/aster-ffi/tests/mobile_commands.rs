@@ -201,6 +201,7 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     let (a, b) = tokio::join!(actions.close(), actions.close());
     a.unwrap();
     b.unwrap();
+    assert_closed(actions.panel("offline-mac".into()));
     let closed = states.next().await.unwrap().unwrap();
     assert!(closed.closed && closed.live.is_none());
     assert!(states.next().await.is_none());
@@ -311,6 +312,11 @@ async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work
     })
     .await
     .unwrap();
+    assert!(
+        !panel
+            .send(chat.clone(), "unbound input".into(), None, "unbound".into())
+            .unwrap()
+    );
     panel.select(Some("retired".into()));
     assert!(
         !panel
@@ -329,6 +335,8 @@ async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work
     assert!(visible.next().await.unwrap().unwrap().closed);
     assert!(visible.next().await.is_none());
     assert_closed(panel.create_task(project, "closed".into(), None));
+    assert_closed(actions.panel("offline-mac".into()));
+    assert!(panel.current().outbox.is_empty());
     let sibling = library.conversations().unwrap();
     let durable = sibling.durable_commands().await.unwrap();
     let page = durable.page(0, 64).await.unwrap();

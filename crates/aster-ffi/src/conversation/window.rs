@@ -63,7 +63,9 @@ impl AsterConversations {
     pub fn window(&self) -> Result<Arc<AsterConversationWindow>, AsterError> {
         let mut current = self.window.lock().unwrap();
         self.ensure_open()?;
-        if let Some(window) = &*current {
+        if let Some(window) = &*current
+            && !window.inner.current().closed
+        {
             return Ok(window.clone());
         }
         let window = Arc::new(AsterConversationWindow {

@@ -42,12 +42,19 @@ final class ConversationCommands: ObservableObject {
 
     init(drain: ConversationDrain = ConversationDrain()) { self.drain = drain }
 
+    func bind(_ conversation: String?) {
+        if conversation == nil { opening?.cancel() }
+        guard let panel else { return }
+        panel.select(conversationId: conversation)
+        receive(panel.current())
+    }
+
     func open(view: AsterConversations, executionNode: String, conversation: String? = nil) async {
         if let closing { await closing.value }
         if let opening { await opening.value }
         guard !Task.isCancelled else { return }
-        if let panel, runtimeSnapshot?.route.targetNodeId == executionNode, available {
-            panel.select(conversationId: conversation)
+        if panel != nil, runtimeSnapshot?.route.targetNodeId == executionNode, available {
+            bind(conversation)
             return
         }
         await close()

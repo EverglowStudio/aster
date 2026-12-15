@@ -3,13 +3,14 @@ use crate::*;
 use aster_ui::CommandEndpoint as Actions;
 use futures::StreamExt;
 use rust_runtime::BoxStream;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(uniffi::Object)]
 pub struct AsterDurableConversationActions {
     pub(super) inner: Actions,
     pub(super) panel: Mutex<Option<Arc<AsterCommandPanel>>>,
     pub(super) metrics: aster_ui::UiMetrics,
+    pub(super) closed: OnceLock<crate::mobile::CloseResult>,
 }
 macro_rules! call {
     ($this:ident, $method:ident($($arg:expr),* $(,)?)) => {
@@ -28,6 +29,7 @@ impl AsterDurableConversationActions {
     ) -> Result<Arc<Self>, AsterError> {
         Ok(Arc::new(Self {
             panel: Mutex::new(None),
+            closed: OnceLock::new(),
             metrics,
             inner: Actions::Local(aster_ui::ConversationActions::borrow_runtime(runtime)?),
         }))
@@ -38,6 +40,7 @@ impl AsterDurableConversationActions {
     ) -> Result<Arc<Self>, AsterError> {
         Ok(Arc::new(Self {
             panel: Mutex::new(None),
+            closed: OnceLock::new(),
             metrics,
             inner: Actions::Daemon(aster_ui::DaemonActions::open(daemon).await?),
         }))
@@ -186,12 +189,29 @@ impl AsterDurableConversationActions {
     }
     /// Drains this view's RPC calls. Does not stop the library or daemon runtime.
     pub async fn close(&self) -> Result<(), AsterError> {
-        let panel = self.panel.lock().unwrap().clone();
-        let result = if let Some(panel) = panel {
-            panel.close().await
-        } else {
-            Ok(())
+        let done = {
+            let panel = self.panel.lock().unwrap();
+            self.closed
+                .get_or_init(|| {
+                    let panel = panel.clone();
+                    if let Some(panel) = &panel {
+                        panel.inner.stop_admission();
+                    }
+                    let actions = self.inner.clone();
+                    crate::mobile::own_close(async move {
+                        let result = match panel {
+                            Some(panel) => panel.close().await,
+                            None => Ok(()),
+                        };
+                        let closed = match actions {
+                            Actions::Local(inner) => inner.close().await,
+                            Actions::Daemon(inner) => inner.close().await,
+                        };
+                        result.and(closed.map_err(Into::into))
+                    })
+                })
+                .clone()
         };
-        result.and(call_async!(self, close()).map_err(Into::into))
+        crate::mobile::close_result(done).await
     }
 }

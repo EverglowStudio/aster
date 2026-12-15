@@ -125,7 +125,12 @@ impl Feature for Window {
     type View = WindowState;
 
     fn view(&self) -> WindowState {
-        self.view.clone()
+        let mut view = self.view.clone();
+        if self.location.conversation.is_some() {
+            // A pending conversation must never inherit the earlier create form.
+            view.project = None;
+        }
+        view
     }
     fn metrics(
         &self,

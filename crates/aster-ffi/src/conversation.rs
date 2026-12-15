@@ -277,6 +277,7 @@ impl AsterConversations {
         let _opening = self.opening_durable.try_acquire().map_err(|_| {
             weft_core::ConnectError::resource_exhausted("conversation command opens are full")
         })?;
+        self.ensure_open()?;
         let actions = if let Some(runtime) = &self.runtime {
             AsterDurableConversationActions::borrow(runtime.clone(), self.ui.metrics.clone())?
         } else if let Some(daemon) = &self.daemon {

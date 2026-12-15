@@ -51,8 +51,9 @@ final class ConversationModel: ObservableObject {
             self.stream = stream
             observing = Task { [weak self] in
                 do {
-                    for try await state in stream {
+                    for try await _ in stream {
                         guard let self, !Task.isCancelled else { return }
+                        let state = window.current()
                         self.frame = state
                         if let failure = state.cleanupError { self.cleanupError = failure.message }
                         if let node = state.executionNode {
@@ -66,8 +67,16 @@ final class ConversationModel: ObservableObject {
         } catch { reportOpenFailure(error) }
     }
 
-    func select(_ conversation: ChatConversation?) { window?.select(itemId: conversation?.itemId) }
-    func useProject(_ project: LibraryProject) { window?.useProject(project: project) }
+    func select(_ conversation: ChatConversation?) {
+        commands.bind(nil)
+        window?.select(itemId: conversation?.itemId)
+        frame = window?.current()
+    }
+    func useProject(_ project: LibraryProject) {
+        commands.bind(nil)
+        window?.useProject(project: project)
+        frame = window?.current()
+    }
     func refresh() { window?.refresh() }
     func nextConversations() { window?.nextConversations() }
     func firstTurns() { window?.firstTurns() }

@@ -1,9 +1,30 @@
-# Aster conversation UI
+# Aster product UI
 
-Portable Rust views over the existing conversation record conversation records and execution owner execution
-facts. There is no native adapter, host, PostgreSQL feature, renderer, scheduler
-or second persistent command queue in this crate. Apple can use this crate and
-`aster-client` without linking `aster-runtime`.
+Portable Rust views use the existing document client and execution owner. Apple
+can use this crate and `aster-client` without linking `aster-runtime`.
+
+## Product features
+
+`Workspace` owns published project and document selection, opaque link cursors,
+local source listings, and one active reader. The driver reopens a disconnected
+reader without resending a source mutation. Only a local daemon can use
+`SourceDraft` to register and select a source. Repeating a registration requires
+explicit input with the same workspace, daemon identity, title and root.
+
+`ConversationWindow` follows the latest four turns or an explicit page. It
+retires old readers on navigation and checks a captured window and item before
+advancing an entry. `CommandPanel` borrows the library or daemon actions. It
+admits one command at a time, validates the current route and complete live
+token, and merges an owner receipt only with the matching command and digest.
+Closing this panel joins accepted calls. Execution and durable receipts remain
+with their original owner.
+
+The `rust-state` features run on the existing actor or a serialized watch
+update. Only replaceable reads use a latest-task slot. Tests record synthetic
+inputs with `TestStore` and replay the features without executing effects.
+`Workspace::metrics` and `ConversationUi::metrics` are disabled initially. The
+optional bounded sink retains only typed event categories. Revocation clears
+the pending batch. Production code never records private input tapes.
 
 ## Views and lifetimes
 
@@ -34,8 +55,8 @@ same successor window, and later deltas/appends retain that window's offset.
 Loading/`Preparing` returns `FailedPrecondition`, unavailable bodies return
 `Unavailable`, and closed readers retain the existing closed error. First remains
 `page(None, limit)`; explicit cursor requests retain their strict version check.
-Apple captures the original reader and its generation with the entry ID, discarding
-requests and results from a replaced reader without forwarding them to its replacement.
+Apple passes the window identifier and the displayed entry ID to the Rust window.
+An entry on a retired window cannot navigate a replacement reader.
 
 `Unavailable(NotLoaded/AwaitingInitialization)` is separate from `Preparing` and
 a ready page. Conversation record still validates the complete body: a Weft `Ready`/zero-pending

@@ -9,6 +9,16 @@ use aster_codex_protocol::{ServerRequestToken, TurnTarget};
 use rust_state::{Context, Feature, Input, Step, TaskId};
 use std::sync::Arc;
 
+pub fn may_request_withdrawal(row: &OutboxEntry) -> bool {
+    !row.withdraw_requested
+}
+
+/// Once a withdrawal or an owner receipt exists, a previous attempt no longer
+/// describes current delivery.
+pub fn show_delivery(row: &OutboxEntry) -> bool {
+    row.owner.is_none() && may_request_withdrawal(row)
+}
+
 /// A control refers to one original thread and turn, even if another client sent it.
 pub fn control_target(receipt: &CommandReceipt) -> Option<TurnTarget> {
     if !matches!(
@@ -31,6 +41,7 @@ pub struct CommandPanelState {
     pub owner: Arc<CommandPage>,
     pub steer: Option<TurnTarget>,
     pub unconfirmed: Option<String>,
+    pub selected: Option<String>,
     pub busy: bool,
     pub refreshing: bool,
     pub closed: bool,
@@ -45,15 +56,35 @@ impl CommandPanelState {
     pub fn can_prepare(&self) -> bool {
         self.available() && !self.busy && self.unconfirmed.is_none()
     }
-    pub fn can_control(&self, target: &TurnTarget) -> bool {
+    fn receipts(&self) -> impl Iterator<Item = &CommandReceipt> {
+        self.outbox
+            .entries
+            .iter()
+            .filter_map(|v| v.owner.as_ref())
+            .chain(self.owner_only())
+    }
+
+    fn control_matches(&self, conversation: Option<&str>, target: &TurnTarget) -> bool {
         self.can_prepare()
+            && self.receipts().any(|receipt| {
+                receipt
+                    .conversation_id
+                    .as_deref()
+                    .is_some_and(|id| conversation.is_none_or(|v| v == id))
+                    && control_target(receipt).as_ref() == Some(target)
+            })
             && self
                 .runtime
                 .current_live()
                 .is_some_and(|live| live.observation.generation == target.generation)
     }
+    pub fn can_control(&self, target: &TurnTarget) -> bool {
+        self.control_matches(self.selected.as_deref(), target)
+    }
+
     pub fn can_answer(&self, conversation: &str, token: &ServerRequestToken) -> bool {
         self.can_prepare()
+            && self.selected.as_deref().is_none_or(|v| v == conversation)
             && self
                 .runtime
                 .current_live()
@@ -61,13 +92,32 @@ impl CommandPanelState {
     }
     pub fn owner_only(&self) -> impl Iterator<Item = &CommandReceipt> {
         self.owner.entries.iter().filter(|receipt| {
-            !self
-                .outbox
-                .entries
-                .iter()
-                .any(|row| row.command_id == receipt.command_id)
+            !self.outbox.entries.iter().any(|row| {
+                row.command_id == receipt.command_id && row.digest.as_ref() == Some(&receipt.digest)
+            })
         })
     }
+}
+
+// Owner and outbox pages have independent cursors. Only an exact command and
+// digest match can advance the receipt shown on a local entry.
+fn merged_page(outbox: &Arc<OutboxPage>, owner: &CommandPage) -> Arc<OutboxPage> {
+    let mut result = outbox.clone();
+    for (index, row) in outbox.entries.iter().enumerate() {
+        if let Some(receipt) = owner
+            .entries
+            .iter()
+            .find(|r| r.command_id == row.command_id)
+            && row.digest.as_ref() == Some(&receipt.digest)
+            && row
+                .owner
+                .as_ref()
+                .is_none_or(|old| old.revision < receipt.revision)
+        {
+            Arc::make_mut(&mut result).entries[index].owner = Some(receipt.clone());
+        }
+    }
+    result
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +142,8 @@ enum Access {
         token: ServerRequestToken,
     },
     Query(String),
-    Withdraw,
-    Reconcile,
+    Withdraw(String),
+    Reconcile(String),
 }
 
 #[derive(Clone)]
@@ -122,7 +172,6 @@ struct Panel {
     state: CommandPanelState,
     position: Position,
     reading: Option<TaskId>,
-    selected: Option<String>,
     call: Option<(String, Access)>,
 }
 
@@ -145,6 +194,7 @@ impl Panel {
                     has_more: false,
                 }),
                 steer: None,
+                selected: None,
                 unconfirmed: None,
                 busy: false,
                 refreshing: false,
@@ -154,7 +204,6 @@ impl Panel {
             },
             position: Position::default(),
             reading: None,
-            selected: None,
             call: None,
         }
     }
@@ -165,7 +214,7 @@ impl Panel {
             return false;
         }
         let selected =
-            |conversation: &String| self.selected.as_ref().is_none_or(|id| id == conversation);
+            |conversation: &String| state.selected.as_ref().is_none_or(|id| id == conversation);
         match access {
             Access::Create { node, valid_title } => {
                 state.can_prepare() && node == &state.runtime.target.node_id && *valid_title
@@ -178,25 +227,36 @@ impl Panel {
                 draft,
             } => {
                 state.can_prepare()
-                    && selected(conversation)
+                    && state.selected.as_ref() == Some(conversation)
                     && node == &state.runtime.target.node_id
                     && *has_text
                     && state.accepted_draft.as_ref() != Some(draft)
                     && target
                         .as_ref()
-                        .is_none_or(|target| state.can_control(target))
+                        .is_none_or(|target| state.control_matches(Some(conversation), target))
             }
             Access::Stop {
                 conversation,
                 target,
-            } => selected(conversation) && state.can_control(target),
+            } => selected(conversation) && state.control_matches(Some(conversation), target),
             Access::Respond {
                 conversation,
                 token,
             } => selected(conversation) && state.can_answer(conversation, token),
             Access::Query(id) => state.unconfirmed.as_ref() == Some(id),
-            Access::Withdraw => true,
-            Access::Reconcile => state.runtime.route.is_none(),
+            Access::Withdraw(id) => state
+                .outbox
+                .entries
+                .iter()
+                .any(|row| row.command_id == *id && may_request_withdrawal(row)),
+            Access::Reconcile(conversation) => {
+                selected(conversation)
+                    && state.runtime.route.is_none()
+                    && state.receipts().any(|receipt| {
+                        receipt.conversation_id.as_ref() == Some(conversation)
+                            && receipt.status == CommandStatus::OutcomeUnknown
+                    })
+            }
         }
     }
 }
@@ -243,7 +303,7 @@ impl Feature for Panel {
                 self.state.refreshing = false;
                 match reply {
                     Ok((outbox, owner)) => {
-                        self.state.outbox = outbox.clone();
+                        self.state.outbox = merged_page(outbox, owner);
                         self.state.owner = owner.clone();
                         cx.fact(Fact::Read);
                     }
@@ -293,10 +353,10 @@ impl Feature for Panel {
                 return;
             }
             Intent::Select(id) => {
-                if &self.selected != id {
+                if &self.state.selected != id {
                     self.state.steer = None;
                 }
-                self.selected = id.clone();
+                self.state.selected = id.clone();
                 return;
             }
             Intent::Steer(target) => {
@@ -374,12 +434,11 @@ impl Feature for Panel {
             }
             Intent::Close => {
                 cx.cancel_slot(&mut self.reading);
-                self.state.closed = true;
-                self.state.steer = None;
-                self.state.refreshing = false;
-                let runtime = Arc::make_mut(&mut self.state.runtime);
+                let mut runtime = self.state.runtime.as_ref().clone();
                 runtime.live = None;
                 runtime.closed = true;
+                *self = Self::new(runtime);
+                self.state.closed = true;
                 return;
             }
         }

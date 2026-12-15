@@ -84,6 +84,7 @@ final class ConversationOwnerFFIContracts: XCTestCase {
             XCTAssertFalse(commands.outbox.contains { $0.commandId == sendID })
             XCTAssertEqual(target.generation, commands.liveObservation?.observation.generation)
             let conversation = try await conversation(view, id: id)
+            commands.bind(id)
             let beforeControl = Set(commands.outbox.map(\.commandId))
             commands.steerTarget = target
             commands.draft = "Cross-client supplement"
@@ -147,6 +148,7 @@ final class ConversationOwnerFFIContracts: XCTestCase {
             let created = try XCTUnwrap(commands.outbox.first { !before.contains($0.commandId) })
             let id = try XCTUnwrap(created.conversationId)
             let conversation = try await conversation(view, id: id)
+            commands.bind(id)
             let beforeSend = Set(commands.outbox.map(\.commandId))
             let restart = (try? String(contentsOfFile: fixture.restarted, encoding: .utf8)).flatMap(Int.init) ?? 0
             commands.draft = text

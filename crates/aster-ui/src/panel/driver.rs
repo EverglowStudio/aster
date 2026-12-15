@@ -94,8 +94,8 @@ impl CommandAction {
                 conversation: conversation.clone(),
                 token: token.clone(),
             },
-            Self::Withdraw(_) => Access::Withdraw,
-            Self::Reconcile(_) => Access::Reconcile,
+            Self::Withdraw(id) => Access::Withdraw(id.clone()),
+            Self::Reconcile(conversation) => Access::Reconcile(conversation.clone()),
             Self::Query(id) => Access::Query(id.clone()),
         }
     }
@@ -121,7 +121,7 @@ impl CommandEndpoint {
     }
 
     async fn read(&self, position: Position) -> Result<(Arc<OutboxPage>, Arc<CommandPage>)> {
-        let mut outbox = call!(self, page(position.outbox, MAX_PAGE))?;
+        let outbox = call!(self, page(position.outbox, MAX_PAGE))?;
         let owner = match self {
             Self::Daemon(handle) => handle.receipts(position.owner, MAX_PAGE).await?,
             Self::Local(_) => CommandPage {
@@ -130,21 +130,6 @@ impl CommandEndpoint {
                 has_more: false,
             },
         };
-        // A newer owner page may precede the matching local outbox update.
-        for row in &mut outbox.entries {
-            if let Some(receipt) = owner
-                .entries
-                .iter()
-                .find(|receipt| row.command_id == receipt.command_id)
-                && row.digest.as_ref() == Some(&receipt.digest)
-                && row
-                    .owner
-                    .as_ref()
-                    .is_none_or(|old| old.revision < receipt.revision)
-            {
-                row.owner = Some(receipt.clone());
-            }
-        }
         Ok((Arc::new(outbox), Arc::new(owner)))
     }
 
@@ -222,6 +207,9 @@ pub struct CommandPanel {
 impl CommandPanel {
     pub fn open(endpoint: CommandEndpoint, node: &str, metrics: UiMetrics) -> Result<Self> {
         let current = endpoint.current();
+        if current.closed {
+            return Err(UiError::closed());
+        }
         if current.target.node_id != node {
             return Err(UiError::new(
                 "PermissionDenied",
@@ -303,6 +291,10 @@ impl CommandPanel {
             crate::task_lost,
         ));
         Ok(true)
+    }
+
+    pub fn stop_admission(&self) {
+        self.done.shutdown();
     }
 
     pub async fn close(&self) -> Result<()> {

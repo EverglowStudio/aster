@@ -56,15 +56,22 @@ impl From<aster_ui::CommandPanelState> for ChatCommandPanelState {
 
 #[derive(uniffi::Object)]
 pub struct AsterCommandPanel {
-    inner: aster_ui::CommandPanel,
+    pub(super) inner: aster_ui::CommandPanel,
 }
 
 #[uniffi::export]
 impl AsterDurableConversationActions {
     pub fn panel(&self, execution_node: String) -> Result<Arc<AsterCommandPanel>, AsterError> {
         let mut panel = self.panel.lock().unwrap();
+        if self.closed.get().is_some() {
+            return Err(aster_ui::UiError::closed().into());
+        }
         if let Some(current) = &*panel {
-            if current.inner.current().runtime.target.node_id != execution_node {
+            let state = current.inner.current();
+            if state.closed {
+                return Err(aster_ui::UiError::closed().into());
+            }
+            if state.runtime.target.node_id != execution_node {
                 return Err(
                     aster_ui::UiError::new("PermissionDenied", "Execution node mismatch").into(),
                 );

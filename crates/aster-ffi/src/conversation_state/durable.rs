@@ -33,6 +33,8 @@ pub struct ChatOutboxEntry {
     pub delivery: ChatOutboxDelivery,
     pub payload: ChatPayloadAvailability,
     pub withdraw_requested: bool,
+    pub may_request_withdrawal: bool,
+    pub show_delivery: bool,
     pub owner: Option<ChatReceipt>,
     pub relay: Option<ChatRelayReceipt>,
     pub withdrawal: Option<ChatWithdrawal>,
@@ -42,6 +44,8 @@ pub struct ChatOutboxEntry {
 impl From<outgoing::OutboxEntry> for ChatOutboxEntry {
     fn from(value: outgoing::OutboxEntry) -> Self {
         Self {
+            may_request_withdrawal: aster_ui::may_request_withdrawal(&value),
+            show_delivery: aster_ui::show_delivery(&value),
             command_id: value.command_id,
             workspace_id: value.target.workspace_id,
             execution_node_id: value.target.node_id,

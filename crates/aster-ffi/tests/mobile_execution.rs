@@ -256,6 +256,32 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
     }
 
     let sibling = conversations.durable_commands().await.unwrap();
+    let panel = sibling.panel(address.node_id.clone()).unwrap();
+    panel.select(Some(conversation.clone()));
+    assert!(panel.can_answer(conversation.clone(), actual.token.clone()));
+    let response = || {
+        vec![ChatAnswer {
+            question_id: "choice".into(),
+            answers: vec!["synthetic input".into()],
+        }]
+    };
+    let mut stale = actual.token.clone();
+    stale.ordinal += 1;
+    assert!(!panel.can_answer(conversation.clone(), stale.clone()));
+    assert!(
+        !panel
+            .respond_input(conversation.clone(), stale, response())
+            .unwrap()
+    );
+    panel.select(Some("other".into()));
+    assert!(!panel.can_answer(conversation.clone(), actual.token.clone()));
+    assert!(
+        !panel
+            .respond_input(conversation.clone(), actual.token.clone(), response())
+            .unwrap()
+    );
+    panel.select(Some(conversation.clone()));
+    assert!(sibling.page(0, 64).await.unwrap().entries.is_empty());
     actions.close().await.unwrap();
     assert!(actions.snapshot().closed && actions.snapshot().live.is_none());
     assert!(sibling.snapshot().live.is_some());
@@ -281,6 +307,16 @@ async fn tls_live_tokens_are_complete_and_revoked_while_offline_queue_stays_avai
     assert!(!disconnected.closed);
     assert!(disconnected.failure.is_none());
     assert!(sibling.snapshot().live.is_none());
+    // Admission synchronously checks the real route, even if the UI observer
+    // has not seen the disconnect yet.
+    assert!(
+        !panel
+            .respond_input(conversation.clone(), actual.token.clone(), response())
+            .unwrap()
+    );
+    assert!(!panel.can_answer(conversation, actual.token.clone()));
+    assert!(panel.current().can_prepare);
+    assert!(sibling.page(0, 64).await.unwrap().entries.is_empty());
     let queued = sibling
         .create_task(
             "after-loss".into(),

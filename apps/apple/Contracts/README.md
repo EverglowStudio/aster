@@ -17,24 +17,20 @@ also built with source and Mach-O checks. These results do not cover physical
 devices, real model output, manual UI/IME operation or the unoptimized Rust FFI
 profile, which exhausted a Swift cooperative thread's stack during its smoke run.
 
-`ConversationModel` owns one independent `AsterConversations` view, one metadata
-page and at most four active turn readers. Each reader shows one typed entry at a
-time, keeping the combined maximum of 512 blocks within content renderer's existing budget.
-Native controls follow opaque forward cursors, including empty pages. Rust
-validates body-version cursors. Organization changes reset live list cursors.
-The default latest window follows metadata pages of 64 while retaining only the
-last four rows; typed execution client has no reverse/tail API. This scan is owned and cancellable,
-opens no historical bodies and adds no history cache. Its cost for large histories
-must be measured centrally; it is not claimed as a constant-time tail query.
+`ConversationModel` owns a generated `AsterConversationWindow` stream. The Rust
+window keeps one page of metadata and at most four readers, each with one typed
+entry per page. Rust follows opaque forward cursors, validates body versions and
+resets live list cursors on organization changes. The latest window scans pages
+of 64 metadata rows, retaining four rows and opening only their bodies.
 No total count is inferred from a partial page. Entry/block pairs have stable
 display IDs; each Structured `aster:turn` Item remains one renderer turn. Rust
 validates `aster:contains` and `aster:causes` before producing the typed DTO;
 Swift consumes those facts and keeps graph classification outside the renderer.
 
-`ConversationCommands` retains native drafts and a possible unconfirmed command
-ID. Both Apple hosts use async `durableCommands()`, with no prepared handles or
-Swift replay payload. Catalyst uses the existing Unix daemon; mobile uses its
-existing library runtime. Rust persists intent before creating the User Item and
+`ConversationCommands` retains native drafts. The generated `AsterCommandPanel`
+projects the unconfirmed command ID and the active receipt pages. Both Apple
+hosts borrow the existing actions via `durableCommands()`. Catalyst uses the
+existing Unix daemon and mobile uses its existing library runtime. Rust persists intent before creating the User Item and
 recovers interrupted preparation with the same ID. Unknown delivery is queried,
 never automatically resent. Stop/steer keep the complete execution target;
 approval/input keep the full live token, including request ID kind and ordinal.
@@ -47,14 +43,10 @@ Return inserts a newline; Command-Return and the Send button explicitly submit.
 The draft remains editable while a command waits, and an acknowledged preparation
 only clears an unchanged draft. Secret answers use a native secure field.
 
-Selection retires reader streams, cancels their tasks and awaits close before
-opening the replacement window. `ConversationDrain` retains each resource in an
-independent, serialized task: cancelling a query or close waiter cannot cancel
-its generated Rust close future. Late reader, action and prepared-command
-results use the same ownership rule. Action acquisition remains cancellable and
-is joined before closing its controller. Background/library close has one shared
-owned task, joins query and drain tasks, awaits command observations, actions and
-the view, and preserves cleanup errors, including cancellation errors. Accepted
+The Rust window closes retired readers before opening replacements.
+`ConversationDrain` owns the generated close operations so a cancelled Swift
+waiter cannot cancel their cleanup. Closing the library first seals admission,
+joins its workspace and conversations, and preserves cleanup errors. Accepted
 execution remains owned by Rust; closing UI does not interrupt
 or withdraw it. The App integration must await this close before closing its
 existing library. Input drafts survive this in-process close/open; process-death
@@ -271,51 +263,15 @@ it is not a product API or model-execution assertion. The contracts do not prove
 real Chinese keyboard behavior, cross-device routes, offline recovery or a
 real Codex response.
 
-## Teardown repair delta (not run)
+## Teardown and navigation contracts
 
-The selected teardown repair adds only native lifecycle ownership and strengthens
-the first of the same two real FFI contracts. The generated Swift still calls
-`rustFutureHandle.cancel()` from `withTaskCancellationHandler`; waiting for a
-cancelled query alone is therefore insufficient. The repair never cancels its
-drain or whole-close task, and it retains teardown errors rather than interpreting
-`CancellationError` as success. Replacement queries await the previous query and
-reader drain; controller replacement and final library close join the owned
-action/command teardown as well.
-
-The contract first invokes the real generated reader `close()` from an
-already-cancelled task and requires its actual `CancellationError`. It then
-requires the same reader's close to complete through an independent drain whose
-waiter is already cancelled. This is a generated-FFI negative control, not a
-substitute implementation of the binding's cancellation handler.
-
-Native drain gates additionally hold a real old reader or command/action handle
-immediately before its generated close call. Rapid select/reload, controller
-replacement, and two cancelled library-close waiters must remain behind that
-gate; releasing it must finish real FFI close without a cleanup error. The gate
-only delays host scheduling. It cannot return a handle, close result, receipt or
-assistant output. It does not instrument an in-flight Rust close future, count
-internal body leases, or force a Rust Ready/openTurn handoff race. Late open
-results use the same drain code; their exact Rust handoff timing still needs
-central observation if required. These are unexecuted contract assertions.
-
-The original two-test count, all original assertions, the 15-second eventual
-deadline, 50-second XCTest limit and outer 15/60/15-second runner limits remain
-unchanged. `run-consumer.py` is unchanged. No new binding or public Rust API is
-required. The new Swift file is covered by the existing `Sources/**` glob; the
-central Tuist project must be refreshed when rebuilding the consumer.
-
-After integrating the independent delta, central validation should reuse the
-unchanged official binding and renderer receipts, rebuild the affected Apple
-consumer, and rebuild/run the Catalyst contract above with a fresh evidence
-directory (for example `.artifacts/s14-swift/r1-01`). Do not attribute the prior
-candidate's Simulator build to this changed Swift source. The renderer and
-binding results remain evidence for their unchanged inputs, subject to their
-normal source guards. No renderer rerun or Rust generation is required solely
-by this teardown delta.
-
-The single review is already complete. This source repair does not request another
-review. The embedded Latest control in a historical window remains
-backlog; display data and renderer behavior are unchanged.
+The generated cancellation check calls reader `close()` from a cancelled Swift
+task. The independent drain must still finish that reader's close. The host
+gates delay only real window and action teardown, without returning a synthetic
+result. Two cancelled close waiters and a controller replacement join the same
+drain. Selection, reload and stale entry checks use the window identifier
+returned by Rust. The Rust integration suite separately checks active leases
+and accepted command survival after observers close.
 
 ## Actual UI contract for both Apple hosts
 
