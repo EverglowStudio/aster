@@ -416,3 +416,96 @@ async fn changing_route_identities_requires_a_fresh_profile() {
         matches!(result, Err(aster_ffi::AsterError::Failure { code, .. }) if code == "FailedPrecondition")
     );
 }
+async fn workspace_until(
+    states: &mut (
+             impl Stream<Item = Result<aster_ffi::LibraryWorkspaceState, aster_ffi::AsterError>> + Unpin
+         ),
+    condition: impl Fn(&aster_ffi::LibraryWorkspaceState) -> bool,
+) -> aster_ffi::LibraryWorkspaceState {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = states.next().await.unwrap().unwrap();
+            assert!(state.error.is_none(), "{:?}", state.error);
+            if condition(&state) {
+                return state;
+            }
+        }
+    })
+    .await
+    .expect("workspace state unavailable")
+}
+
+#[tokio::test]
+async fn workspace_rejects_stale_links_drains_children_and_resumes_from_published_ids() {
+    let directory = tempfile::tempdir().unwrap();
+    let files = directory.path().join("published");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("notes.md"), "# Notes").unwrap();
+    std::fs::write(files.join("linked.txt"), "linked content").unwrap();
+    let database = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("library.sqlite").display()
+    );
+    publish(&database, &files).await;
+    let config = configuration(directory.path());
+    let library =
+        AsterLibrary::open_mobile(database.clone(), "library-test".into(), config.clone())
+            .await
+            .unwrap();
+    let workspace = library.clone().workspace().unwrap();
+    let view = library.conversations().unwrap();
+    let chat = view.window().unwrap();
+    let mut states = workspace.states();
+    let initial = workspace_until(&mut states, |s| !s.projects.entries.is_empty()).await;
+    let project = &initial.projects.entries[0];
+    assert_eq!(project.title, "Test project");
+    workspace.select_project(Some(project.item_id.clone()));
+    let listed = workspace_until(&mut states, |s| s.sources.entries.len() == 2).await;
+    assert!(!listed.can_manage && listed.local.entries.is_empty() && listed.selections.is_empty());
+    let id = listed
+        .sources
+        .entries
+        .iter()
+        .find(|v| v.relative_path == "notes.md")
+        .unwrap()
+        .item_id
+        .clone();
+    workspace.select_document(Some(id));
+    let showing = |state: &aster_ffi::LibraryWorkspaceState, expected: &str| {
+        state.document.as_ref().is_some_and(|doc| {
+            doc.document
+                .body
+                .as_ref()
+                .and_then(|body| body.text.as_deref())
+                == Some(expected)
+        })
+    };
+    let notes = workspace_until(&mut states, |s| showing(s, "# Notes")).await;
+    workspace.follow(notes.scope, "linked.txt".into());
+    let linked = workspace_until(&mut states, |s| showing(s, "linked content")).await;
+    assert!(linked.scope > notes.scope);
+    workspace.reload();
+    workspace.follow(linked.scope, "notes.md".into());
+    let reloaded = workspace_until(&mut states, |s| {
+        s.scope > linked.scope && !s.loading && showing(s, "linked content")
+    })
+    .await;
+    assert_eq!(reloaded.selected.unwrap().relative_path, "linked.txt");
+    let bookmark = workspace.position().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), library.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(chat.current().closed);
+    workspace_until(&mut states, |s| s.closed).await;
+    assert!(states.next().await.is_none());
+    assert!(library.clone().workspace().is_err());
+    let library = AsterLibrary::open_mobile(database, "library-test".into(), config)
+        .await
+        .unwrap();
+    let workspace = library.clone().workspace().unwrap();
+    workspace.resume(bookmark);
+    let restored = workspace_until(&mut workspace.states(), |s| showing(s, "linked content")).await;
+    assert_eq!(restored.project.unwrap().item_id, project.item_id);
+    library.close().await.unwrap();
+}

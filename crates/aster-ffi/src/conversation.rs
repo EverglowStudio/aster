@@ -30,7 +30,7 @@ pub struct AsterConversations {
     closing: AtomicBool,
     actions: Mutex<Vec<Weak<AsterConversationActions>>>,
     durable_actions: Mutex<Vec<Weak<AsterDurableConversationActions>>>,
-    opening_durable: tokio::sync::Semaphore,
+    opening_durable: Arc<tokio::sync::Semaphore>,
     closed: OnceLock<crate::mobile::CloseResult>,
 }
 
@@ -73,7 +73,7 @@ impl AsterConversations {
             closing: AtomicBool::new(false),
             actions: Mutex::new(vec![]),
             durable_actions: Mutex::new(vec![]),
-            opening_durable: tokio::sync::Semaphore::new(8),
+            opening_durable: Arc::new(tokio::sync::Semaphore::new(8)),
             closed: OnceLock::new(),
         }))
     }
@@ -97,7 +97,7 @@ impl AsterConversations {
             closing: AtomicBool::new(false),
             actions: Mutex::new(vec![]),
             durable_actions: Mutex::new(vec![]),
-            opening_durable: tokio::sync::Semaphore::new(8),
+            opening_durable: Arc::new(tokio::sync::Semaphore::new(8)),
             closed: OnceLock::new(),
         }))
     }
@@ -126,7 +126,7 @@ impl AsterConversations {
             closing: AtomicBool::new(false),
             actions: Mutex::new(vec![]),
             durable_actions: Mutex::new(vec![]),
-            opening_durable: tokio::sync::Semaphore::new(8),
+            opening_durable: Arc::new(tokio::sync::Semaphore::new(8)),
             closed: OnceLock::new(),
         }))
     }
@@ -137,14 +137,15 @@ impl AsterLibrary {
     /// Reuses the existing document replica/IPC connection; no additional SQLite Owner.
     pub fn conversations(&self) -> Result<Arc<AsterConversations>, AsterError> {
         let (client, workspace) = self.conversation_context()?;
-        if let Some(runtime) = self.command_runtime() {
-            return AsterConversations::from_runtime(client, workspace, runtime);
-        }
-        if let Some(daemon) = self.command_daemon() {
-            return AsterConversations::from_daemon(daemon, false);
-        }
-        let local = client.connection().is_none();
-        AsterConversations::from_clients(client, workspace, None, None, local)
+        let view = if let Some(runtime) = self.command_runtime() {
+            AsterConversations::from_runtime(client, workspace, runtime)?
+        } else if let Some(daemon) = self.command_daemon() {
+            AsterConversations::from_daemon(daemon, false)?
+        } else {
+            let local = client.connection().is_none();
+            AsterConversations::from_clients(client, workspace, None, None, local)?
+        };
+        self.retain_conversations(view)
     }
 }
 
@@ -324,6 +325,7 @@ impl AsterConversations {
                     .filter_map(|v| v.upgrade())
                     .collect::<Vec<_>>();
                 let ui = self.ui.clone();
+                let opening = self.opening_durable.clone();
                 let window = self.window.lock().unwrap().take();
                 let durable_actions = std::mem::take(&mut *self.durable_actions.lock().unwrap())
                     .into_iter()
@@ -331,6 +333,10 @@ impl AsterConversations {
                     .collect::<Vec<_>>();
                 let client = self.owns_client.then(|| self.client.clone());
                 crate::mobile::own_close(async move {
+                    let _drained = opening
+                        .acquire_many(8)
+                        .await
+                        .expect("admission semaphore remains open");
                     let mut result = Ok(());
                     if let Some(window) = window {
                         result = window.close().await;

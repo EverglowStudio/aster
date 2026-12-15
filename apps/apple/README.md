@@ -26,13 +26,10 @@ iOS continues to use a SwiftUI `Button`. Both platforms keep the original disabl
 
 Projects and documents occupy one visible page of at most 64 entries. Next replaces the page; an empty filtered page can still have a next cursor. Real organization changes reset live cursors. Two-second health heartbeats do not trigger page reloads. Source invalidations have their own daemon stream, so a failed first publication without a Document Item remains visible in Sources. Invalidation revisions are subscription-local wakeups, not publication receipts.
 
-Relative links use `resolveDocumentLink(itemId:relativeHref:after:limit:)`, returning `DocumentLinkPage { identities, nextCursor }`. The FFI maps one document host/client page and does not scan the graph. Native navigation awaits pages of 64 in one cancelable task and retains only the current opaque cursor. An empty page with a cursor continues; an empty terminal page means no match. A match contains one identity and no cursor. Item storage organization epoch/change changes invalidate the lookup: the FFI preserves document host/client `Aborted` as `CatalogChanged`, and Swift restarts from the first page even if the watch has not arrived. Watch invalidation also discards pending page/source results and restarts. Cursors are never parsed or logged in Swift. Changing selection or closing cancels the task; additional link clicks while it is busy do not stack more tasks. There is no total-project/item scan quota or arbitrary total-page cap.
+The Rust workspace follows relative links one published page of 64 at a time. It follows empty continuations, restarts after catalog invalidation during either page or source lookup, and retires old tasks on selection changes, reload and close. Swift forwards relative links with their captured workspace and document scope. External links and clipboard actions remain native. The low-level `resolveDocumentLink` API still exposes a single page and reports `CatalogChanged` for an invalidated cursor.
 
-`AsterDocumentReader.states()` combines typed document and connection facts in Rust. A ready empty body differs from a missing body. Cached content, downloading, readable, unavailable and errors remain distinct. Connection success does not claim synchronization is current. Source errors/missing/deselected statuses preserve the last published text without calling a nonexistent body empty.
+One Rust task owns the active document reader and observes the latest requested scope. First-open failures and exhausted readers retry after one second, independently of connection notifications. Once selection was attempted, reconnect only observes the published body. Reload requests a new reader and WebView. Native foreground transitions retain only an opaque reading position scoped to the library identity. Closing the library drains the workspace, borrowed readers and conversation views before releasing the runtime.
 
-Rust retries read-only subscriptions after a bounded one-second delay, one attempt per subscription. IPC reconnect first revalidates Describe and then waits for real state. Source commands are never automatically retried. An uncertain write reports `OutcomeUnknown` and asks the user to query Sources; an identical registration retry in the current app process retains the single input draft's original command ID. Select/deselect require a new explicit user action. Native foreground transitions coalesce into a serialized lifecycle; `.inactive` keeps the runtime, `.background` closes subscriptions/readers/routes/Owner and `.active` reopens the same private replica. Unix close only confirms local cancellation/draining; it cannot acknowledge daemon shutdown. Closing Catalyst never shuts down the daemon. No mobile background execution is claimed.
-
-The native reader lifecycle holds one close/open task and one coalesced pending intent. A failed first open retries the still-selected document after one second even when no document state exists. Both a restored connection and a later exhausted reader can request recovery; their event order does not determine whether recovery happens. Reload reader rebuilds the Rust reader as well as the WebView. Error text survives retry attempts until a real healthy reader state arrives; cleanup errors remain visible separately. Closing cancels and awaits this lifecycle before closing readers/library, and retired reader events are fenced by a reader generation. Existing Connect and watch timeouts are unchanged.
 
 ## Conversation commands
 
@@ -129,39 +126,19 @@ After choosing an installed iPhone simulator, native transport tests are:
 xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
   -configuration Debug -destination "platform=iOS Simulator,id=$ASTER_SIMULATOR" \
   -derivedDataPath apps/apple/.build/DerivedData-simulator -jobs 2 \
-  -only-testing:AsterTests/RendererTransferTests \
-  -only-testing:AsterTests/DocumentReaderLifecycleTests \
-  -only-testing:AsterTests/DocumentLinkLookupTests CODE_SIGNING_ALLOWED=NO test
+  -only-testing:AsterTests/RendererTransferTests CODE_SIGNING_ALLOWED=NO test
 ```
 
 The three XCTest cases cover complete large Unicode/script-text round trips, stale/wrong ACK fencing and encoded JSON budget overhead. Three new Rust library tests use actual Publisher/SQLite/route/typed streams for a >1 MiB cached body, independent subscribers, links, drop/close/reopen, organization arriving before its body, and rejecting a changed route identity before opening the Owner. The organization-only case deliberately transfers only organization updates and is not an end-to-end synchronization claim. Existing document persistence Rust contracts remain in the same FFI test command.
 
-Five additional `DocumentReaderLifecycleTests` cover first-open failure with no document state, both orders of connection restoration versus reader exhaustion, 100 busy Reload/recovery requests coalescing to one next attempt, and cancellation during backoff. The tests control operation suspension and count concurrent operations; the maximum is one. They exercise the production lifecycle coordinator, not a fake library in the product. Their controlled operations establish scheduling only; actual new body arrival still requires the real daemon scenario below. These tests have not been run by the implementation worker.
-
-Six `DocumentLinkLookupTests` cover empty continuations and a late match, terminal absence, watch invalidation during both page and source reads, `CatalogChanged` before any watch, cancellation, and preserving page errors. They establish native cursor consumption only. The FFI publication test now consumes real link pages of one, asserts a filtered empty page retains its cursor, validates the page limit, and checks that a real project rename makes the prior cursor return `CatalogChanged`. It keeps the original link/content/close assertions. Document host/client owns the real parent/child traversal and per-call query-count contracts; these Swift cases do not substitute for them.
-
-For link pagination validation, run the FFI publication contract and regenerate the bindings before running the native lookup cases:
+The Rust workspace tests cover reader recovery, filtered link pages, catalog invalidation and stale completions. The library contract exercises published bodies, closing a library with open windows and resuming a checked reading position on a new handle.
 
 ```sh
-CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 cargo test --locked -p aster-ffi --test library mobile_reads_real_publications_offline_and_reopens_without_writes
-python3 tools/apple.py --offline bindings
-python3 tools/apple.py --offline build --platform simulator
-xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
-  -configuration Debug -destination "platform=iOS Simulator,id=$ASTER_SIMULATOR" \
-  -derivedDataPath apps/apple/.build/DerivedData-simulator -jobs 2 \
-  -only-testing:AsterTests/DocumentLinkLookupTests CODE_SIGNING_ALLOWED=NO test
+cargo test --locked -p aster-ui --lib workspace::tests
+cargo test --locked -p aster-ffi --test library
 ```
 
-In the real source fixture, follow a relative link whose target lies beyond the first 64 children and verify the target's published text. Repeat with organization changes while lookup is in progress, then with selection/close canceling lookup; old results must not navigate. Document host/client's deterministic graph tests establish late parent/child edge ordering, and the native cases establish both watch/error restart paths. Keep these evidence scopes separate and preserve all existing timeouts.
-
-For the selected failed-first-open recovery repair only, the coordinator can run the focused contract after integrating the current Apple bindings:
-
-```sh
-xcodebuild -workspace apps/apple/Aster.xcworkspace -scheme Aster \
-  -configuration Debug -destination "platform=iOS Simulator,id=$ASTER_SIMULATOR" \
-  -derivedDataPath apps/apple/.build/DerivedData-simulator -jobs 2 \
-  -only-testing:AsterTests/DocumentReaderLifecycleTests CODE_SIGNING_ALLOWED=NO test
-```
+In the real source fixture, follow a relative link whose target lies beyond the first 64 children. Repeat while publication changes and while selection or close cancels lookup. Only the current reader may navigate.
 
 ## Actual simulator and Catalyst operation
 

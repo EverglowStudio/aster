@@ -126,7 +126,6 @@ private struct DocumentReaderView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var fontScale = 1.0
-    @State private var rendererID = makeUUIDv7()
     @State private var rendererError: String?
 
     var body: some View {
@@ -149,12 +148,13 @@ private struct DocumentReaderView: View {
                     .accessibilityIdentifier("aster.reader.error")
             }
             if model.isOpen, let state = model.document, let source = model.selectedSource {
+                let follow = model.followLink
                 DocumentWebView(display: DocumentDisplay(state: state.document, markdown: source.markdown,
                     subtitle: source.relativePath.utf16.count <= 512 ? source.relativePath : nil,
                     theme: colorScheme == .dark ? "dark" : "light",
-                    scale: min(2, max(0.85, fontScale))), onLink: handleLink,
+                    scale: min(2, max(0.85, fontScale))), onLink: { handleLink($0, follow: follow) },
                     onError: { rendererError = $0 })
-                    .id(rendererID).accessibilityIdentifier("aster.reader.webview")
+                    .id(model.scope).accessibilityIdentifier("aster.reader.webview")
             } else if model.isOpen {
                 ProgressView("Opening document").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -162,13 +162,14 @@ private struct DocumentReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .onChange(of: model.scope) { _ in rendererError = nil }
         .navigationTitle(model.selectedSource?.title ?? "Document")
         .navigationBarTitleDisplayMode(.inline)
         #if targetEnvironment(macCatalyst)
         .preference(key: NativeToolbarActionsKey.self, value: [
             NativeToolbarAction("Reload reader", systemImage: "arrow.clockwise",
                                 isDisabled: !model.isOpen, identifier: "aster.reader.reload") {
-                rendererError = nil; rendererID = makeUUIDv7(); model.reloadReader()
+                rendererError = nil; model.reloadReader()
             },
         ])
         #else
@@ -176,7 +177,7 @@ private struct DocumentReaderView: View {
             ToolbarItem(id: "aster.reader.reload", placement: .primaryAction) {
                 ToolbarActionButton("Reload reader", systemImage: "arrow.clockwise",
                                     isDisabled: !model.isOpen, accessibilityIdentifier: "aster.reader.reload") {
-                    rendererError = nil; rendererID = makeUUIDv7(); model.reloadReader()
+                    rendererError = nil; model.reloadReader()
                 }
             }
         }
@@ -196,12 +197,12 @@ private struct DocumentReaderView: View {
         }
     }
 
-    private func handleLink(_ href: String) {
+    private func handleLink(_ href: String, follow: (String) -> Void) {
         if let url = URL(string: href), let scheme = url.scheme?.lowercased() {
             guard ["https", "http", "mailto"].contains(scheme), url.user == nil, url.password == nil else { return }
             openURL(url)
         } else if !href.hasPrefix("//") && !href.hasPrefix("/") {
-            model.openDocumentLink(href)
+            follow(href)
         }
     }
 }

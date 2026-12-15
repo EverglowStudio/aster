@@ -23,8 +23,6 @@ pub mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library_state;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod library_watch;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod mobile;
 #[cfg(not(target_arch = "wasm32"))]
 pub use library::*;

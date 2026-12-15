@@ -7,7 +7,7 @@ use futures::{
 use std::time::Duration;
 use weft_core::{CancellationToken, ConnectError};
 
-pub(crate) fn reconnect<T: Send + 'static>(
+pub fn reconnect<T: Send + 'static>(
     stop: CancellationToken,
     open: impl Fn() -> BoxStream<'static, Result<T, ConnectError>> + Send + 'static,
     heartbeat: bool,
@@ -38,4 +38,41 @@ pub(crate) fn reconnect<T: Send + 'static>(
                 Box::pin(weft_core::sleep(Duration::from_secs(1)))).await { return; }
         }
     })
+}
+
+use aster_client::{DaemonClient, DocumentCatalog, SourceChange};
+use weft_core::items::ItemSpaceState;
+
+pub fn catalog(
+    catalog: DocumentCatalog,
+    daemon: Option<DaemonClient>,
+) -> BoxStream<'static, Result<ItemSpaceState, ConnectError>> {
+    reconnect(
+        catalog.platform_client().lifetime(),
+        move || {
+            let catalog = catalog.clone();
+            let daemon = daemon.clone();
+            Box::pin(async_stream::try_stream! {
+                if let Some(daemon) = daemon { daemon.describe().await?; }
+                let mut states = catalog.watch();
+                while let Some(value) = states.next().await { yield value?; }
+            })
+        },
+        true,
+    )
+}
+
+pub fn sources(daemon: DaemonClient) -> BoxStream<'static, Result<SourceChange, ConnectError>> {
+    reconnect(
+        daemon.platform_client().lifetime(),
+        move || {
+            let daemon = daemon.clone();
+            Box::pin(async_stream::try_stream! {
+                daemon.describe().await?;
+                let mut changes = daemon.source_changes();
+                while let Some(value) = changes.next().await { yield value?; }
+            })
+        },
+        false,
+    )
 }

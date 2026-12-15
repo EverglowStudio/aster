@@ -1,4 +1,5 @@
 //! Read-only product sessions and a separate, local-only source control capability.
+mod workspace;
 use crate::{
     mobile::{CloseResult, LibraryClose, MobileRuntime, close_result, failure, route_error},
     *,
@@ -7,21 +8,23 @@ use aster_client::{DaemonClient, DocumentCatalog};
 use futures::{StreamExt, future, stream};
 use rust_runtime::BoxStream;
 use std::sync::{
-    Arc, Weak,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 use weft_core::{
     CancellationToken,
     client::Client,
-    items::GetItem,
     peer::{DiscoveryEvent, DiscoveryKind},
 };
+pub use workspace::*;
 
 #[derive(uniffi::Object)]
 pub struct AsterLibrary {
     client: Client,
     catalog: DocumentCatalog,
-    mobile: Option<MobileRuntime>,
+    mobile: Option<Arc<MobileRuntime>>,
+    children: Arc<Mutex<Children>>,
+    opening: Arc<tokio::sync::RwLock<()>>,
     daemon: Option<DaemonClient>,
     closing: AtomicBool,
     closed: Arc<LibraryClose>,
@@ -31,6 +34,17 @@ impl AsterLibrary {
     pub(crate) fn conversation_context(&self) -> Result<(Client, String), AsterError> {
         self.ensure_open()?;
         Ok((self.client.clone(), self.catalog.space().workspace_id))
+    }
+
+    pub(crate) fn retain_conversations(
+        &self,
+        view: Arc<AsterConversations>,
+    ) -> Result<Arc<AsterConversations>, AsterError> {
+        let mut children = self.children.lock().unwrap();
+        self.ensure_open()?;
+        children.conversations.retain(|r| r.strong_count() > 0);
+        children.conversations.push(Arc::downgrade(&view));
+        Ok(view)
     }
 
     pub(crate) fn command_daemon(&self) -> Option<DaemonClient> {
@@ -66,10 +80,19 @@ impl AsterLibrary {
                 return Err(error.into());
             }
         };
+        let mobile = Arc::new(mobile);
+        let closing = mobile.clone();
+        let children = Arc::new(Mutex::new(Children::default()));
+        let opening = Arc::new(tokio::sync::RwLock::new(()));
+        let closed = Children::close_before(children.clone(), opening.clone(), async move {
+            closing.close().await
+        });
         Ok(Arc::new(Self {
             client,
             catalog,
-            closed: mobile.closed.clone(),
+            opening,
+            children,
+            closed,
             mobile: Some(mobile),
             daemon: None,
             closing: AtomicBool::new(false),
@@ -106,16 +129,7 @@ impl AsterLibrary {
     /// Fetch one replicated source by identity; links never grant a filesystem capability.
     pub async fn source(&self, item_id: String) -> Result<LibrarySource, AsterError> {
         self.verify_daemon().await?;
-        let item = self
-            .client
-            .item_get(GetItem {
-                space: self.catalog.space(),
-                item_id,
-            })
-            .await?;
-        aster_client::source_from_item(&item)?
-            .map(Into::into)
-            .ok_or_else(|| failure("NotFound", "The published document is unavailable."))
+        Ok(aster_ui::publication(&self.catalog, item_id).await?.into())
     }
 
     pub fn changes(&self) -> BoxStream<'static, Result<LibraryChange, AsterError>> {
@@ -189,25 +203,23 @@ impl AsterLibrary {
         self: Arc<Self>,
         item_id: String,
     ) -> Result<Arc<AsterDocumentReader>, AsterError> {
-        // Only published documents enter the product reader. No free-form create/save entry point.
-        self.source(item_id.clone()).await?;
-        let workspace = self.catalog.space().workspace_id;
-        let inner = if self.mobile.is_some() {
-            aster_core::ItemDocumentSession::open_selected(self.client.clone(), workspace, item_id)
-                .await?
-        } else {
-            self.daemon
-                .as_ref()
-                .ok_or_else(|| failure("FailedPrecondition", "The daemon reader is unavailable."))?
-                .select_body(item_id.clone())
-                .await?;
-            aster_core::ItemDocumentSession::open(self.client.clone(), workspace, item_id).await?
-        };
-        Ok(Arc::new(AsterDocumentReader {
+        let _opening = self.opening.read().await;
+        self.ensure_open()?;
+        let inner =
+            aster_ui::open_publication(&self.catalog, self.daemon.as_ref(), item_id).await?;
+        let reader = Arc::new(AsterDocumentReader {
             inner,
             library: Arc::downgrade(&self),
             stop: CancellationToken::new(),
-        }))
+        });
+        if self.closing.load(Ordering::Acquire) {
+            reader.close().await?;
+            return Err(aster_ui::UiError::closed().into());
+        }
+        let mut children = self.children.lock().unwrap();
+        children.readers.retain(|r| r.strong_count() > 0);
+        children.readers.push(Arc::downgrade(&reader));
+        Ok(reader)
     }
 
     pub async fn resolve_document_link(
@@ -326,21 +338,7 @@ impl AsterLibrary {
     fn catalog_states(
         &self,
     ) -> BoxStream<'static, Result<weft_core::items::ItemSpaceState, weft_core::ConnectError>> {
-        let catalog = self.catalog.clone();
-        let daemon = self.daemon.clone();
-        crate::library_watch::reconnect(
-            self.client.lifetime(),
-            move || {
-                let catalog = catalog.clone();
-                let daemon = daemon.clone();
-                Box::pin(async_stream::try_stream! {
-                    if let Some(daemon) = daemon { daemon.describe().await?; }
-                    let mut states = catalog.watch();
-                    while let Some(value) = states.next().await { yield value?; }
-                })
-            },
-            true,
-        )
+        aster_ui::observation::catalog(self.catalog.clone(), self.daemon.clone())
     }
 }
 
@@ -427,11 +425,15 @@ impl AsterDaemonControl {
     ) -> Result<Arc<Self>, AsterError> {
         let daemon = DaemonClient::connect_ipc(&socket_path, workspace_id).await?;
         let closing = daemon.clone();
-        let closed = LibraryClose::new(async move {
+        let children = Arc::new(Mutex::new(Children::default()));
+        let opening = Arc::new(tokio::sync::RwLock::new(()));
+        let closed = Children::close_before(children.clone(), opening.clone(), async move {
             // Unix has no remote cleanup ACK; this verifies local draining.
             closing.close().await.map_err(Into::into)
         });
         let library = Arc::new(AsterLibrary {
+            children,
+            opening,
             client: daemon.platform_client(),
             catalog: daemon.catalog(),
             mobile: None,
@@ -502,32 +504,18 @@ impl AsterDaemonControl {
         match self.daemon() {
             Ok(daemon) => {
                 let daemon = daemon.clone();
-                Box::pin(
-                    crate::library_watch::reconnect(
-                        self.library.client.lifetime(),
-                        move || {
-                            let daemon = daemon.clone();
-                            Box::pin(async_stream::try_stream! {
-                                daemon.describe().await?;
-                                let mut changes = daemon.source_changes();
-                                while let Some(value) = changes.next().await { yield value?; }
-                            })
+                Box::pin(aster_ui::observation::sources(daemon).map(|value| {
+                    Ok(match value {
+                        Ok(value) => LibrarySourceChange {
+                            revision: Some(value.revision),
+                            error: None,
                         },
-                        false,
-                    )
-                    .map(|value| {
-                        Ok(match value {
-                            Ok(value) => LibrarySourceChange {
-                                revision: Some(value.revision),
-                                error: None,
-                            },
-                            Err(error) => LibrarySourceChange {
-                                revision: None,
-                                error: Some(error.into()),
-                            },
-                        })
-                    }),
-                )
+                        Err(error) => LibrarySourceChange {
+                            revision: None,
+                            error: Some(error.into()),
+                        },
+                    })
+                }))
             }
             Err(error) => Box::pin(stream::once(future::ready(Err(error)))),
         }

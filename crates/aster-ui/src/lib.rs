@@ -4,11 +4,13 @@ mod command_runtime;
 mod commands;
 mod daemon_commands;
 mod metrics;
+pub mod observation;
 mod pages;
 mod panel;
 mod turn;
 mod types;
 mod window;
+mod workspace;
 
 pub use catalog::ConversationUi;
 pub use command_runtime::*;
@@ -20,6 +22,7 @@ pub use turn::TurnReader;
 pub use types::*;
 pub use weft_ui::{UiError, UiPhase};
 pub use window::{ConversationWindow, WindowState};
+pub use workspace::*;
 pub type Result<T> = std::result::Result<T, UiError>;
 type Completion = weft_core::task::Owned<Result<()>>;
 
