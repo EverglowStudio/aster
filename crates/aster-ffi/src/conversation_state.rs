@@ -360,6 +360,8 @@ pub enum ChatCommandFailure {
 }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatReceipt {
+    pub control_target: Option<crate::ChatTurnTarget>,
+    pub needs_reconciliation: bool,
     pub command_id: String,
     pub digest: Vec<u8>,
     pub conversation_id: Option<String>,
@@ -375,6 +377,11 @@ pub struct ChatReceipt {
 impl From<command::CommandReceipt> for ChatReceipt {
     fn from(v: command::CommandReceipt) -> Self {
         Self {
+            control_target: aster_ui::control_target(&v).map(Into::into),
+            needs_reconciliation: matches!(
+                v.status,
+                command::CommandStatus::OutcomeUnknown | command::CommandStatus::AwaitingResolution
+            ),
             command_id: v.command_id,
             digest: v.digest,
             conversation_id: v.conversation_id,

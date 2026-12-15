@@ -63,15 +63,7 @@ final class ConversationPresentationTests: XCTestCase {
         XCTAssertEqual(stoppedBlocks[0]["state"] as? String, "interrupted")
     }
 
-    func testOnlyCompleteRunningReceiptIdentityCanTargetAControl() {
-        var receipt = ChatReceipt(commandId: "command", digest: Data(), conversationId: "conversation", acceptedSequence: 1,
-            revision: 2, status: .running, failure: nil, threadId: "thread", turnId: "turn", generation: "generation", publicationPending: true)
-        XCTAssertEqual(controlTarget(receipt), ChatTurnTarget(generation: "generation", threadId: "thread", turnId: "turn"))
-        receipt.generation = nil
-        XCTAssertNil(controlTarget(receipt))
-        receipt.generation = "generation"
-        receipt.status = .outcomeUnknown
-        XCTAssertNil(controlTarget(receipt))
+    func testWithdrawalAndDeliveryLabelsDistinguishOwnerDecisions() {
         XCTAssertNotEqual(withdrawalLabel(.awaitingOwner), withdrawalLabel(.withdrawn))
         XCTAssertNotEqual(withdrawalLabel(.tooLate), withdrawalLabel(.withdrawn))
         XCTAssertNotEqual(deliveryLabel(.relayAccepted), commandStatusLabel(.completed))

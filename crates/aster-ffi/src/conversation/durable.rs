@@ -1,16 +1,15 @@
 //! Thin typed actions over the library runtime or the daemon-owned Unix runtime.
 use crate::*;
+use aster_ui::CommandEndpoint as Actions;
 use futures::StreamExt;
 use rust_runtime::BoxStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-enum Actions {
-    Local(Arc<aster_ui::RuntimeActions>),
-    Daemon(Arc<aster_ui::DaemonActions>),
-}
 #[derive(uniffi::Object)]
 pub struct AsterDurableConversationActions {
-    inner: Actions,
+    pub(super) inner: Actions,
+    pub(super) panel: Mutex<Option<Arc<AsterCommandPanel>>>,
+    pub(super) metrics: aster_ui::UiMetrics,
 }
 macro_rules! call {
     ($this:ident, $method:ident($($arg:expr),* $(,)?)) => {
@@ -23,15 +22,23 @@ macro_rules! call_async {
     };
 }
 impl AsterDurableConversationActions {
-    pub(super) fn borrow(runtime: Arc<aster_ui::CommandRuntime>) -> Result<Arc<Self>, AsterError> {
+    pub(super) fn borrow(
+        runtime: Arc<aster_ui::CommandRuntime>,
+        metrics: aster_ui::UiMetrics,
+    ) -> Result<Arc<Self>, AsterError> {
         Ok(Arc::new(Self {
+            panel: Mutex::new(None),
+            metrics,
             inner: Actions::Local(aster_ui::ConversationActions::borrow_runtime(runtime)?),
         }))
     }
     pub(super) async fn daemon(
         daemon: aster_client::DaemonClient,
+        metrics: aster_ui::UiMetrics,
     ) -> Result<Arc<Self>, AsterError> {
         Ok(Arc::new(Self {
+            panel: Mutex::new(None),
+            metrics,
             inner: Actions::Daemon(aster_ui::DaemonActions::open(daemon).await?),
         }))
     }
@@ -179,6 +186,12 @@ impl AsterDurableConversationActions {
     }
     /// Drains this view's RPC calls. Does not stop the library or daemon runtime.
     pub async fn close(&self) -> Result<(), AsterError> {
-        call_async!(self, close()).map_err(Into::into)
+        let panel = self.panel.lock().unwrap().clone();
+        let result = if let Some(panel) = panel {
+            panel.close().await
+        } else {
+            Ok(())
+        };
+        result.and(call_async!(self, close()).map_err(Into::into))
     }
 }

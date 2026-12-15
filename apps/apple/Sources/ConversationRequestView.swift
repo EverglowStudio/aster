@@ -12,7 +12,7 @@ struct ConversationRequestView: View {
 
     private var current: ChatPendingRequest? { commands.requests.first { $0.token == request.token && $0.conversationId == request.conversationId } }
     private var live: Bool { current != nil }
-    private var enabled: Bool { live && current?.responding == false && commands.canPrepare }
+    private var enabled: Bool { commands.canAnswer(request) }
 
     var body: some View {
         NavigationStack {

@@ -56,7 +56,7 @@ final class ConversationModel: ObservableObject {
                         self.frame = state
                         if let failure = state.cleanupError { self.cleanupError = failure.message }
                         if let node = state.executionNode {
-                            await self.commands.open(view: view, executionNode: node)
+                            await self.commands.open(view: view, executionNode: node, conversation: state.selected?.itemId)
                         }
                     }
                 } catch {

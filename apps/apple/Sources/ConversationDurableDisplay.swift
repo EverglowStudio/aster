@@ -1,22 +1,5 @@
 import AsterFfiApple
 
-/// Only the complete Rust snapshot grants live controls. Route, peer service and
-/// execution generations are separate identities; never substitute one for another.
-func currentLiveObservation(_ snapshot: ChatCommandRuntimeSnapshot) -> ChatRuntimeLive? {
-    guard !snapshot.closed, snapshot.failure == nil, snapshot.observationError == nil,
-          snapshot.route.phase == .connected, snapshot.route.route != nil,
-          let live = snapshot.live, live.routeGeneration == snapshot.route.generation,
-          !live.observation.state.closed, live.observation.state.failure == nil else { return nil }
-    return live
-}
-
-func hasLiveRequest(_ request: ChatPendingRequest, in live: ChatRuntimeLive?) -> Bool {
-    guard let live, request.token.generation == live.observation.generation else { return false }
-    return live.observation.requests.contains {
-        $0.token == request.token && $0.conversationId == request.conversationId && !$0.responding
-    }
-}
-
 func outboxDeliveryLabel(_ value: ChatOutboxDelivery) -> String {
     switch value {
     case .pending: return "Saved locally; awaiting delivery"

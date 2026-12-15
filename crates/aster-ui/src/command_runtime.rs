@@ -161,3 +161,44 @@ impl Drop for CommandRuntime {
 
 #[cfg(all(test, unix, not(target_os = "ios"), not(target_arch = "wasm32")))]
 mod tests;
+
+/// The route and execution process have independent generations. A delivery
+/// receipt, a stale observation or a matching request number alone grants nothing.
+impl RuntimeSnapshot {
+    pub fn current_live(&self) -> Option<&RuntimeLive> {
+        let live = self.live.as_ref()?;
+        let generation = match &self.route {
+            Some(route)
+                if route.phase == weft_core::peer::RoutePhase::Connected
+                    && route.route.is_some()
+                    && route.target_node_id == self.target.node_id =>
+            {
+                route.generation
+            }
+            None => 0,
+            Some(_) => return None,
+        };
+        (!self.closed
+            && self.failure.is_none()
+            && self.observation_error.is_none()
+            && live.route_generation == generation
+            && !live.observation.state.closed
+            && live.observation.state.failure.is_none())
+        .then_some(live)
+    }
+}
+
+impl RuntimeLive {
+    pub fn can_answer(
+        &self,
+        conversation: &str,
+        token: &aster_codex_protocol::ServerRequestToken,
+    ) -> bool {
+        token.generation == self.observation.generation
+            && self.observation.requests.iter().any(|request| {
+                request.token == *token
+                    && request.conversation_id == conversation
+                    && !request.responding
+            })
+    }
+}

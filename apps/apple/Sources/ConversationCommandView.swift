@@ -64,7 +64,7 @@ struct ConversationCommandView: View {
                         #endif
                 }
             }
-            .onReceive(commands.$requests) { current in
+            .onChange(of: commands.requests) { current in
                 if let selected = request, !current.contains(where: {
                     $0.token == selected.token && $0.conversationId == selected.conversationId
                 }) { request = nil }
@@ -176,9 +176,8 @@ struct ConversationCommandView: View {
             Section("Execution owner · current page") {
                 // Local entries on this page already display their owner result.
                 // Other clients' commands have no local delivery or withdrawal intent.
-                ForEach(commands.ownerReceipts.filter { receipt in
-                    (conversationID == nil || receipt.conversationId == conversationID)
-                        && !commands.outbox.contains { $0.commandId == receipt.commandId }
+                ForEach(commands.ownerOnly.filter { receipt in
+                    conversationID == nil || receipt.conversationId == conversationID
                 }, id: \.commandId) { receipt in
                     VStack(alignment: .leading, spacing: 8) {
                         Text(receipt.commandId).font(.caption).textSelection(.enabled)
@@ -200,7 +199,7 @@ struct ConversationCommandView: View {
                 .foregroundStyle(.red)
         }
         if receipt.publicationPending { Text("Execution facts are saved; message publication is still pending.").font(.caption) }
-        if let target = controlTarget(receipt), let conversation = receipt.conversationId {
+        if let target = receipt.controlTarget, let conversation = receipt.conversationId {
             Text("Turn \(target.turnId)").font(.caption).textSelection(.enabled)
             if conversation == conversationID {
                 Button("Supplement this turn") { commands.steerTarget = target; dismiss() }.disabled(!commands.canControl(target))
@@ -210,7 +209,7 @@ struct ConversationCommandView: View {
                 .disabled(!commands.canControl(target)).accessibilityIdentifier("aster.chat.stop.\(receipt.commandId)")
                 .buttonStyle(.borderless)
         }
-        if receipt.status == .outcomeUnknown || receipt.status == .awaitingResolution {
+        if receipt.needsReconciliation {
             Text("Do not start a replacement turn to retry this result. Ask the owner to reconcile it.").font(.caption)
             if commands.runtimeSnapshot?.route.route == .daemon, let conversation = receipt.conversationId {
                 Button("Reconcile original thread") { commands.reconcile(conversation: conversation) }
@@ -224,12 +223,6 @@ struct ConversationCommandView: View {
             }
         }
     }
-}
-
-func controlTarget(_ receipt: ChatReceipt) -> ChatTurnTarget? {
-    guard receipt.status == .running || receipt.status == .waitingForUser,
-          let generation = receipt.generation, let thread = receipt.threadId, let turn = receipt.turnId else { return nil }
-    return ChatTurnTarget(generation: generation, threadId: thread, turnId: turn)
 }
 
 func commandStatusLabel(_ value: ChatCommandStatus) -> String {

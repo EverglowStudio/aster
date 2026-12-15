@@ -230,12 +230,7 @@ pub(super) fn response_is_live(live: &RuntimeLive, envelope: &CommandEnvelope) -
         Command::RespondApproval { token, .. } | Command::RespondInput { token, .. } => token,
         _ => return false,
     };
-    token.generation == live.observation.generation
-        && live.observation.requests.iter().any(|request| {
-            request.token == *token
-                && request.conversation_id == envelope.payload.conversation_id
-                && !request.responding
-        })
+    live.can_answer(&envelope.payload.conversation_id, token)
 }
 
 pub(super) async fn envelope(

@@ -55,6 +55,15 @@ pub struct ChatTurnTarget {
     pub thread_id: String,
     pub turn_id: String,
 }
+impl From<protocol::TurnTarget> for ChatTurnTarget {
+    fn from(value: protocol::TurnTarget) -> Self {
+        Self {
+            generation: value.generation.to_string(),
+            thread_id: value.thread_id,
+            turn_id: value.turn_id,
+        }
+    }
+}
 impl TryFrom<ChatTurnTarget> for protocol::TurnTarget {
     type Error = AsterError;
     fn try_from(v: ChatTurnTarget) -> Result<Self, Self::Error> {

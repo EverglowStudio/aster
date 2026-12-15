@@ -270,7 +270,7 @@ final class ConversationFFIContracts: XCTestCase {
             model.commands.send(conversation: conversation)
             try await eventually { !model.commands.busy && model.commands.outbox.last?.owner?.status == .running }
             let running = try XCTUnwrap(model.commands.outbox.last?.owner)
-            let target = try XCTUnwrap(controlTarget(running))
+            let target = try XCTUnwrap(running.controlTarget)
             model.commands.steerTarget = target
             model.commands.draft = "中文 supplement"
             model.commands.send(conversation: conversation)

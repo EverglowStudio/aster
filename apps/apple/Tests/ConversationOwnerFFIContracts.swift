@@ -77,7 +77,7 @@ final class ConversationOwnerFFIContracts: XCTestCase {
             await commands.open(view: view, executionNode: fixture.node)
             try await eventually { commands.ownerReceipts.contains { $0.commandId == sendID && $0.status == .running } }
             let running = try XCTUnwrap(commands.ownerReceipts.first { $0.commandId == sendID })
-            let target = try XCTUnwrap(controlTarget(running))
+            let target = try XCTUnwrap(running.controlTarget)
             try await eventually { commands.canControl(target) }
             let absent = try await actions.query(commandId: sendID)
             XCTAssertNil(absent, "Remote receipt must not create a daemon outbox row")

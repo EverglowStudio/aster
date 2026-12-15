@@ -1,5 +1,7 @@
 //! Product conversation bindings. Native execution is supplied by a real client, never embedded.
 pub mod durable;
+mod panel;
+pub use panel::*;
 mod window;
 pub use durable::*;
 pub use window::*;
@@ -275,9 +277,9 @@ impl AsterConversations {
             weft_core::ConnectError::resource_exhausted("conversation command opens are full")
         })?;
         let actions = if let Some(runtime) = &self.runtime {
-            AsterDurableConversationActions::borrow(runtime.clone())?
+            AsterDurableConversationActions::borrow(runtime.clone(), self.ui.metrics.clone())?
         } else if let Some(daemon) = &self.daemon {
-            AsterDurableConversationActions::daemon(daemon.clone()).await?
+            AsterDurableConversationActions::daemon(daemon.clone(), self.ui.metrics.clone()).await?
         } else {
             return Err(crate::mobile::failure(
                 "FailedPrecondition",

@@ -244,3 +244,118 @@ async fn borrowed_actions_and_conversation_views_close_only_their_observations()
     assert!(!surviving.snapshot().closed);
     library.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work() {
+    use aster_ffi::{ChatTurnTarget, LibraryProject};
+    let root = tempfile::tempdir().unwrap();
+    let database = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("panel.db").display()
+    );
+    let config = configuration(root.path());
+    let library = AsterLibrary::open_mobile(database.clone(), WORKSPACE.into(), config.clone())
+        .await
+        .unwrap();
+    let view = library.conversations().unwrap();
+    let actions = view.durable_commands().await.unwrap();
+    assert!(actions.panel("foreign".into()).is_err());
+    let panel = actions.panel("offline-mac".into()).unwrap();
+    let mut states = panel.states();
+    let project = LibraryProject {
+        execution_node_id: "offline-mac".into(),
+        project_id: "test".into(),
+        title: "Test".into(),
+        item_id: "project".into(),
+    };
+    assert!(panel.current().can_prepare);
+    let target = ChatTurnTarget {
+        generation: "019b76da-a800-70f5-b938-05b58fc0f72c".into(),
+        thread_id: "retired".into(),
+        turn_id: "retired".into(),
+    };
+    assert!(!panel.interrupt("unavailable".into(), target).unwrap());
+    assert!(
+        panel
+            .create_task(project.clone(), "Test".into(), None)
+            .unwrap()
+    );
+    assert!(
+        !panel
+            .create_task(project.clone(), "Duplicate".into(), None)
+            .unwrap()
+    );
+    let row = tokio::time::timeout(WAIT, async {
+        while let Some(Ok(value)) = states.next().await {
+            if !value.busy
+                && let Some(row) = value.outbox.first().filter(|v| v.digest.is_some())
+            {
+                assert_eq!(value.outbox.len(), 1);
+                return row.clone();
+            }
+        }
+        panic!("the command panel ended before preparation");
+    })
+    .await
+    .unwrap();
+    let window = view.window().unwrap();
+    let mut visible = window.states();
+    window.select(row.conversation_id.clone());
+    let chat = tokio::time::timeout(WAIT, async {
+        while let Some(Ok(value)) = visible.next().await {
+            if let Some(chat) = value.selected {
+                return chat;
+            }
+        }
+        panic!("the selected conversation never appeared");
+    })
+    .await
+    .unwrap();
+    panel.select(Some("retired".into()));
+    assert!(
+        !panel
+            .send(chat.clone(), "stale input".into(), None, "old".into())
+            .unwrap()
+    );
+    panel.select(Some(chat.item_id.clone()));
+    assert!(
+        panel
+            .send(chat.clone(), "accepted input".into(), None, "draft".into())
+            .unwrap()
+    );
+    view.close().await.unwrap();
+    assert!(states.next().await.unwrap().unwrap().closed);
+    assert!(states.next().await.is_none());
+    assert!(visible.next().await.unwrap().unwrap().closed);
+    assert!(visible.next().await.is_none());
+    assert_closed(panel.create_task(project, "closed".into(), None));
+    let sibling = library.conversations().unwrap();
+    let durable = sibling.durable_commands().await.unwrap();
+    let page = durable.page(0, 64).await.unwrap();
+    assert_eq!(page.entries.len(), 2);
+    let sent = prepared(&durable, &page.entries[1].command_id).await;
+    assert_eq!(sent.conversation_id, row.conversation_id);
+    sibling.close().await.unwrap();
+    library.close().await.unwrap();
+    let library = AsterLibrary::open_mobile(database, WORKSPACE.into(), config)
+        .await
+        .unwrap();
+    let view = library.conversations().unwrap();
+    let actions = view.durable_commands().await.unwrap();
+    let restored = actions
+        .query(sent.command_id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.digest, sent.digest);
+    assert_eq!(
+        view.turns(chat.item_id, String::new(), 64)
+            .await
+            .unwrap()
+            .entries
+            .len(),
+        1
+    );
+    view.close().await.unwrap();
+    library.close().await.unwrap();
+}
