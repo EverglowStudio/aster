@@ -286,14 +286,13 @@ impl OutgoingStore {
         receipt.validate().map_err(|_| invalid("relay receipt"))?;
         self.mutate_identity(receipt.command.clone(), move |_, _, row| {
             Box::pin(async move {
-                if let Some(previous) = snapshot(row)?.relay {
-                    if !previous
+                if let Some(previous) = snapshot(row)?.relay
+                    && !previous
                         .state()
                         .observes(receipt.state())
                         .map_err(ledger_error)?
-                    {
-                        return Ok(());
-                    }
+                {
+                    return Ok(());
                 }
                 row.relay_sequence = Some(receipt.sequence as i64);
                 row.relay_revision = Some(receipt.revision as i64);
