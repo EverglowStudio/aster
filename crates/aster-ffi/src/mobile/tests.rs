@@ -4,7 +4,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 #[tokio::test]
 async fn lost_close_has_one_error_id_across_concurrent_observers() {
     let close = LibraryClose::new(async {
-        uniffi::async_runtime::current_context()
+        rust_runtime::current_context()
             .unwrap()
             .defer_cleanup(async {
                 panic!("cleanup lost");

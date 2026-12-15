@@ -5,11 +5,11 @@ pub use durable::*;
 use crate::*;
 use aster_client::execution::ExecutionClient;
 use futures::StreamExt;
+use rust_runtime::BoxStream;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
-use uniffi::async_runtime::BoxStream;
 use weft_core::client::Client;
 
 #[derive(uniffi::Object)]

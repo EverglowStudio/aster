@@ -15,6 +15,7 @@ weft-core.workspace = true
 weft-host-logging.workspace = true
 tracing = "0.1.44"
 futures.workspace = true
+rust-runtime.workspace = true
 uniffi.workspace = true
 thiserror = "2"
 async-stream = "0.3"

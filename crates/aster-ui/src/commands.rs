@@ -6,7 +6,9 @@ use aster_client::execution::{
 use aster_codex_protocol::{Answers, ServerRequestToken, TurnTarget};
 use futures::{StreamExt, stream::BoxStream};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use tokio::sync::{Semaphore, oneshot, watch};
+#[cfg(test)]
+use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, watch};
 use weft_core::{CancellationToken, client::Client, relay::RelayReceipt};
 
 /// Delivery uncertainty is independent of the owner's durable CommandStatus.
@@ -77,22 +79,15 @@ impl Operations {
                     UiError::new("ResourceExhausted", "conversation operations are full")
                 })?
             };
-            let (reply, receive) = oneshot::channel();
-            let task = weft_core::spawn(async move {
+            // Dropping this wait detaches the operation. Its permit stays with the
+            // worker until completion, so close still drains admitted operations.
+            weft_core::spawn(async move {
                 let _permit = permit;
                 operation.await
-            });
-            weft_core::spawn(async move {
-                let result = task
-                    .wait()
-                    .await
-                    .map_err(|error| UiError::new("Internal", error.to_string()))
-                    .and_then(|v| v);
-                let _ = reply.send(result);
-            });
-            receive
-                .await
-                .map_err(|_| UiError::new("Internal", "conversation operation ended"))?
+            })
+            .wait()
+            .await
+            .map_err(|error| UiError::new("Internal", error.to_string()))?
         }
     }
     async fn cancelled(&self) {

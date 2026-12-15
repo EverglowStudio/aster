@@ -5,11 +5,11 @@ use crate::{
 };
 use aster_client::{DaemonClient, DocumentCatalog};
 use futures::{StreamExt, future, stream};
+use rust_runtime::BoxStream;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
 };
-use uniffi::async_runtime::BoxStream;
 use weft_core::{
     CancellationToken,
     client::Client,

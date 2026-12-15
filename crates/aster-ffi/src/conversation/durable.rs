@@ -1,8 +1,8 @@
 //! Thin typed actions over the library runtime or the daemon-owned Unix runtime.
 use crate::*;
 use futures::StreamExt;
+use rust_runtime::BoxStream;
 use std::sync::Arc;
-use uniffi::async_runtime::BoxStream;
 
 enum Actions {
     Local(Arc<aster_ui::RuntimeActions>),

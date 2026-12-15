@@ -32,8 +32,8 @@ pub use library::*;
 pub use library_state::*;
 
 use futures::StreamExt;
+use rust_runtime::BoxStream;
 use std::sync::Arc;
-use uniffi::async_runtime::BoxStream;
 use weft_core::{client::Client, service::Owner};
 
 uniffi::setup_scaffolding!();

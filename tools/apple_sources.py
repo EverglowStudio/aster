@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -110,6 +111,21 @@ def checkout(root: Path) -> dict:
                                   if name and (root / name).is_file()}}
 
 
+def runtime_sources(data: dict, platform: Path) -> dict[str, str]:
+    deps = tomllib.loads((platform / "Cargo.toml").read_text())["workspace"]["dependencies"]
+    selected = {}
+    for name in ("rust-runtime", "rust-state"):
+        url = f"https://github.com/EverglowStudio/{name}.git"
+        pin = deps[name]
+        rev = pin.get("rev", "")
+        package = unique(data, name)
+        if (pin.get("git") != url or not re.fullmatch("[0-9a-f]{40}", rev)
+                or package["source"] != f"git+{url}?rev={rev}#{rev}"):
+            raise RuntimeError(f"{name} must match the public Git revision pinned by Weft")
+        selected[name] = package["id"]
+    return selected
+
+
 def sources(offline: bool = False) -> dict:
     return {"aster": checkout(ROOT), **rust_sources(offline)}
 
@@ -178,7 +194,7 @@ def rust_sources(offline: bool = False) -> dict:
     if not (discovery / "Package.swift").is_file():
         raise RuntimeError("固定 Weft 来源缺少 Apple Bonjour package；请先集成正式 pin")
     return {"platform": platform_git, "platform_source": source,
-            "uniffi": fork_git, "uniffi_gitlink": gitlink[2],
+            "uniffi": fork_git, "uniffi_gitlink": gitlink[2], "runtime": runtime_sources(data, root),
             "napi_source": unique(generator, "napi-uniffi-engine")["source"],
             "generator_manifest": str(manifest), "generator_lock": digest(manifest.with_name("Cargo.lock")),
             "cargo_target_directory": data["target_directory"], "aster_inputs": inputs,

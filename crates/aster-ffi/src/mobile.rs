@@ -2,6 +2,7 @@
 use crate::{AsterError, LibraryConnection};
 use aster_ui::CommandRuntime;
 use futures::StreamExt;
+use rust_runtime::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
@@ -9,7 +10,6 @@ use std::{
     sync::Arc,
 };
 use tokio::io::AsyncWriteExt;
-use uniffi::async_runtime::BoxStream;
 use weft_core::{
     CancellationToken, ConnectError,
     client::Client,
