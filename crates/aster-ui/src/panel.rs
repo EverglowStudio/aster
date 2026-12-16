@@ -1,7 +1,7 @@
 //! Screen-local command admission and projections. The action handles still
 //! own their real RPCs and the execution runtime owns all durable delivery.
 mod driver;
-pub use driver::{CommandAction, CommandEndpoint, CommandPanel};
+pub use driver::{CommandAction, CommandEndpoint, CommandNotices, CommandPanel};
 
 use crate::{pages::Pages, *};
 use aster_client::execution::command::{CommandPage, CommandReceipt, CommandStatus};
@@ -86,8 +86,11 @@ impl CommandPanelState {
     pub fn can_prepare(&self) -> bool {
         self.can_submit() && self.unconfirmed.is_none()
     }
+    pub fn can_withdraw(&self, row: &OutboxEntry) -> bool {
+        self.unconfirmed.is_none() && may_request_withdrawal(row)
+    }
     pub fn receipt_action(&self, receipt: &CommandReceipt) -> Option<ReceiptAction> {
-        if !self.available() {
+        if !self.available() || self.unconfirmed.is_some() {
             return None;
         }
         if let Some(conversation) = &receipt.conversation_id {
@@ -205,6 +208,7 @@ enum Access {
 #[derive(Clone)]
 enum Intent {
     Observe(Arc<RuntimeSnapshot>),
+    Notice(Option<String>),
     Lost(UiError),
     Select(Option<String>),
     Steer(Option<TurnTarget>),
@@ -305,7 +309,7 @@ impl Panel {
                 .outbox
                 .entries
                 .iter()
-                .any(|row| row.command_id == *id && may_request_withdrawal(row)),
+                .any(|row| row.command_id == *id && state.can_withdraw(row)),
             Access::Receipt(action) => state
                 .receipts()
                 .any(|receipt| state.receipt_action(receipt).as_ref() == Some(action)),
@@ -366,6 +370,10 @@ impl Feature for Panel {
             Input::Send(intent) => intent,
         };
         match intent {
+            Intent::Notice(original) => {
+                self.state.unconfirmed = original.clone();
+                return;
+            }
             Intent::Observe(snapshot) => {
                 if snapshot.target != self.state.runtime.target {
                     return;
@@ -442,7 +450,11 @@ impl Feature for Panel {
                 self.state.busy = false;
                 self.state.error = result.as_ref().err().cloned();
                 match (&access, result) {
-                    (Access::Query(_), Ok(true)) => self.state.unconfirmed = None,
+                    (Access::Query(original), Ok(true))
+                        if self.state.unconfirmed.as_ref() == Some(original) =>
+                    {
+                        self.state.unconfirmed = None
+                    }
                     (Access::Message { draft, .. }, Ok(_)) => {
                         self.state.accepted_draft = Some(draft.clone())
                     }

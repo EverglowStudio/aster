@@ -340,19 +340,21 @@ async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work
             .send(chat.clone(), "accepted input".into(), None, "draft".into())
             .unwrap()
     );
+    drop(actions);
     view.close().await.unwrap();
+    assert!(panel.current().closed);
     assert!(states.next().await.unwrap().unwrap().closed);
     assert!(states.next().await.is_none());
     assert!(visible.next().await.unwrap().unwrap().closed);
     assert!(visible.next().await.is_none());
     assert_closed(panel.create_task(project, "closed".into(), None));
     assert!(!panel.can_bind("offline-mac".into()));
-    assert_closed(actions.panel("offline-mac".into()));
     assert!(panel.current().outbox.is_empty());
     let sibling = library.conversations().unwrap();
     let durable = sibling.durable_commands().await.unwrap();
     let page = durable.page(0, 64).await.unwrap();
     assert_eq!(page.entries.len(), 2);
+    assert_eq!(page.entries[0].command_id, row.command_id);
     let sent = prepared(&durable, &page.entries[1].command_id).await;
     assert_eq!(sent.conversation_id, row.conversation_id);
     sibling.close().await.unwrap();
@@ -377,5 +379,102 @@ async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work
         1
     );
     view.close().await.unwrap();
+    library.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn panel_reopens_with_the_original_unconfirmed_command_until_explicitly_resolved() {
+    use aster_ffi::{AsterCommandPanel, LibraryProject};
+
+    async fn unconfirmed(panel: &AsterCommandPanel) -> String {
+        tokio::time::timeout(WAIT, async {
+            let mut states = panel.states();
+            while let Some(Ok(state)) = states.next().await {
+                if !state.busy
+                    && let Some(id) = state.unconfirmed
+                {
+                    assert!(!state.can_prepare);
+                    return id;
+                }
+            }
+            panic!("panel ended without the original identity");
+        })
+        .await
+        .unwrap()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let library = AsterLibrary::open_mobile(
+        format!(
+            "sqlite://{}?mode=rwc",
+            root.path().join("panel.db").display()
+        ),
+        WORKSPACE.into(),
+        configuration(root.path()),
+    )
+    .await
+    .unwrap();
+    let view = library.conversations().unwrap();
+    let actions = view.durable_commands().await.unwrap();
+    let panel = actions.panel("offline-mac".into()).unwrap();
+    let sibling = library.conversations().unwrap();
+    let sibling_actions = sibling.durable_commands().await.unwrap();
+    let other = sibling_actions.panel("offline-mac".into()).unwrap();
+    assert!(other.current().can_prepare);
+    let mut project = LibraryProject {
+        execution_node_id: "offline-mac".into(),
+        project_id: String::new(),
+        title: "Invalid".into(),
+        item_id: "project".into(),
+    };
+    assert!(
+        panel
+            .create_task(project.clone(), "Invalid".into(), None)
+            .unwrap()
+    );
+    let original = unconfirmed(&panel).await;
+    assert_eq!(unconfirmed(&other).await, original);
+    actions.close().await.unwrap();
+    assert!(panel.current().closed);
+    assert!(panel.current().unconfirmed.is_none());
+
+    let reopened = view.durable_commands().await.unwrap();
+    assert!(matches!(
+        reopened.panel("other-node".into()),
+        Err(AsterError::Failure { code, .. }) if code == "PermissionDenied"
+    ));
+    let panel = reopened.panel("offline-mac".into()).unwrap();
+    assert_eq!(panel.current().unconfirmed.as_ref(), Some(&original));
+    assert!(!panel.current().can_prepare);
+    project.project_id = "valid".into();
+    assert!(
+        !panel
+            .create_task(project, "Replacement".into(), None)
+            .unwrap()
+    );
+    assert!(!panel.check_original("different".into()).unwrap());
+    assert!(panel.check_original(original.clone()).unwrap());
+    assert_eq!(unconfirmed(&panel).await, original);
+    assert!(reopened.page(0, 64).await.unwrap().entries.is_empty());
+    view.close().await.unwrap();
+    let new_view = library.conversations().unwrap();
+    let actions = new_view.durable_commands().await.unwrap();
+    let panel = actions.panel("offline-mac".into()).unwrap();
+    assert_eq!(panel.current().unconfirmed, Some(original));
+    panel.dismiss_notice();
+    actions.close().await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        let mut states = other.states();
+        while !states.next().await.unwrap().unwrap().can_prepare {}
+    })
+    .await
+    .unwrap();
+    let next = new_view.durable_commands().await.unwrap();
+    assert!(
+        next.panel("offline-mac".into())
+            .unwrap()
+            .current()
+            .can_prepare
+    );
     library.close().await.unwrap();
 }

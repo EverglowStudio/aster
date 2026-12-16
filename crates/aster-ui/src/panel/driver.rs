@@ -3,7 +3,8 @@ use aster_client::execution::command::ApprovalResponse;
 use aster_codex_protocol::Answers;
 use futures::{StreamExt, stream::BoxStream};
 use std::sync::Mutex;
-use weft_core::CancellationToken;
+use tokio::sync::watch;
+use weft_core::{CancellationToken, relay::RelayTarget};
 
 #[derive(Clone)]
 pub enum CommandEndpoint {
@@ -202,11 +203,62 @@ impl CommandEndpoint {
     }
 }
 
+/// Library-scoped original identities. Concurrent panels can lose separate
+/// acknowledgements. Never retain the input or a replacement operation here.
+#[derive(Clone)]
+pub struct CommandNotices(watch::Sender<Vec<(RelayTarget, String)>>);
+
+impl Default for CommandNotices {
+    fn default() -> Self {
+        Self(watch::channel(Vec::new()).0)
+    }
+}
+
 struct Session {
     pages: Pages<Panel>,
     endpoint: CommandEndpoint,
+    notices: CommandNotices,
     stop: CancellationToken,
     call: Mutex<Option<crate::Completion>>,
+}
+
+impl Session {
+    fn restore(&self, notices: &[(RelayTarget, String)]) {
+        let state = self.pages.current();
+        let original = notices
+            .iter()
+            .find(|(target, _)| target == &state.runtime.target)
+            .map(|(_, id)| id);
+        if original != state.unconfirmed.as_ref() {
+            self.pages.send(Intent::Notice(original.cloned()));
+        }
+    }
+
+    // Serialize admission and resolution with other panels on this library.
+    // The reducer decides when a notice is created or cleared.
+    fn command(&self, intent: Intent) -> Vec<Fact> {
+        let mut facts = Vec::new();
+        self.notices.0.send_if_modified(|notices| {
+            if matches!(intent, Intent::Begin { .. }) {
+                self.restore(notices);
+            }
+            let before = self.pages.current().unconfirmed;
+            facts = self.pages.send(intent);
+            let state = self.pages.current();
+            if state.closed || before == state.unconfirmed {
+                return false;
+            }
+            let target = &state.runtime.target;
+            if let Some(id) = state.unconfirmed {
+                notices.push((target.clone(), id));
+            } else {
+                notices.retain(|(owner, id)| owner != target || Some(id) != before.as_ref());
+            }
+            self.restore(notices);
+            true
+        });
+        facts
+    }
 }
 
 pub struct CommandPanel {
@@ -215,7 +267,12 @@ pub struct CommandPanel {
 }
 
 impl CommandPanel {
-    pub fn open(endpoint: CommandEndpoint, node: &str, metrics: UiMetrics) -> Result<Self> {
+    pub fn open(
+        endpoint: CommandEndpoint,
+        node: &str,
+        metrics: UiMetrics,
+        notices: CommandNotices,
+    ) -> Result<Self> {
         let panel = Panel::new(
             endpoint.current(),
             matches!(endpoint, CommandEndpoint::Daemon(_)),
@@ -224,9 +281,11 @@ impl CommandPanel {
         let session = Arc::new(Session {
             pages: Pages::new(panel, metrics),
             endpoint,
+            notices,
             stop: CancellationToken::new(),
             call: Mutex::new(None),
         });
+        session.restore(&session.notices.0.borrow());
         session.pages.send(Intent::Refresh);
         let done = crate::Completion::spawn(
             session.stop.clone(),
@@ -254,7 +313,7 @@ impl CommandPanel {
         self.session.pages.send(Intent::Steer(target));
     }
     pub fn dismiss(&self) {
-        self.session.pages.send(Intent::Dismiss);
+        self.session.command(Intent::Dismiss);
     }
     pub fn next_outbox(&self) {
         self.session.pages.send(Intent::NextOutbox);
@@ -283,7 +342,7 @@ impl CommandPanel {
         session
             .pages
             .send(Intent::Observe(Arc::new(session.endpoint.current())));
-        if session.pages.send(Intent::Begin {
+        if session.command(Intent::Begin {
             id: id.clone(),
             access: action.access(),
         }) != [Fact::Admitted]
@@ -293,7 +352,7 @@ impl CommandPanel {
         *call = Some(crate::Completion::observe(
             Box::pin(async move {
                 let result = session.endpoint.execute(id.clone(), action).await;
-                session.pages.send(Intent::Finished { id, result });
+                session.command(Intent::Finished { id, result });
                 Ok(())
             }),
             crate::task_lost,
@@ -318,6 +377,15 @@ impl Drop for CommandPanel {
 
 async fn run(session: Arc<Session>) -> Result<()> {
     let mut changes = session.endpoint.watch();
+    let notices = async {
+        let mut updates = session.notices.0.subscribe();
+        loop {
+            session.restore(&updates.borrow_and_update());
+            if updates.changed().await.is_err() {
+                return;
+            }
+        }
+    };
     let observe = async {
         while let Some(value) = changes.next().await {
             match value {
@@ -350,6 +418,7 @@ async fn run(session: Arc<Session>) -> Result<()> {
     };
     tokio::select! {
         _ = session.stop.cancelled() => (),
+        _ = notices => (),
         _ = observe => (),
         _ = read => (),
     }

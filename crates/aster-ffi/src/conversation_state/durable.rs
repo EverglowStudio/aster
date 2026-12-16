@@ -52,7 +52,10 @@ impl ChatOutboxEntry {
         panel: Option<&aster_ui::CommandPanelState>,
     ) -> Self {
         Self {
-            may_request_withdrawal: aster_ui::may_request_withdrawal(&value),
+            may_request_withdrawal: panel.map_or_else(
+                || aster_ui::may_request_withdrawal(&value),
+                |state| state.can_withdraw(&value),
+            ),
             show_delivery: aster_ui::show_delivery(&value),
             command_id: value.command_id,
             workspace_id: value.target.workspace_id,

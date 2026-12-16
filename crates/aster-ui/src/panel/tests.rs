@@ -181,6 +181,35 @@ fn uncertain_command_requires_explicit_lookup_and_never_dispatches_a_replacement
     assert!(panel.pending().is_empty());
 }
 
+#[test]
+fn late_lookup_cannot_clear_a_different_unconfirmed_command() {
+    let mut panel = Store::new(Panel::new(snapshot(), true));
+    let first = panel.send(Intent::Notice(Some("first".into())));
+    assert!(!first.view.can_prepare());
+    let lookup = panel.send(Intent::Begin {
+        id: "lookup".into(),
+        access: Access::Query("first".into()),
+    });
+    assert_eq!(lookup.step.facts, [Fact::Admitted]);
+    let second = panel.send(Intent::Notice(Some("second".into())));
+    assert!(second.view.busy);
+    let state = panel
+        .send(Intent::Finished {
+            id: "lookup".into(),
+            result: Ok(true),
+        })
+        .view;
+    assert_eq!(state.unconfirmed.as_deref(), Some("second"));
+    assert!(!state.can_prepare());
+    assert!(
+        state
+            .receipt_action(&receipt(CommandStatus::OutcomeUnknown))
+            .is_none()
+    );
+    assert!(panel.send(Intent::Close).view.closed);
+    assert!(panel.pending().is_empty());
+}
+
 fn receipt(status: CommandStatus) -> CommandReceipt {
     CommandReceipt {
         command_id: "command".into(),

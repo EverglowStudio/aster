@@ -1,4 +1,5 @@
 use crate::{Result, TurnReader, UiError, domain, types::*};
+use aster_client::DaemonClient;
 use aster_core::conversation::Conversations;
 use futures::{StreamExt, stream::BoxStream};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -8,6 +9,7 @@ use weft_core::{CancellationToken, client::Client, items::ReadItemBodyStates};
 /// Owns only its independent view client and readers, never the shared Owner or execution.
 pub struct ConversationUi {
     pub(crate) client: Client,
+    pub(crate) daemon: Option<DaemonClient>,
     pub(crate) conversations: Conversations,
     pub(crate) stop: CancellationToken,
     pub(crate) parent: CancellationToken,
@@ -19,11 +21,25 @@ pub struct ConversationUi {
 
 impl ConversationUi {
     pub fn new(client: Client, workspace: String) -> Result<Arc<Self>> {
+        Self::open(client, workspace, None)
+    }
+
+    /// Keep the original handshake even when the Unix socket is reused.
+    pub fn from_daemon(daemon: DaemonClient) -> Result<Arc<Self>> {
+        Self::open(
+            daemon.platform_client(),
+            daemon.info().workspace,
+            Some(daemon),
+        )
+    }
+
+    fn open(client: Client, workspace: String, daemon: Option<DaemonClient>) -> Result<Arc<Self>> {
         let parent = client.lifetime();
         let client = client.independent();
         let conversations = Conversations::new(client.clone(), workspace).map_err(domain)?;
         Ok(Arc::new(Self {
             client,
+            daemon,
             conversations,
             parent,
             stop: CancellationToken::new(),
@@ -43,9 +59,17 @@ impl ConversationUi {
             Ok(())
         }
     }
+    async fn verify_daemon(&self) -> Result<()> {
+        if let Some(daemon) = &self.daemon {
+            daemon.describe().await?;
+            self.ensure_open()?;
+        }
+        Ok(())
+    }
     pub async fn conversations(&self, after: String, limit: u32) -> Result<ConversationPage> {
         self.ensure_open()?;
         page_limit(limit)?;
+        self.verify_daemon().await?;
         let page = self
             .conversations
             .conversations(after, limit)
@@ -65,6 +89,7 @@ impl ConversationUi {
     ) -> Result<TurnPage> {
         self.ensure_open()?;
         page_limit(limit)?;
+        self.verify_daemon().await?;
         let page = self
             .conversations
             .turns(&conversation_id, after, limit)
@@ -108,7 +133,11 @@ impl ConversationUi {
     }
     /// Each subscriber owns a bounded watch; unchanged health heartbeats are not mutations.
     pub fn changes(&self) -> BoxStream<'static, Result<CatalogChange>> {
-        let mut source = self.client.item_watch(self.conversations.space().clone());
+        let client = self.client.clone();
+        let space = self.conversations.space().clone();
+        let mut source = crate::observation::verified_watch(self.daemon.clone(), move || {
+            client.item_watch(space)
+        });
         let stop = self.stop.clone();
         let parent = self.parent.clone();
         Box::pin(async_stream::stream! {
@@ -138,6 +167,7 @@ impl ConversationUi {
     ) -> Result<Arc<TurnReader>> {
         self.ensure_open()?;
         page_limit(limit)?;
+        self.verify_daemon().await?;
         let permit = self
             .budget
             .clone()

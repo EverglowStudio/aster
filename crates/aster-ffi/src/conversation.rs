@@ -19,6 +19,7 @@ use weft_core::client::Client;
 #[derive(uniffi::Object)]
 pub struct AsterConversations {
     ui: Arc<aster_ui::ConversationUi>,
+    notices: aster_ui::CommandNotices,
     window: Mutex<Option<Arc<AsterConversationWindow>>>,
     client: Client,
     execution: Option<ExecutionClient>,
@@ -29,7 +30,7 @@ pub struct AsterConversations {
     owns_client: bool,
     closing: AtomicBool,
     actions: Mutex<Vec<Weak<AsterConversationActions>>>,
-    durable_actions: Mutex<Vec<Weak<AsterDurableConversationActions>>>,
+    durable_actions: Mutex<Vec<Weak<durable::DurableScope>>>,
     opening_durable: Arc<tokio::sync::Semaphore>,
     closed: OnceLock<crate::mobile::CloseResult>,
 }
@@ -66,6 +67,7 @@ impl AsterConversations {
             client,
             execution,
             relay,
+            notices: Default::default(),
             runtime: None,
             daemon: None,
             select_bodies,
@@ -80,10 +82,11 @@ impl AsterConversations {
 
     fn from_daemon(
         daemon: aster_client::DaemonClient,
+        notices: aster_ui::CommandNotices,
         owns_client: bool,
     ) -> Result<Arc<Self>, AsterError> {
         let client = daemon.platform_client();
-        let ui = aster_ui::ConversationUi::new(client.clone(), daemon.info().workspace)?;
+        let ui = aster_ui::ConversationUi::from_daemon(daemon.clone())?;
         Ok(Arc::new(Self {
             ui,
             window: Mutex::new(None),
@@ -91,6 +94,7 @@ impl AsterConversations {
             execution: None,
             relay: None,
             runtime: None,
+            notices,
             daemon: Some(daemon),
             select_bodies: false,
             owns_client,
@@ -106,6 +110,7 @@ impl AsterConversations {
         client: Client,
         workspace: String,
         runtime: Arc<aster_ui::CommandRuntime>,
+        notices: aster_ui::CommandNotices,
     ) -> Result<Arc<Self>, AsterError> {
         if runtime.target().workspace_id != workspace {
             return Err(
@@ -120,6 +125,7 @@ impl AsterConversations {
             execution: None,
             relay: None,
             runtime: Some(runtime),
+            notices,
             daemon: None,
             select_bodies: true,
             owns_client: false,
@@ -138,9 +144,9 @@ impl AsterLibrary {
     pub fn conversations(&self) -> Result<Arc<AsterConversations>, AsterError> {
         let (client, workspace) = self.conversation_context()?;
         let view = if let Some(runtime) = self.command_runtime() {
-            AsterConversations::from_runtime(client, workspace, runtime)?
+            AsterConversations::from_runtime(client, workspace, runtime, self.notices.clone())?
         } else if let Some(daemon) = self.command_daemon() {
-            AsterConversations::from_daemon(daemon, false)?
+            AsterConversations::from_daemon(daemon, self.notices.clone(), false)?
         } else {
             let local = client.connection().is_none();
             AsterConversations::from_clients(client, workspace, None, None, local)?
@@ -168,7 +174,7 @@ impl AsterConversations {
             }
             // Validate that this is an execution-enabled daemon before returning a view.
             aster_client::durable::DaemonCommands::open(daemon.clone()).await?;
-            Self::from_daemon(daemon.clone(), true)
+            Self::from_daemon(daemon.clone(), Default::default(), true)
         }
         .await;
         if result.is_err() {
@@ -278,23 +284,30 @@ impl AsterConversations {
             weft_core::ConnectError::resource_exhausted("conversation command opens are full")
         })?;
         self.ensure_open()?;
-        let actions = if let Some(runtime) = &self.runtime {
-            AsterDurableConversationActions::borrow(runtime.clone(), self.ui.metrics.clone())?
+        let endpoint = if let Some(runtime) = &self.runtime {
+            aster_ui::CommandEndpoint::Local(aster_ui::ConversationActions::borrow_runtime(
+                runtime.clone(),
+            )?)
         } else if let Some(daemon) = &self.daemon {
-            AsterDurableConversationActions::daemon(daemon.clone(), self.ui.metrics.clone()).await?
+            aster_ui::CommandEndpoint::Daemon(aster_ui::DaemonActions::open(daemon.clone()).await?)
         } else {
             return Err(crate::mobile::failure(
                 "FailedPrecondition",
                 "Durable commands require a product library.",
             ));
         };
+        let actions = AsterDurableConversationActions::new(
+            endpoint,
+            self.ui.metrics.clone(),
+            self.notices.clone(),
+        );
         let retained = {
             let mut current = self.durable_actions.lock().unwrap();
             current.retain(|view| view.strong_count() > 0);
             if self.closing.load(Ordering::Acquire) || current.len() >= 8 {
                 false
             } else {
-                current.push(Arc::downgrade(&actions));
+                current.push(Arc::downgrade(&actions.scope));
                 true
             }
         };
@@ -331,6 +344,7 @@ impl AsterConversations {
                 let durable_actions = std::mem::take(&mut *self.durable_actions.lock().unwrap())
                     .into_iter()
                     .filter_map(|view| view.upgrade())
+                    .map(|scope| scope.start_close())
                     .collect::<Vec<_>>();
                 let client = self.owns_client.then(|| self.client.clone());
                 crate::mobile::own_close(async move {
@@ -345,8 +359,8 @@ impl AsterConversations {
                     for action in actions {
                         result = result.and(action.close().await);
                     }
-                    for action in durable_actions {
-                        result = result.and(action.close().await);
+                    for closing in durable_actions {
+                        result = result.and(closing.wait().await);
                     }
                     result = result.and(ui.close().await.map_err(Into::into));
                     if let Some(client) = client {

@@ -7,46 +7,48 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(uniffi::Object)]
 pub struct AsterDurableConversationActions {
-    pub(super) inner: Actions,
-    pub(super) panel: Mutex<Option<Arc<AsterCommandPanel>>>,
+    pub(super) scope: Arc<DurableScope>,
+    pub(super) panel: OnceLock<Arc<AsterCommandPanel>>,
     pub(super) metrics: aster_ui::UiMetrics,
+    pub(super) notices: aster_ui::CommandNotices,
+}
+
+/// The view tracks this scope while either exported handle is still alive.
+/// Keep the Rust panel here so closing can join it without retaining the FFI wrapper.
+pub(super) struct DurableScope {
+    pub(super) inner: Actions,
+    pub(super) panel: Mutex<Option<Arc<aster_ui::CommandPanel>>>,
     pub(super) closed: OnceLock<crate::mobile::CloseResult>,
 }
 macro_rules! call {
     ($this:ident, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$this.inner { Actions::Local(inner) => inner.$method($($arg),*), Actions::Daemon(inner) => inner.$method($($arg),*) }
+        match &$this.scope.inner { Actions::Local(inner) => inner.$method($($arg),*), Actions::Daemon(inner) => inner.$method($($arg),*) }
     };
 }
 macro_rules! call_async {
     ($this:ident, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$this.inner { Actions::Local(inner) => inner.$method($($arg),*).await, Actions::Daemon(inner) => inner.$method($($arg),*).await }
+        match &$this.scope.inner { Actions::Local(inner) => inner.$method($($arg),*).await, Actions::Daemon(inner) => inner.$method($($arg),*).await }
     };
 }
 impl AsterDurableConversationActions {
-    pub(super) fn borrow(
-        runtime: Arc<aster_ui::CommandRuntime>,
+    pub(super) fn new(
+        inner: Actions,
         metrics: aster_ui::UiMetrics,
-    ) -> Result<Arc<Self>, AsterError> {
-        Ok(Arc::new(Self {
-            panel: Mutex::new(None),
-            closed: OnceLock::new(),
+        notices: aster_ui::CommandNotices,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            scope: Arc::new(DurableScope {
+                inner,
+                panel: Mutex::new(None),
+                closed: OnceLock::new(),
+            }),
+            panel: OnceLock::new(),
             metrics,
-            inner: Actions::Local(aster_ui::ConversationActions::borrow_runtime(runtime)?),
-        }))
-    }
-    pub(super) async fn daemon(
-        daemon: aster_client::DaemonClient,
-        metrics: aster_ui::UiMetrics,
-    ) -> Result<Arc<Self>, AsterError> {
-        Ok(Arc::new(Self {
-            panel: Mutex::new(None),
-            closed: OnceLock::new(),
-            metrics,
-            inner: Actions::Daemon(aster_ui::DaemonActions::open(daemon).await?),
-        }))
+            notices,
+        })
     }
     fn daemon_actions(&self) -> Result<&aster_ui::DaemonActions, AsterError> {
-        match &self.inner {
+        match &self.scope.inner {
             Actions::Daemon(inner) => Ok(inner),
             Actions::Local(_) => Err(weft_core::ConnectError::failed_precondition(
                 "Owner receipt pages and reconciliation require the local daemon connection.",
@@ -189,29 +191,32 @@ impl AsterDurableConversationActions {
     }
     /// Drains this view's RPC calls. Does not stop the library or daemon runtime.
     pub async fn close(&self) -> Result<(), AsterError> {
-        let done = {
-            let panel = self.panel.lock().unwrap();
-            self.closed
-                .get_or_init(|| {
-                    let panel = panel.clone();
-                    if let Some(panel) = &panel {
-                        panel.inner.stop_admission();
-                    }
-                    let actions = self.inner.clone();
-                    crate::mobile::own_close(async move {
-                        let result = match panel {
-                            Some(panel) => panel.close().await,
-                            None => Ok(()),
-                        };
-                        let closed = match actions {
-                            Actions::Local(inner) => inner.close().await,
-                            Actions::Daemon(inner) => inner.close().await,
-                        };
-                        result.and(closed.map_err(Into::into))
-                    })
+        self.scope.start_close().wait().await
+    }
+}
+
+impl DurableScope {
+    pub(super) fn start_close(&self) -> crate::mobile::CloseResult {
+        let panel = self.panel.lock().unwrap();
+        self.closed
+            .get_or_init(|| {
+                let panel = panel.clone();
+                if let Some(panel) = &panel {
+                    panel.stop_admission();
+                }
+                let actions = self.inner.clone();
+                crate::mobile::own_close(async move {
+                    let result = match panel {
+                        Some(panel) => panel.close().await.map_err(AsterError::from),
+                        None => Ok(()),
+                    };
+                    let closed = match actions {
+                        Actions::Local(inner) => inner.close().await,
+                        Actions::Daemon(inner) => inner.close().await,
+                    };
+                    result.and(closed.map_err(Into::into))
                 })
-                .clone()
-        };
-        crate::mobile::close_result(done).await
+            })
+            .clone()
     }
 }

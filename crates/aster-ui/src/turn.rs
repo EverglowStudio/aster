@@ -65,6 +65,7 @@ impl TurnReader {
             stop.clone(),
             Actor {
                 client,
+                daemon: owner.daemon.clone(),
                 rules: Store::new(Turn {
                     state,
                     content: None,
@@ -146,6 +147,7 @@ impl Drop for TurnReader {
 
 struct Actor {
     client: Client,
+    daemon: Option<aster_client::DaemonClient>,
     rules: Store<Turn>,
     metrics: UiMetrics,
     publish: watch::Sender<TurnViewState>,
@@ -159,6 +161,7 @@ impl Actor {
     async fn run(mut self) -> Result<()> {
         let mut source = observe(
             self.client.clone(),
+            self.daemon.clone(),
             self.rules.state().state.record.key.clone(),
         );
         let mut failure = None;
@@ -410,12 +413,17 @@ impl Turn {
 
 fn observe(
     client: Client,
+    daemon: Option<aster_client::DaemonClient>,
     key: weft_core::items::ItemBodyKey,
 ) -> BoxStream<'static, Result<ItemBodySnapshot>> {
     Box::pin(async_stream::stream! {
         let mut failures = 0u32;
         loop {
-            let mut source = client.item_body_watch(key.clone());
+            let source_client = client.clone();
+            let item = key.clone();
+            let mut source = crate::observation::verified_watch(daemon.clone(), move || {
+                source_client.item_body_watch(item)
+            });
             let mut samples = 0;
             loop {
                 match weft_core::timeout(Duration::from_secs(6), source.next()).await {

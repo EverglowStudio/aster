@@ -55,29 +55,37 @@ impl From<aster_ui::CommandPanelState> for ChatCommandPanelState {
 
 #[derive(uniffi::Object)]
 pub struct AsterCommandPanel {
-    pub(super) inner: aster_ui::CommandPanel,
+    inner: Arc<aster_ui::CommandPanel>,
+    _scope: Arc<durable::DurableScope>,
 }
 
 #[uniffi::export]
 impl AsterDurableConversationActions {
     pub fn panel(&self, execution_node: String) -> Result<Arc<AsterCommandPanel>, AsterError> {
-        let mut panel = self.panel.lock().unwrap();
-        if self.closed.get().is_some() {
+        let mut panel = self.scope.panel.lock().unwrap();
+        if self.scope.closed.get().is_some() {
             return Err(aster_ui::UiError::closed().into());
         }
-        if let Some(current) = &*panel {
+        if let Some(current) = self.panel.get() {
             current.inner.check_binding(&execution_node)?;
             return Ok(current.clone());
         }
-        let value = Arc::new(AsterCommandPanel {
-            inner: aster_ui::CommandPanel::open(
-                self.inner.clone(),
-                &execution_node,
-                self.metrics.clone(),
-            )?,
-        });
-        *panel = Some(value.clone());
-        Ok(value)
+        let inner = Arc::new(aster_ui::CommandPanel::open(
+            self.scope.inner.clone(),
+            &execution_node,
+            self.metrics.clone(),
+            self.notices.clone(),
+        )?);
+        *panel = Some(inner.clone());
+        Ok(self
+            .panel
+            .get_or_init(|| {
+                Arc::new(AsterCommandPanel {
+                    inner,
+                    _scope: self.scope.clone(),
+                })
+            })
+            .clone())
     }
 }
 

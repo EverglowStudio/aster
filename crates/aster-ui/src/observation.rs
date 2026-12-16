@@ -43,6 +43,19 @@ pub fn reconnect<T: Send + 'static>(
 use aster_client::{DaemonClient, DocumentCatalog, SourceChange};
 use weft_core::items::ItemSpaceState;
 
+/// A socket path may be reused by another database between subscriptions.
+pub(crate) fn verified_watch<T: Send + 'static>(
+    daemon: Option<DaemonClient>,
+    open: impl FnOnce() -> BoxStream<'static, Result<T, ConnectError>> + Send + 'static,
+) -> BoxStream<'static, Result<T, ConnectError>> {
+    let Some(daemon) = daemon else { return open() };
+    Box::pin(async_stream::try_stream! {
+        daemon.describe().await?;
+        let mut stream = open();
+        while let Some(value) = stream.next().await { yield value?; }
+    })
+}
+
 pub fn catalog(
     catalog: DocumentCatalog,
     daemon: Option<DaemonClient>,
@@ -51,12 +64,7 @@ pub fn catalog(
         catalog.platform_client().lifetime(),
         move || {
             let catalog = catalog.clone();
-            let daemon = daemon.clone();
-            Box::pin(async_stream::try_stream! {
-                if let Some(daemon) = daemon { daemon.describe().await?; }
-                let mut states = catalog.watch();
-                while let Some(value) = states.next().await { yield value?; }
-            })
+            verified_watch(daemon.clone(), move || catalog.watch())
         },
         true,
     )
@@ -67,11 +75,7 @@ pub fn sources(daemon: DaemonClient) -> BoxStream<'static, Result<SourceChange, 
         daemon.platform_client().lifetime(),
         move || {
             let daemon = daemon.clone();
-            Box::pin(async_stream::try_stream! {
-                daemon.describe().await?;
-                let mut changes = daemon.source_changes();
-                while let Some(value) = changes.next().await { yield value?; }
-            })
+            verified_watch(Some(daemon.clone()), move || daemon.source_changes())
         },
         false,
     )

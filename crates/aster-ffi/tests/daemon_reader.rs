@@ -542,6 +542,41 @@ async fn fresh_daemon_reader_selects_remote_publication_over_uds_and_reopens_off
 
 #[tokio::test]
 async fn workspace_requires_reopen_only_when_the_daemon_identity_changes() -> Result<()> {
+    async fn seed(daemon: &Daemon, title: &str) -> Result<String> {
+        let client = daemon.platform_client();
+        let repo = aster_core::conversation::Conversations::new(client.clone(), WORKSPACE.into())?;
+        repo.install_schema().await?;
+        let row = repo
+            .create_conversation(
+                "create",
+                title.into(),
+                "project".into(),
+                daemon.address().node_id,
+            )
+            .await?;
+        client.close().await;
+        Ok(row.conversation.item_id)
+    }
+
+    async fn refresh(window: &AsterConversationWindow) -> Result<ChatWindowState> {
+        window.refresh();
+        let mut states = window.states();
+        tokio::time::timeout(ROUTE, async {
+            loop {
+                let frame = need(states.next().await)??;
+                check(!frame.closed, "refresh closed the conversation window")?;
+                check(
+                    frame.selected.is_none(),
+                    "a conversation was unexpectedly selected",
+                )?;
+                if !frame.loading {
+                    return Ok(frame);
+                }
+            }
+        })
+        .await?
+    }
+
     async fn wait_phase(
         states: &mut rust_runtime::BoxStream<
             'static,
@@ -603,11 +638,16 @@ async fn workspace_requires_reopen_only_when_the_daemon_identity_changes() -> Re
             !window.current().closed,
             "disconnect closed sibling conversations",
         )?;
-        owned.daemons.push(Daemon::open(original).await?);
+        let restarted = Daemon::open(original).await?;
+        let original_chat = seed(&restarted, "Original").await?;
+        owned.daemons.push(restarted);
         wait_phase(&mut states, LibraryConnectionPhase::Connected).await?;
+        let recovered = refresh(&window).await?;
         check(
-            !window.current().closed,
-            "reconnect replaced the conversation window",
+            recovered.error.is_none()
+                && recovered.conversations.len() == 1
+                && recovered.conversations[0].item_id == original_chat,
+            "the window could not read the restarted original node",
         )?;
 
         need(owned.daemons.pop())?.close().await?;
@@ -616,6 +656,11 @@ async fn workspace_requires_reopen_only_when_the_daemon_identity_changes() -> Re
         check(
             other.address().node_id != node,
             "fixture reused the same node",
+        )?;
+        let foreign = seed(&other, "Replacement only").await?;
+        check(
+            foreign != original_chat,
+            "fixture reused the conversation identity",
         )?;
         owned.daemons.push(other);
         let failed = wait_phase(&mut states, LibraryConnectionPhase::Failed).await?;
@@ -630,6 +675,28 @@ async fn workspace_requires_reopen_only_when_the_daemon_identity_changes() -> Re
         check(
             !window.current().closed,
             "a workspace observation closed its sibling",
+        )?;
+        let rejected = refresh(&window).await?;
+        check(
+            rejected
+                .conversations
+                .iter()
+                .all(|row| row.item_id != foreign),
+            "the old window adopted the replacement node's conversations",
+        )?;
+        check(
+            need(rejected.error)?.code == "FailedPrecondition",
+            "window refresh lost the identity failure",
+        )?;
+        check(
+            matches!(view.page(String::new(), 64).await,
+                Err(AsterError::Failure { code, .. }) if code == "FailedPrecondition"),
+            "conversation pagination adopted the replacement node",
+        )?;
+        check(
+            matches!(tokio::time::timeout(ROUTE, view.changes().next()).await?,
+                Some(Err(AsterError::Failure { code, .. })) if code == "FailedPrecondition"),
+            "conversation watch adopted the replacement node",
         )?;
         control.close().await?;
         check(

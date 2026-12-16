@@ -22,6 +22,7 @@ pub use workspace::*;
 
 #[derive(uniffi::Object)]
 pub struct AsterLibrary {
+    pub(crate) notices: aster_ui::CommandNotices,
     client: Client,
     catalog: DocumentCatalog,
     mobile: Option<Arc<MobileRuntime>>,
@@ -90,6 +91,7 @@ impl AsterLibrary {
             closing.close().await
         });
         Ok(Arc::new(Self {
+            notices: Default::default(),
             client,
             catalog,
             opening,
@@ -434,6 +436,7 @@ impl AsterDaemonControl {
             closing.close().await.map_err(Into::into)
         });
         let library = Arc::new(AsterLibrary {
+            notices: Default::default(),
             children,
             opening,
             client: daemon.platform_client(),
