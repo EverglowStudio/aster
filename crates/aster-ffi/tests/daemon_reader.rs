@@ -541,6 +541,109 @@ async fn fresh_daemon_reader_selects_remote_publication_over_uds_and_reopens_off
 }
 
 #[tokio::test]
+async fn workspace_requires_reopen_only_when_the_daemon_identity_changes() -> Result<()> {
+    async fn wait_phase(
+        states: &mut rust_runtime::BoxStream<
+            'static,
+            std::result::Result<LibraryWorkspaceState, AsterError>,
+        >,
+        phase: LibraryConnectionPhase,
+    ) -> Result<LibraryWorkspaceState> {
+        tokio::time::timeout(ROUTE, async {
+            loop {
+                let frame = need(states.next().await)??;
+                check(
+                    !frame.closed,
+                    "workspace closed before its host requested cleanup",
+                )?;
+                check(
+                    frame.requires_reopen
+                        == (frame.connection.phase == LibraryConnectionPhase::Failed),
+                    "only a terminal failure should require reopening the library",
+                )?;
+                if frame.connection.phase == phase {
+                    return Ok(frame);
+                }
+                if phase == LibraryConnectionPhase::Failed {
+                    check(
+                        frame.connection.phase != LibraryConnectionPhase::Connected,
+                        "workspace adopted a different node",
+                    )?;
+                }
+            }
+        })
+        .await?
+    }
+
+    let directory = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let root = directory.path().canonicalize()?;
+    let original = configuration(&root, "original");
+    let mut replacement = configuration(&root, "replacement");
+    replacement.socket = original.socket.clone();
+    Daemon::initialize(&original).await?;
+    Daemon::initialize(&replacement).await?;
+    let mut owned = Owned::default();
+    let result: Result<()> = async {
+        let daemon = Daemon::open(original.clone()).await?;
+        let node = daemon.address().node_id;
+        owned.daemons.push(daemon);
+        let control = owned.connect(&original).await?;
+        let library = control.library();
+        let view = library.conversations()?;
+        let window = view.window()?;
+        let workspace = library.clone().workspace()?;
+        let mut states = workspace.states();
+        wait_phase(&mut states, LibraryConnectionPhase::Connected).await?;
+
+        need(owned.daemons.pop())?.close().await?;
+        wait_phase(&mut states, LibraryConnectionPhase::Reconnecting).await?;
+        check(
+            !window.current().closed,
+            "disconnect closed sibling conversations",
+        )?;
+        owned.daemons.push(Daemon::open(original).await?);
+        wait_phase(&mut states, LibraryConnectionPhase::Connected).await?;
+        check(
+            !window.current().closed,
+            "reconnect replaced the conversation window",
+        )?;
+
+        need(owned.daemons.pop())?.close().await?;
+        wait_phase(&mut states, LibraryConnectionPhase::Reconnecting).await?;
+        let other = Daemon::open(replacement).await?;
+        check(
+            other.address().node_id != node,
+            "fixture reused the same node",
+        )?;
+        owned.daemons.push(other);
+        let failed = wait_phase(&mut states, LibraryConnectionPhase::Failed).await?;
+        check(
+            need(failed.connection.error)?.code == "FailedPrecondition",
+            "the identity failure was lost",
+        )?;
+        check(
+            tokio::time::timeout(CLOSE, states.next()).await?.is_none(),
+            "workspace emitted after terminal failure",
+        )?;
+        check(
+            !window.current().closed,
+            "a workspace observation closed its sibling",
+        )?;
+        control.close().await?;
+        check(
+            window.current().closed,
+            "library close did not drain its conversation window",
+        )
+    }
+    .await;
+    owned.close().await;
+    check(owned.cleanup.is_empty(), "daemon cleanup failed")?;
+    result
+}
+
+#[tokio::test]
 async fn source_draft_and_deselection_use_only_the_current_local_workspace() -> Result<()> {
     let directory = tempfile::Builder::new()
         .prefix("draft-")

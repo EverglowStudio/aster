@@ -183,6 +183,10 @@ final class ConversationDurableFFIContracts: XCTestCase {
                 try await self.eventually { !commands.busy && commands.unconfirmedCommandID != nil }
                 let originalID = try XCTUnwrap(commands.unconfirmedCommandID)
                 XCTAssertFalse(commands.canPrepare)
+                let view = try XCTUnwrap(fixture.view)
+                await commands.open(view: view, executionNode: fixture.node)
+                XCTAssertEqual(commands.unconfirmedCommandID, originalID)
+                XCTAssertFalse(commands.canPrepare)
                 commands.checkUnconfirmedCommand()
                 try await self.eventually { !commands.busy }
                 XCTAssertEqual(commands.unconfirmedCommandID, originalID)

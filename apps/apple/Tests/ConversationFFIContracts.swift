@@ -287,6 +287,14 @@ final class ConversationFFIContracts: XCTestCase {
             XCTAssertTrue(questions[0].isSecret)
             model.commands.answer(question, answers: [ChatAnswer(questionId: questions[0].id, answers: ["synthetic secret"])])
             try await eventually { !model.commands.busy && model.commands.outbox.last?.owner?.status == .awaitingResolution }
+            let waiting = try XCTUnwrap(model.commands.outbox.last?.owner)
+            let refresh = try XCTUnwrap(waiting.action)
+            guard case .refreshFacts = refresh else { throw Failure.missingFact }
+            model.commands.checkReceipt(refresh)
+            try await eventually { !model.commands.busy && !model.commands.refreshing }
+            XCTAssertNil(model.commands.error)
+            XCTAssertEqual(model.commands.outbox.last?.owner?.commandId, waiting.commandId)
+            XCTAssertEqual(model.commands.outbox.last?.owner?.status, .awaitingResolution)
             // This is the existing protocol fixture's explicit resolution gate, not product state.
             try Data().write(to: URL(fileURLWithPath: fixture.finish).deletingLastPathComponent().appendingPathComponent("resolve-requests"))
             try await eventually { !model.commands.requests.contains { $0.token == question.token } }

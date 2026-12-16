@@ -50,7 +50,7 @@ pub enum CommandAction {
         answers: Answers,
     },
     Withdraw(String),
-    Reconcile(String),
+    Receipt(ReceiptAction),
     Query(String),
 }
 
@@ -95,7 +95,7 @@ impl CommandAction {
                 token: token.clone(),
             },
             Self::Withdraw(id) => Access::Withdraw(id.clone()),
-            Self::Reconcile(conversation) => Access::Reconcile(conversation.clone()),
+            Self::Receipt(action) => Access::Receipt(action.clone()),
             Self::Query(id) => Access::Query(id.clone()),
         }
     }
@@ -117,6 +117,13 @@ impl CommandEndpoint {
         match self {
             Self::Local(handle) => handle.watch(),
             Self::Daemon(handle) => handle.watch(),
+        }
+    }
+
+    fn refresh(&self) -> Result<()> {
+        match self {
+            Self::Local(handle) => handle.refresh(),
+            Self::Daemon(handle) => handle.refresh(),
         }
     }
 
@@ -177,14 +184,17 @@ impl CommandEndpoint {
             CommandAction::Withdraw(command) => {
                 call!(self, withdraw(command))?;
             }
-            CommandAction::Reconcile(conversation) => {
+            CommandAction::Receipt(ReceiptAction::RefreshFacts { .. }) => self.refresh()?,
+            CommandAction::Receipt(ReceiptAction::ReconcileOriginal {
+                conversation_id, ..
+            }) => {
                 let Self::Daemon(handle) = self else {
                     return Err(UiError::new(
                         "PermissionDenied",
                         "Reconciliation requires the execution owner",
                     ));
                 };
-                handle.reconcile(conversation).await?;
+                handle.reconcile(conversation_id).await?;
             }
             CommandAction::Query(command) => return Ok(call!(self, query(command))?.is_some()),
         }
@@ -206,18 +216,13 @@ pub struct CommandPanel {
 
 impl CommandPanel {
     pub fn open(endpoint: CommandEndpoint, node: &str, metrics: UiMetrics) -> Result<Self> {
-        let current = endpoint.current();
-        if current.closed {
-            return Err(UiError::closed());
-        }
-        if current.target.node_id != node {
-            return Err(UiError::new(
-                "PermissionDenied",
-                "This project belongs to a different execution computer.",
-            ));
-        }
+        let panel = Panel::new(
+            endpoint.current(),
+            matches!(endpoint, CommandEndpoint::Daemon(_)),
+        );
+        panel.state.check_binding(node)?;
         let session = Arc::new(Session {
-            pages: Pages::new(Panel::new(current), metrics),
+            pages: Pages::new(panel, metrics),
             endpoint,
             stop: CancellationToken::new(),
             call: Mutex::new(None),
@@ -235,6 +240,12 @@ impl CommandPanel {
     }
     pub fn current(&self) -> CommandPanelState {
         self.session.pages.current()
+    }
+    pub fn check_binding(&self, node: &str) -> Result<()> {
+        if self.session.stop.is_cancelled() {
+            return Err(UiError::closed());
+        }
+        self.current().check_binding(node)
     }
     pub fn select(&self, conversation: Option<String>) {
         self.session.pages.send(Intent::Select(conversation));
@@ -255,10 +266,7 @@ impl CommandPanel {
         if self.session.stop.is_cancelled() {
             return Err(UiError::closed());
         }
-        match &self.session.endpoint {
-            CommandEndpoint::Local(handle) => handle.refresh()?,
-            CommandEndpoint::Daemon(handle) => handle.refresh()?,
-        }
+        self.session.endpoint.refresh()?;
         self.session.pages.send(Intent::Refresh);
         Ok(())
     }

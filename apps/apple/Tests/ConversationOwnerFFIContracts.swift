@@ -172,7 +172,9 @@ final class ConversationOwnerFFIContracts: XCTestCase {
             XCTAssertEqual(commands.ownerReceipts.first { $0.commandId == original.commandId }?.status, .outcomeUnknown)
             XCTAssertTrue(try calls(fixture, "thread/read").filter { $0["thread"] as? String == thread }.isEmpty)
             XCTAssertTrue(try calls(fixture, "thread/resume").filter { $0["thread"] as? String == thread }.isEmpty)
-            commands.reconcile(conversation: id)
+            let action = try XCTUnwrap(original.action)
+            guard case .reconcileOriginal = action else { throw Failure.missingFact }
+            commands.checkReceipt(action)
             try await eventually { !commands.busy && !commands.refreshing && commands.ownerReceipts.first { $0.commandId == original.commandId }?.status == expected }
             XCTAssertNil(commands.error)
             let reconciled = try XCTUnwrap(commands.ownerReceipts.first { $0.commandId == original.commandId })

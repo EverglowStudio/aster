@@ -9,7 +9,9 @@ pub struct ChatCommandPanelState {
     pub owner_only: Vec<ChatReceipt>,
     pub has_more_outbox: bool,
     pub has_more_owner: bool,
+    pub has_owner_page: bool,
     pub available: bool,
+    pub can_submit: bool,
     pub can_prepare: bool,
     pub steer: Option<ChatTurnTarget>,
     pub unconfirmed: Option<String>,
@@ -22,11 +24,13 @@ pub struct ChatCommandPanelState {
 
 impl From<aster_ui::CommandPanelState> for ChatCommandPanelState {
     fn from(value: aster_ui::CommandPanelState) -> Self {
+        let receipt = |row| ChatReceipt::project(row, Some(&value));
         Self {
             available: value.available(),
+            can_submit: value.can_submit(),
             can_prepare: value.can_prepare(),
-            owner_only: value.owner_only().cloned().map(Into::into).collect(),
-            runtime: Arc::unwrap_or_clone(value.runtime).into(),
+            has_owner_page: value.has_owner_page,
+            owner_only: value.owner_only().cloned().map(receipt).collect(),
             has_more_outbox: value.outbox.has_more,
             has_more_owner: value.owner.has_more,
             outbox: value
@@ -34,15 +38,10 @@ impl From<aster_ui::CommandPanelState> for ChatCommandPanelState {
                 .entries
                 .iter()
                 .cloned()
-                .map(Into::into)
+                .map(|row| ChatOutboxEntry::project(row, Some(&value)))
                 .collect(),
-            owner_receipts: value
-                .owner
-                .entries
-                .iter()
-                .cloned()
-                .map(Into::into)
-                .collect(),
+            owner_receipts: value.owner.entries.iter().cloned().map(receipt).collect(),
+            runtime: Arc::unwrap_or_clone(value.runtime).into(),
             steer: value.steer.map(Into::into),
             unconfirmed: value.unconfirmed,
             busy: value.busy,
@@ -67,15 +66,7 @@ impl AsterDurableConversationActions {
             return Err(aster_ui::UiError::closed().into());
         }
         if let Some(current) = &*panel {
-            let state = current.inner.current();
-            if state.closed {
-                return Err(aster_ui::UiError::closed().into());
-            }
-            if state.runtime.target.node_id != execution_node {
-                return Err(
-                    aster_ui::UiError::new("PermissionDenied", "Execution node mismatch").into(),
-                );
-            }
+            current.inner.check_binding(&execution_node)?;
             return Ok(current.clone());
         }
         let value = Arc::new(AsterCommandPanel {
@@ -100,6 +91,9 @@ impl AsterCommandPanel {
         self.inner.current().into()
     }
 
+    pub fn can_bind(&self, execution_node: String) -> bool {
+        self.inner.check_binding(&execution_node).is_ok()
+    }
     pub fn select(&self, conversation_id: Option<String>) {
         self.inner.select(conversation_id);
     }
@@ -197,10 +191,8 @@ impl AsterCommandPanel {
     pub fn withdraw(&self, command_id: String) -> Result<bool, AsterError> {
         Ok(self.inner.submit(CommandAction::Withdraw(command_id))?)
     }
-    pub fn reconcile(&self, conversation_id: String) -> Result<bool, AsterError> {
-        Ok(self
-            .inner
-            .submit(CommandAction::Reconcile(conversation_id))?)
+    pub fn check_receipt(&self, action: ChatReceiptAction) -> Result<bool, AsterError> {
+        Ok(self.inner.submit(CommandAction::Receipt(action))?)
     }
     pub async fn close(&self) -> Result<(), AsterError> {
         self.inner.close().await.map_err(Into::into)

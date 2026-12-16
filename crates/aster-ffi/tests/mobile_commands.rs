@@ -262,6 +262,17 @@ async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work
     let actions = view.durable_commands().await.unwrap();
     assert!(actions.panel("foreign".into()).is_err());
     let panel = actions.panel("offline-mac".into()).unwrap();
+    assert!(panel.can_bind("offline-mac".into()));
+    assert!(!panel.can_bind("foreign".into()));
+    assert!(std::sync::Arc::ptr_eq(
+        &panel,
+        &actions.panel("offline-mac".into()).unwrap()
+    ));
+    assert!(matches!(
+        actions.panel("foreign".into()),
+        Err(aster_ffi::AsterError::Failure { code, .. }) if code == "PermissionDenied"
+    ));
+    assert!(!panel.current().has_owner_page);
     let mut states = panel.states();
     let project = LibraryProject {
         execution_node_id: "offline-mac".into(),
@@ -335,6 +346,7 @@ async fn panel_owns_admission_and_window_while_the_library_retains_accepted_work
     assert!(visible.next().await.unwrap().unwrap().closed);
     assert!(visible.next().await.is_none());
     assert_closed(panel.create_task(project, "closed".into(), None));
+    assert!(!panel.can_bind("offline-mac".into()));
     assert_closed(actions.panel("offline-mac".into()));
     assert!(panel.current().outbox.is_empty());
     let sibling = library.conversations().unwrap();

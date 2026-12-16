@@ -358,10 +358,24 @@ pub enum ChatCommandFailure {
     Publication,
     Storage,
 }
+pub type ChatReceiptAction = aster_ui::ReceiptAction;
+#[uniffi::remote(Enum)]
+pub enum ChatReceiptAction {
+    RefreshFacts {
+        command_id: String,
+        digest: Vec<u8>,
+    },
+    ReconcileOriginal {
+        command_id: String,
+        digest: Vec<u8>,
+        conversation_id: String,
+    },
+}
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatReceipt {
     pub control_target: Option<crate::ChatTurnTarget>,
-    pub needs_reconciliation: bool,
+    /// Only the panel projects an action. Return it unchanged to check_receipt.
+    pub action: Option<ChatReceiptAction>,
     pub command_id: String,
     pub digest: Vec<u8>,
     pub conversation_id: Option<String>,
@@ -376,12 +390,17 @@ pub struct ChatReceipt {
 }
 impl From<command::CommandReceipt> for ChatReceipt {
     fn from(v: command::CommandReceipt) -> Self {
+        Self::project(v, None)
+    }
+}
+impl ChatReceipt {
+    pub(crate) fn project(
+        v: command::CommandReceipt,
+        panel: Option<&aster_ui::CommandPanelState>,
+    ) -> Self {
         Self {
             control_target: aster_ui::control_target(&v).map(Into::into),
-            needs_reconciliation: matches!(
-                v.status,
-                command::CommandStatus::OutcomeUnknown | command::CommandStatus::AwaitingResolution
-            ),
+            action: panel.and_then(|state| state.receipt_action(&v)),
             command_id: v.command_id,
             digest: v.digest,
             conversation_id: v.conversation_id,

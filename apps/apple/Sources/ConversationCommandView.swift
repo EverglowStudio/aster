@@ -25,7 +25,7 @@ struct ConversationCommandView: View {
                         Text(id).font(.caption).textSelection(.enabled)
                         Text("The observation ended without a durable result. Checking this identity does not resend it; an absent row does not prove the owner did not execute.")
                         Button("Check original command") { commands.checkUnconfirmedCommand() }
-                            .disabled(commands.busy || !commands.available)
+                            .disabled(!commands.canSubmit)
                         Button("Dismiss submission notice") { commands.dismissSubmissionNotice() }.disabled(commands.busy)
                     }
                 }
@@ -158,7 +158,7 @@ struct ConversationCommandView: View {
                     if let error = entry.error { Text("Last local delivery error · \(error.code): \(error.message)").foregroundStyle(.orange) }
                     if entry.mayRequestWithdrawal {
                         Button("Request withdrawal") { commands.withdraw(id: entry.commandId) }
-                            .disabled(commands.busy || !commands.available)
+                            .disabled(!commands.canSubmit)
                             .buttonStyle(.borderless)
                     }
                 }
@@ -171,7 +171,7 @@ struct ConversationCommandView: View {
             Text("Saved commands continue delivery and recovery while the library is open. Closing this view does not withdraw them.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        if commands.runtimeSnapshot?.route.route == .daemon {
+        if commands.hasOwnerPage {
             Section("Execution owner · current page") {
                 // Local entries on this page already display their owner result.
                 // Other clients' commands have no local delivery or withdrawal intent.
@@ -208,16 +208,19 @@ struct ConversationCommandView: View {
                 .disabled(!commands.canControl(target)).accessibilityIdentifier("aster.chat.stop.\(receipt.commandId)")
                 .buttonStyle(.borderless)
         }
-        if receipt.needsReconciliation {
-            Text("Do not start a replacement turn to retry this result. Ask the owner to reconcile it.").font(.caption)
-            if commands.runtimeSnapshot?.route.route == .daemon, let conversation = receipt.conversationId {
-                Button("Reconcile original thread") { commands.reconcile(conversation: conversation) }
-                    .disabled(commands.busy || !commands.available)
+        if let action = receipt.action {
+            switch action {
+            case .reconcileOriginal:
+                Text("Do not start a replacement turn to retry this result. Ask the owner to reconcile it.").font(.caption)
+                Button("Reconcile original thread") { commands.checkReceipt(action) }
+                    .disabled(!commands.canSubmit)
                     .accessibilityIdentifier("aster.chat.reconcile.\(receipt.commandId)")
                     .buttonStyle(.borderless)
-            } else {
-                Button("Refresh original command facts") { commands.refresh() }
-                    .disabled(commands.busy || !commands.available)
+            case .refreshFacts:
+                Text("Refreshing checks the original command without resending it.").font(.caption)
+                Button("Refresh original command facts") { commands.checkReceipt(action) }
+                    .disabled(!commands.canSubmit)
+                    .accessibilityIdentifier("aster.chat.receipt.refresh.\(receipt.commandId)")
                     .buttonStyle(.borderless)
             }
         }

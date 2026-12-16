@@ -43,6 +43,14 @@ pub struct ChatOutboxEntry {
 
 impl From<outgoing::OutboxEntry> for ChatOutboxEntry {
     fn from(value: outgoing::OutboxEntry) -> Self {
+        Self::project(value, None)
+    }
+}
+impl ChatOutboxEntry {
+    pub(crate) fn project(
+        value: outgoing::OutboxEntry,
+        panel: Option<&aster_ui::CommandPanelState>,
+    ) -> Self {
         Self {
             may_request_withdrawal: aster_ui::may_request_withdrawal(&value),
             show_delivery: aster_ui::show_delivery(&value),
@@ -56,7 +64,9 @@ impl From<outgoing::OutboxEntry> for ChatOutboxEntry {
             delivery: value.delivery,
             payload: value.payload,
             withdraw_requested: value.withdraw_requested,
-            owner: value.owner.map(Into::into),
+            owner: value
+                .owner
+                .map(|receipt| ChatReceipt::project(receipt, panel)),
             relay: value.relay.map(Into::into),
             withdrawal: value.withdrawal.map(Into::into),
             error: value.error.map(Into::into),

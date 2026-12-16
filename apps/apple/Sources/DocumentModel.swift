@@ -62,7 +62,7 @@ final class DocumentModel: ObservableObject {
             while wantsOpen != isOpen {
                 if !wantsOpen {
                     if let failure = await closeRuntime() {
-                        nativeError = failure
+                        nativeError = cleanupMessage(nativeError, adding: failure)
                         wantsOpen = false
                     }
                     continue
@@ -112,7 +112,7 @@ final class DocumentModel: ObservableObject {
                 for try await state in stream {
                     guard let self, self.isOpen, !Task.isCancelled else { return }
                     self.frame = state
-                    if state.connection.phase == .failed {
+                    if state.requiresReopen {
                         self.nativeError = state.connection.error?.message ?? "The configured connection failed."
                         self.setActive(false)
                         return

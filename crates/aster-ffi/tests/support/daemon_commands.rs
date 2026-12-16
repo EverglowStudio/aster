@@ -40,6 +40,27 @@ async fn owner_receipt(
     .unwrap()
 }
 
+async fn panel_value<T>(
+    updates: &mut rust_runtime::BoxStream<'static, Result<ChatCommandPanelState, AsterError>>,
+    extract: impl Fn(ChatCommandPanelState) -> Option<T>,
+) -> T {
+    tokio::time::timeout(WAIT, async {
+        while let Some(frame) = updates.next().await {
+            let frame = frame.unwrap();
+            assert!(frame.error.is_none(), "{:?}", frame.error);
+            if !frame.busy
+                && !frame.refreshing
+                && let Some(value) = extract(frame)
+            {
+                return value;
+            }
+        }
+        panic!("command panel ended before the expected receipt or request");
+    })
+    .await
+    .unwrap()
+}
+
 fn protocol_calls(root: &Path, method: &str) -> Vec<serde_json::Value> {
     fs::read_to_string(root.join("calls.jsonl"))
         .unwrap()
@@ -314,49 +335,71 @@ async fn unix_durable_explicit_reconcile_reads_original_thread_without_restartin
         panel.select(Some(conversation.clone()));
         panel.refresh().unwrap();
         let mut updates = panel.states();
-        tokio::time::timeout(WAIT, async {
-            loop {
-                let view = updates.next().await.unwrap().unwrap();
-                if !view.refreshing
-                    && view
-                        .owner_receipts
-                        .iter()
-                        .any(|r| r.command_id == "crashed-send" && r.needs_reconciliation)
-                {
-                    assert!(
-                        !view
-                            .owner_only
-                            .iter()
-                            .any(|r| r.command_id == "crashed-send")
-                    );
-                    assert_eq!(
-                        view.outbox
-                            .iter()
-                            .filter(|r| r.command_id == "crashed-send"
-                                && r.owner.as_ref().is_some_and(|r| r.needs_reconciliation))
-                            .count(),
-                        1
-                    );
-                    break;
-                }
-            }
+        let action = panel_value(&mut updates, |view| {
+            let receipt = view
+                .owner_receipts
+                .iter()
+                .find(|r| r.command_id == "crashed-send")?;
+            assert!(view.has_owner_page && view.can_submit);
+            assert!(
+                !view
+                    .owner_only
+                    .iter()
+                    .any(|r| r.command_id == receipt.command_id)
+            );
+            let owners = view
+                .outbox
+                .iter()
+                .filter_map(|row| row.owner.as_ref())
+                .filter(|owner| owner.command_id == receipt.command_id)
+                .map(|owner| owner.action.as_ref())
+                .collect::<Vec<_>>();
+            assert_eq!(owners, [receipt.action.as_ref()]);
+            receipt.action.clone()
         })
-        .await
-        .unwrap();
-        assert!(!panel.reconcile("unrelated".into()).unwrap());
+        .await;
+        assert_eq!(
+            action,
+            ChatReceiptAction::ReconcileOriginal {
+                command_id: before.command_id.clone(),
+                digest: before.digest.clone(),
+                conversation_id: conversation.clone(),
+            }
+        );
+        panel.select(Some("unrelated".into()));
+        assert!(!panel.check_receipt(action.clone()).unwrap());
+        panel.select(Some(conversation.clone()));
+        assert!(
+            !panel
+                .check_receipt(ChatReceiptAction::ReconcileOriginal {
+                    command_id: before.command_id.clone(),
+                    digest: vec![],
+                    conversation_id: conversation,
+                })
+                .unwrap()
+        );
         actions.refresh().unwrap();
         let refreshed =
             owner_receipt(&actions, "crashed-send", ChatCommandStatus::OutcomeUnknown).await;
         assert_eq!(refreshed.accepted_sequence, before.accepted_sequence);
         assert!(protocol_calls(root.path(), "thread/read").is_empty());
         assert!(protocol_calls(root.path(), "thread/resume").is_empty());
-        actions.reconcile(conversation).await.unwrap();
+        assert!(panel.check_receipt(action.clone()).unwrap());
         let expected = if text == "crash-known" {
             ChatCommandStatus::Completed
         } else {
             ChatCommandStatus::OutcomeUnknown
         };
-        let after = owner_receipt(&actions, "crashed-send", expected).await;
+        let after = panel_value(&mut updates, |view| {
+            view.owner_receipts
+                .into_iter()
+                .find(|r| r.command_id == before.command_id && r.status == expected)
+        })
+        .await;
+        assert_eq!(after.action.is_some(), text == "crash-unknown");
+        if text == "crash-known" {
+            assert!(!panel.check_receipt(action).unwrap());
+        }
         assert_eq!(after.accepted_sequence, before.accepted_sequence);
         assert_eq!(after.thread_id, before.thread_id);
         assert_eq!(after.turn_id, before.turn_id);
@@ -435,6 +478,59 @@ async fn daemon_library_uses_durable_actions_without_replica_and_survives_view_c
     let actions = reopened.durable_commands().await.unwrap();
     let sent = completed(&actions, "ffi-durable-send").await;
     assert_eq!(sent.command_id, "ffi-durable-send");
+    let panel = actions.panel(daemon.address().node_id).unwrap();
+    let conversation = sent.conversation_id.unwrap();
+    panel.select(Some(conversation.clone()));
+    actions
+        .send(
+            "question".into(),
+            conversation.clone(),
+            None,
+            "question".into(),
+            vec![],
+        )
+        .await
+        .unwrap();
+    let mut updates = panel.states();
+    let token = panel_value(&mut updates, |frame| {
+        let live = frame.runtime.live?;
+        Some(live.observation.requests.into_iter().next()?.token)
+    })
+    .await;
+    let answer = ChatAnswer {
+        question_id: "choice".into(),
+        answers: vec!["synthetic response".into()],
+    };
+    assert!(
+        panel
+            .respond_input(conversation, token, vec![answer])
+            .unwrap()
+    );
+    let waiting = panel_value(&mut updates, |frame| {
+        frame
+            .outbox
+            .into_iter()
+            .filter_map(|row| row.owner)
+            .find(|receipt| receipt.status == ChatCommandStatus::AwaitingResolution)
+    })
+    .await;
+    let action = waiting.action.unwrap();
+    assert!(matches!(action, ChatReceiptAction::RefreshFacts { .. }));
+    assert!(panel.check_receipt(action).unwrap());
+    let refreshed = panel_value(&mut updates, |frame| {
+        frame
+            .owner_receipts
+            .into_iter()
+            .find(|r| r.command_id == waiting.command_id)
+    })
+    .await;
+    assert_eq!(refreshed.status, ChatCommandStatus::AwaitingResolution);
+    assert_eq!(refreshed.accepted_sequence, waiting.accepted_sequence);
+    assert!(protocol_calls(directory.path(), "thread/read").is_empty());
+    assert!(protocol_calls(directory.path(), "thread/resume").is_empty());
+    fs::write(directory.path().join("resolve-requests"), b"").unwrap();
+    let resolved = completed(&actions, &waiting.command_id).await;
+    assert_eq!(resolved.accepted_sequence, waiting.accepted_sequence);
     let mut watch = actions.watch();
     watch.next().await.unwrap().unwrap();
     reopened.close().await.unwrap();

@@ -34,11 +34,26 @@ pub fn control_target(receipt: &CommandReceipt) -> Option<TurnTarget> {
     })
 }
 
+/// A receipt button must still refer to the same command when tapped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReceiptAction {
+    RefreshFacts {
+        command_id: String,
+        digest: Vec<u8>,
+    },
+    ReconcileOriginal {
+        command_id: String,
+        digest: Vec<u8>,
+        conversation_id: String,
+    },
+}
+
 #[derive(Clone)]
 pub struct CommandPanelState {
     pub runtime: Arc<RuntimeSnapshot>,
     pub outbox: Arc<OutboxPage>,
     pub owner: Arc<CommandPage>,
+    pub has_owner_page: bool,
     pub steer: Option<TurnTarget>,
     pub unconfirmed: Option<String>,
     pub selected: Option<String>,
@@ -53,8 +68,49 @@ impl CommandPanelState {
     pub fn available(&self) -> bool {
         !self.closed && !self.runtime.closed && self.runtime.failure.is_none()
     }
+    fn check_binding(&self, node: &str) -> Result<()> {
+        if !self.available() {
+            return Err(self.runtime.failure.clone().unwrap_or_else(UiError::closed));
+        }
+        if self.runtime.target.node_id != node {
+            return Err(UiError::new(
+                "PermissionDenied",
+                "This project belongs to a different execution computer.",
+            ));
+        }
+        Ok(())
+    }
+    pub fn can_submit(&self) -> bool {
+        self.available() && !self.busy
+    }
     pub fn can_prepare(&self) -> bool {
-        self.available() && !self.busy && self.unconfirmed.is_none()
+        self.can_submit() && self.unconfirmed.is_none()
+    }
+    pub fn receipt_action(&self, receipt: &CommandReceipt) -> Option<ReceiptAction> {
+        if !self.available() {
+            return None;
+        }
+        if let Some(conversation) = &receipt.conversation_id {
+            if self.selected.as_ref().is_some_and(|id| id != conversation) {
+                return None;
+            }
+            if self.has_owner_page && receipt.status == CommandStatus::OutcomeUnknown {
+                return Some(ReceiptAction::ReconcileOriginal {
+                    command_id: receipt.command_id.clone(),
+                    digest: receipt.digest.clone(),
+                    conversation_id: conversation.clone(),
+                });
+            }
+        }
+        // Only the server can confirm that a live response was resolved.
+        matches!(
+            receipt.status,
+            CommandStatus::OutcomeUnknown | CommandStatus::AwaitingResolution
+        )
+        .then(|| ReceiptAction::RefreshFacts {
+            command_id: receipt.command_id.clone(),
+            digest: receipt.digest.clone(),
+        })
     }
     fn receipts(&self) -> impl Iterator<Item = &CommandReceipt> {
         self.outbox
@@ -143,7 +199,7 @@ enum Access {
     },
     Query(String),
     Withdraw(String),
-    Reconcile(String),
+    Receipt(ReceiptAction),
 }
 
 #[derive(Clone)]
@@ -176,13 +232,14 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(mut snapshot: RuntimeSnapshot) -> Self {
+    fn new(mut snapshot: RuntimeSnapshot, has_owner_page: bool) -> Self {
         if snapshot.current_live().is_none() {
             snapshot.live = None;
         }
         Self {
             state: CommandPanelState {
                 runtime: Arc::new(snapshot),
+                has_owner_page,
                 outbox: Arc::new(OutboxPage {
                     entries: vec![],
                     through: 0,
@@ -210,7 +267,7 @@ impl Panel {
 
     fn allows(&self, access: &Access) -> bool {
         let state = &self.state;
-        if !state.available() || state.busy {
+        if !state.can_submit() {
             return false;
         }
         let selected =
@@ -249,14 +306,9 @@ impl Panel {
                 .entries
                 .iter()
                 .any(|row| row.command_id == *id && may_request_withdrawal(row)),
-            Access::Reconcile(conversation) => {
-                selected(conversation)
-                    && state.runtime.route.is_none()
-                    && state.receipts().any(|receipt| {
-                        receipt.conversation_id.as_ref() == Some(conversation)
-                            && receipt.status == CommandStatus::OutcomeUnknown
-                    })
-            }
+            Access::Receipt(action) => state
+                .receipts()
+                .any(|receipt| state.receipt_action(receipt).as_ref() == Some(action)),
         }
     }
 }
@@ -437,7 +489,7 @@ impl Feature for Panel {
                 let mut runtime = self.state.runtime.as_ref().clone();
                 runtime.live = None;
                 runtime.closed = true;
-                *self = Self::new(runtime);
+                *self = Self::new(runtime, false);
                 self.state.closed = true;
                 return;
             }

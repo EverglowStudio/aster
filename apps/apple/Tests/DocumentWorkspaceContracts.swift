@@ -116,6 +116,7 @@ final class DocumentWorkspaceContracts: XCTestCase {
                 var closed = false
                 for try await frame in stream {
                     XCTAssertNil(frame.cleanupError)
+                    XCTAssertFalse(frame.requiresReopen)
                     if frame.closed { closed = true; continue }
                     XCTAssertFalse(closed)
                     if identity == nil, let source = frame.sources.entries.first(where: { $0.status == .ready }) {

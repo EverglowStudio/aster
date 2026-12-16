@@ -23,6 +23,7 @@ final class ConversationCommands: ObservableObject {
 
     var requests: [ChatPendingRequest] { liveObservation?.observation.requests ?? [] }
     var available: Bool { frame?.available ?? false }
+    var canSubmit: Bool { frame?.canSubmit ?? false }
     var canPrepare: Bool { frame?.canPrepare ?? false }
     var busy: Bool { frame?.busy ?? false }
     var refreshing: Bool { frame?.refreshing ?? false }
@@ -30,6 +31,7 @@ final class ConversationCommands: ObservableObject {
     var outbox: [ChatOutboxEntry] { frame?.outbox ?? [] }
     var ownerReceipts: [ChatReceipt] { frame?.ownerReceipts ?? [] }
     var ownerOnly: [ChatReceipt] { frame?.ownerOnly ?? [] }
+    var hasOwnerPage: Bool { frame?.hasOwnerPage ?? false }
     var hasMoreReceipts: Bool { frame?.hasMoreOutbox ?? false }
     var hasMoreOwnerReceipts: Bool { frame?.hasMoreOwner ?? false }
     var runtimeSnapshot: ChatCommandRuntimeSnapshot? { frame?.runtime }
@@ -53,7 +55,7 @@ final class ConversationCommands: ObservableObject {
         if let closing { await closing.value }
         if let opening { await opening.value }
         guard !Task.isCancelled else { return }
-        if panel != nil, runtimeSnapshot?.route.targetNodeId == executionNode, available {
+        if panel?.canBind(executionNode: executionNode) == true {
             bind(conversation)
             return
         }
@@ -127,7 +129,7 @@ final class ConversationCommands: ObservableObject {
     func checkUnconfirmedCommand() {
         if let id = unconfirmedCommandID { apply { _ = try $0.checkOriginal(commandId: id) } }
     }
-    func reconcile(conversation: String) { apply { _ = try $0.reconcile(conversationId: conversation) } }
+    func checkReceipt(_ action: ChatReceiptAction) { apply { _ = try $0.checkReceipt(action: action) } }
     func withdraw(id: String) { apply { _ = try $0.withdraw(commandId: id) } }
 
     func create(project: LibraryProject) {

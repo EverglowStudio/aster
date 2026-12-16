@@ -48,6 +48,8 @@ pub struct LibraryWorkspaceState {
     pub scope: u64,
     pub document: Option<DocumentReadState>,
     pub connection: LibraryConnection,
+    /// A stopped route worker or rejected daemon session needs a new library.
+    pub requires_reopen: bool,
     pub loading: bool,
     pub closed: bool,
     pub error: Option<DocumentErrorInfo>,
@@ -80,6 +82,7 @@ impl LibraryWorkspaceState {
                 DocumentReadState::project(document.as_ref().clone().into(), connection)
             }),
             connection: connection.clone(),
+            requires_reopen: connection.phase == LibraryConnectionPhase::Failed,
             loading: state.loading,
             closed: state.closed,
             error: state.error.clone(),
@@ -172,7 +175,10 @@ impl AsterWorkspace {
                     if next == connection { continue; }
                     connection = next;
                 }
-                yield LibraryWorkspaceState::project(&state,&connection);
+                let frame = LibraryWorkspaceState::project(&state,&connection);
+                let terminal = frame.requires_reopen;
+                yield frame;
+                if terminal { break; }
             }
         })
     }

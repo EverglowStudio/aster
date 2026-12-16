@@ -128,7 +128,7 @@ fn the_full_live_token_and_the_current_verified_route_are_both_required() {
 
 #[test]
 fn uncertain_command_requires_explicit_lookup_and_never_dispatches_a_replacement() {
-    let mut panel = Store::new(Panel::new(snapshot()));
+    let mut panel = Store::new(Panel::new(snapshot(), false));
     let event = Intent::Begin {
         id: "original".into(),
         access: Access::Create {
@@ -181,25 +181,127 @@ fn uncertain_command_requires_explicit_lookup_and_never_dispatches_a_replacement
     assert!(panel.pending().is_empty());
 }
 
-#[test]
-fn only_a_complete_running_identity_can_produce_a_control() {
-    let mut receipt = CommandReceipt {
+fn receipt(status: CommandStatus) -> CommandReceipt {
+    CommandReceipt {
         command_id: "command".into(),
         digest: vec![1; 32],
         conversation_id: Some("chat".into()),
         accepted_sequence: 1,
         revision: 2,
-        status: CommandStatus::Running,
+        status,
         failure: None,
         generation: Some(Generation(uuid::Uuid::from_u128(1))),
         thread_id: Some("thread".into()),
         turn_id: Some("turn".into()),
         publication_pending: true,
-    };
+    }
+}
+
+#[test]
+fn only_a_complete_running_identity_can_produce_a_control() {
+    let mut receipt = receipt(CommandStatus::Running);
     assert_eq!(control_target(&receipt).unwrap().turn_id, "turn");
     receipt.generation = None;
     assert!(control_target(&receipt).is_none());
     receipt.generation = Some(Generation(uuid::Uuid::from_u128(1)));
     receipt.status = CommandStatus::OutcomeUnknown;
     assert!(control_target(&receipt).is_none());
+}
+
+#[test]
+fn a_pending_response_can_only_refresh_even_when_another_turn_is_unknown() {
+    let mut daemon = snapshot();
+    daemon.route = None;
+    let mut panel = Panel::new(daemon, true);
+    let waiting = receipt(CommandStatus::AwaitingResolution);
+    let mut unknown = receipt(CommandStatus::OutcomeUnknown);
+    unknown.command_id = "other".into();
+    let pending = panel.state.receipt_action(&waiting).unwrap();
+    let reconcile = panel.state.receipt_action(&unknown).unwrap();
+    assert!(matches!(pending, ReceiptAction::RefreshFacts { .. }));
+    assert!(matches!(reconcile, ReceiptAction::ReconcileOriginal { .. }));
+    Arc::make_mut(&mut panel.state.owner).entries = vec![waiting.clone(), unknown.clone()];
+    assert!(panel.allows(&Access::Receipt(pending.clone())));
+    assert!(panel.allows(&Access::Receipt(reconcile.clone())));
+    let mut forged = waiting;
+    forged.status = CommandStatus::OutcomeUnknown;
+    assert!(!panel.allows(&Access::Receipt(
+        panel.state.receipt_action(&forged).unwrap()
+    )));
+    panel.state.selected = Some("different".into());
+    assert!(panel.state.receipt_action(&unknown).is_none());
+    assert!(!panel.allows(&Access::Receipt(pending)));
+    assert!(!panel.allows(&Access::Receipt(reconcile)));
+    panel.state.selected = None;
+    unknown.conversation_id = None;
+    assert!(matches!(
+        panel.state.receipt_action(&unknown),
+        Some(ReceiptAction::RefreshFacts { .. })
+    ));
+    assert!(
+        panel
+            .state
+            .receipt_action(&receipt(CommandStatus::Completed))
+            .is_none()
+    );
+}
+
+#[test]
+fn routed_panels_keep_offline_admission_but_never_reconcile_a_thread() {
+    let mut routed = snapshot();
+    routed.route.as_mut().unwrap().phase = RoutePhase::Reconnecting;
+    let mut panel = Panel::new(routed, false);
+    assert!(panel.state.check_binding("node").is_ok());
+    assert_eq!(
+        panel.state.check_binding("different").unwrap_err().code,
+        "PermissionDenied"
+    );
+    assert!(panel.state.can_prepare());
+    let unknown = receipt(CommandStatus::OutcomeUnknown);
+    let refresh = panel.state.receipt_action(&unknown).unwrap();
+    assert!(matches!(refresh, ReceiptAction::RefreshFacts { .. }));
+    Arc::make_mut(&mut panel.state.outbox)
+        .entries
+        .push(OutboxEntry {
+            command_id: unknown.command_id.clone(),
+            target: panel.state.runtime.target.clone(),
+            digest: Some(unknown.digest.clone()),
+            conversation_id: unknown.conversation_id.clone(),
+            sequence: 1,
+            revision: 1,
+            delivery: DeliveryState::Attempted,
+            payload: PayloadAvailability::Released,
+            withdraw_requested: false,
+            owner: Some(unknown),
+            relay: None,
+            withdrawal: None,
+            error: None,
+        });
+    assert!(
+        !panel.allows(&Access::Receipt(ReceiptAction::ReconcileOriginal {
+            command_id: "command".into(),
+            digest: vec![1; 32],
+            conversation_id: "chat".into(),
+        }))
+    );
+    let mut store = Store::new(panel);
+    let check = Intent::Begin {
+        id: "refresh".into(),
+        access: Access::Receipt(refresh),
+    };
+    assert_eq!(store.send(check.clone()).step.facts, [Fact::Admitted]);
+    let busy = store.send(check.clone());
+    assert!(busy.step.facts.is_empty() && !busy.view.can_submit());
+    assert!(busy.view.check_binding("node").is_ok());
+    let mut failed = snapshot();
+    failed.failure = Some(UiError::new("Unavailable", "worker stopped"));
+    let lost = store.send(Intent::Observe(Arc::new(failed))).view;
+    assert_eq!(lost.check_binding("node").unwrap_err().code, "Unavailable");
+    assert!(
+        lost.receipt_action(&receipt(CommandStatus::OutcomeUnknown))
+            .is_none()
+    );
+    assert!(store.send(check).step.facts.is_empty());
+    let closed = store.send(Intent::Close).view;
+    assert!(closed.check_binding("node").is_err());
 }

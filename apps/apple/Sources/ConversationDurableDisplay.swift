@@ -37,7 +37,7 @@ func commandStatusLabel(_ value: ChatCommandStatus) -> String {
     case .dispatching: return "Dispatching to Codex"
     case .running: return "Running"
     case .waitingForUser: return "Waiting for approval or answers"
-    case .awaitingResolution: return "Awaiting reconciliation"
+    case .awaitingResolution: return "Waiting for the execution owner to confirm the response"
     case .completed: return "Completed"
     case .cancelled: return "Cancelled"
     case .failed: return "Failed"
