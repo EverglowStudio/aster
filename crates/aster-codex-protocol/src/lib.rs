@@ -373,6 +373,57 @@ pub struct CommandApproval {
     pub fields: Fields,
 }
 
+impl CommandApproval {
+    fn matches_proposal(&self, choice: &CommandDecision) -> bool {
+        match choice {
+            CommandDecision::AcceptWithExecpolicyAmendment {
+                execpolicy_amendment,
+            } => self.proposed_execpolicy_amendment.as_ref() == Some(execpolicy_amendment),
+            CommandDecision::ApplyNetworkPolicyAmendment {
+                network_policy_amendment,
+            } => self
+                .proposed_network_policy_amendments
+                .as_ref()
+                .is_some_and(|values| values.contains(network_policy_amendment)),
+            _ => true,
+        }
+    }
+
+    pub fn allows(&self, choice: &CommandDecision) -> bool {
+        self.available_decisions
+            .as_ref()
+            .is_none_or(|values| values.contains(choice))
+            && self.matches_proposal(choice)
+    }
+
+    /// An explicit list, including an empty one, restricts the protocol choices.
+    /// A policy change must also match a proposal from this request.
+    pub fn decisions(&self) -> Vec<CommandDecision> {
+        use CommandDecision::*;
+        if let Some(choices) = &self.available_decisions {
+            return choices
+                .iter()
+                .filter(|choice| self.matches_proposal(choice))
+                .cloned()
+                .collect();
+        }
+        let mut choices = vec![Accept, AcceptForSession, Decline, Cancel];
+        if let Some(value) = &self.proposed_execpolicy_amendment {
+            choices.push(AcceptWithExecpolicyAmendment {
+                execpolicy_amendment: value.clone(),
+            });
+        }
+        if let Some(values) = &self.proposed_network_policy_amendments {
+            choices.extend(values.iter().cloned().map(|network_policy_amendment| {
+                ApplyNetworkPolicyAmendment {
+                    network_policy_amendment,
+                }
+            }));
+        }
+        choices
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkApprovalContext {
     pub host: String,

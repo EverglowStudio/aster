@@ -5,8 +5,15 @@ import SwiftUI
 struct ConversationCommandView: View {
     @ObservedObject var commands: ConversationCommands
     let conversationID: String?
-    @State private var request: ChatPendingRequest?
+    @State private var selectedRequest: (conversation: String, token: ChatRequestToken)?
     @Environment(\.dismiss) private var dismiss
+
+    private var request: ChatPendingRequest? {
+        guard let selectedRequest, conversationID == nil || conversationID == selectedRequest.conversation else { return nil }
+        return commands.requests.first {
+            $0.conversationId == selectedRequest.conversation && $0.token == selectedRequest.token
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -24,7 +31,7 @@ struct ConversationCommandView: View {
                 }
                 Section("Requests") {
                     ForEach(commands.requests.filter { conversationID == nil || $0.conversationId == conversationID }, id: \.token) { value in
-                        Button { request = value } label: {
+                        Button { selectedRequest = (value.conversationId, value.token) } label: {
                             VStack(alignment: .leading) {
                                 Text(requestTitle(value.content))
                                 Text("Turn \(value.token.turnId)").font(.caption)
@@ -49,7 +56,7 @@ struct ConversationCommandView: View {
                 }
             }
             #endif
-            .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
+            .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { selectedRequest = nil } })) {
                 if let request {
                     ConversationRequestView(commands: commands, request: request).id(request.token)
                         #if targetEnvironment(macCatalyst)
@@ -58,20 +65,14 @@ struct ConversationCommandView: View {
                             HStack {
                                 Text("Codex request").font(.headline)
                                 Spacer()
-                                ToolbarActionButton("Done", accessibilityIdentifier: "aster.chat.request.done") { self.request = nil }
+                                ToolbarActionButton("Done", accessibilityIdentifier: "aster.chat.request.done") { selectedRequest = nil }
                             }.padding().background(.bar)
                         }
                         #endif
                 }
             }
-            .onChange(of: commands.requests) { current in
-                if let selected = request, !current.contains(where: {
-                    $0.token == selected.token && $0.conversationId == selected.conversationId
-                }) { request = nil }
-            }
-            .onChange(of: commands.runtimeSnapshot?.route.generation) { _ in
-                request = nil
-            }
+            .onChange(of: request?.token) { if $0 == nil { selectedRequest = nil } }
+            .onChange(of: commands.runtimeSnapshot?.route.generation) { _ in selectedRequest = nil }
         }
         #if targetEnvironment(macCatalyst)
         .safeAreaInset(edge: .top) {
@@ -220,43 +221,6 @@ struct ConversationCommandView: View {
                     .buttonStyle(.borderless)
             }
         }
-    }
-}
-
-func commandStatusLabel(_ value: ChatCommandStatus) -> String {
-    switch value {
-    case .queued: return "Queued by execution owner"
-    case .waitingForInput: return "Accepted by execution owner; waiting for the exact input body"
-    case .waitingForProject: return "Waiting for the execution project"
-    case .dispatching: return "Dispatching to Codex"
-    case .running: return "Running"
-    case .waitingForUser: return "Waiting for approval or answers"
-    case .awaitingResolution: return "Awaiting reconciliation"
-    case .completed: return "Completed"
-    case .cancelled: return "Cancelled"
-    case .failed: return "Failed"
-    case .withdrawn: return "Withdrawn by execution owner"
-    case .outcomeUnknown: return "Outcome unknown — check with execution owner"
-    }
-}
-
-func deliveryLabel(_ value: ChatDeliveryPhase) -> String {
-    switch value {
-    case .prepared: return "Prepared; delivery not acknowledged"
-    case .submitting: return "Submitting; receipt pending"
-    case .relayAccepted: return "Accepted by relay"
-    case .ownerObserved: return "Execution owner receipt received"
-    case .outcomeUnknown: return "Delivery outcome unknown"
-    case .failed: return "Delivery failed"
-    }
-}
-
-func withdrawalLabel(_ value: ChatWithdrawalState) -> String {
-    switch value {
-    case .notRequested: return "No withdrawal requested"
-    case .awaitingOwner: return "Withdrawal pending owner confirmation"
-    case .withdrawn: return "Owner confirmed withdrawal"
-    case .tooLate: return "Too late to withdraw; execution had already started"
     }
 }
 

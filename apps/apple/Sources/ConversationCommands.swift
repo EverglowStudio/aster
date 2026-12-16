@@ -43,7 +43,7 @@ final class ConversationCommands: ObservableObject {
     init(drain: ConversationDrain = ConversationDrain()) { self.drain = drain }
 
     func bind(_ conversation: String?) {
-        if conversation == nil { opening?.cancel() }
+        opening?.cancel()
         guard let panel else { return }
         panel.select(conversationId: conversation)
         receive(panel.current())
@@ -93,7 +93,7 @@ final class ConversationCommands: ObservableObject {
                 }
             } catch {
                 await drain.enqueue {
-                    do { try await opened.close() } catch { self.cleanupError = conversationError(error) }
+                    do { try await opened.close() } catch { self.reportCleanup(error) }
                 }.value
                 throw error
             }
@@ -154,6 +154,17 @@ final class ConversationCommands: ObservableObject {
         panel = nil
     }
 
+    private func reportCleanup(_ error: Error) {
+        cleanupError = cleanupMessage(cleanupError, adding: conversationError(error))
+    }
+
+    /// The parent presents the final failures after the command sheet is gone.
+    func finishLibrary() async -> String? {
+        await close()
+        defer { cleanupError = nil; hostError = nil }
+        return cleanupError
+    }
+
     func close() async {
         if let closing { await closing.value; return }
         stopAdmission()
@@ -162,8 +173,8 @@ final class ConversationCommands: ObservableObject {
             await observing?.value
             if actions != nil || stream != nil {
                 await drain.enqueue {
-                    do { try await self.actions?.close() } catch { self.cleanupError = conversationError(error) }
-                    do { try await self.stream?.close() } catch { self.cleanupError = conversationError(error) }
+                    do { try await self.actions?.close() } catch { self.reportCleanup(error) }
+                    do { try await self.stream?.close() } catch { self.reportCleanup(error) }
                 }.value
             }
             await drain.wait()

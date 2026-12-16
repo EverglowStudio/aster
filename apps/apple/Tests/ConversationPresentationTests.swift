@@ -69,9 +69,7 @@ final class ConversationPresentationTests: XCTestCase {
         XCTAssertNotEqual(deliveryLabel(.relayAccepted), commandStatusLabel(.completed))
     }
 
-    func testAdvertisedDecisionSetIsExactAndTokenIDTypeIsPreserved() {
-        XCTAssertEqual(commandDecisions([.decline], ["allow"], nil), [.decline])
-        XCTAssertEqual(commandDecisions([], nil, nil), [])
+    func testTokenIDTypeIsPreserved() {
         XCTAssertNotEqual(requestID(.string(value: "7")), requestID(.integer(value: 7)))
         let original = ChatRequestToken(generation: "g", requestId: .integer(value: 7), threadId: "t", turnId: "u", itemId: "i", ordinal: 2)
         var other = original

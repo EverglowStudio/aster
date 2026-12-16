@@ -565,31 +565,8 @@ impl Session {
 fn approval_result(request: &ServerRequest, response: ServerResponse) -> Result<Value, Failure> {
     match (request, response) {
         (ServerRequest::CommandApproval(request), ServerResponse::Command(decision)) => {
-            if request
-                .available_decisions
-                .as_ref()
-                .is_some_and(|choices| !choices.contains(&decision))
-            {
+            if !request.allows(&decision) {
                 return Err(Failure::InvalidResponse);
-            }
-            match &decision {
-                CommandDecision::AcceptWithExecpolicyAmendment {
-                    execpolicy_amendment,
-                } if request.proposed_execpolicy_amendment.as_ref()
-                    != Some(execpolicy_amendment) =>
-                {
-                    return Err(Failure::InvalidResponse);
-                }
-                CommandDecision::ApplyNetworkPolicyAmendment {
-                    network_policy_amendment,
-                } if !request
-                    .proposed_network_policy_amendments
-                    .as_ref()
-                    .is_some_and(|p| p.contains(network_policy_amendment)) =>
-                {
-                    return Err(Failure::InvalidResponse);
-                }
-                _ => {}
             }
             Ok(json!({"decision": decision}))
         }

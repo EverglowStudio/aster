@@ -1,4 +1,4 @@
-#if targetEnvironment(macCatalyst)
+#if targetEnvironment(macCatalyst) || os(macOS)
 import AsterFfiApple
 import XCTest
 @testable import Aster
@@ -306,8 +306,9 @@ final class ConversationFFIContracts: XCTestCase {
             model.commands.send(conversation: conversation)
             try await eventually { !model.commands.busy && model.commands.requests.contains { $0.conversationId == conversation.itemId } }
             let approval = try XCTUnwrap(model.commands.requests.first { $0.conversationId == conversation.itemId })
-            guard case let .commandApproval(_, _, _, command, _, _, _, _, _, _, _) = approval.content else { throw Failure.missingFact }
+            guard case let .commandApproval(_, _, _, command, _, choices, _, _, _) = approval.content else { throw Failure.missingFact }
             XCTAssertEqual(command, "true")
+            XCTAssertEqual(choices, [.accept, .acceptForSession, .decline, .cancel])
             model.commands.approve(approval, response: .command(decision: .decline))
             try await eventually { !model.commands.busy && !model.commands.requests.contains { $0.token == approval.token } }
             let closed = await model.close()

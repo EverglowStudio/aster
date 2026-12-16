@@ -223,11 +223,6 @@ pub struct ChatQuestion {
     pub is_secret: bool,
     pub options: Option<Vec<ChatQuestionOption>>,
 }
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct ChatNetworkAmendment {
-    pub host: String,
-    pub allow: bool,
-}
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum ChatNetworkProtocol {
     Http,
@@ -344,9 +339,7 @@ pub enum ChatRequestContent {
         reason: Option<String>,
         command: Option<String>,
         cwd: Option<String>,
-        available_decisions: Option<Vec<ChatCommandDecision>>,
-        proposed_execpolicy_amendment: Option<Vec<String>>,
-        proposed_network_policy_amendments: Option<Vec<ChatNetworkAmendment>>,
+        available_decisions: Vec<ChatCommandDecision>,
         network_approval_context: Option<ChatNetworkContext>,
         additional_permissions: Option<ChatPermissionProfile>,
         fields: Vec<ChatField>,
@@ -384,25 +377,12 @@ impl From<aster_client::execution::PendingRequest> for ChatPendingRequest {
             content: match v.request.as_ref().clone() {
                 protocol::ServerRequest::CommandApproval(v) => {
                     ChatRequestContent::CommandApproval {
+                        available_decisions: v.decisions().into_iter().map(Into::into).collect(),
                         started_at_ms: v.started_at_ms,
                         approval_id: v.approval_id,
                         reason: v.reason,
                         command: v.command,
                         cwd: v.cwd,
-                        available_decisions: v
-                            .available_decisions
-                            .map(|v| v.into_iter().map(Into::into).collect()),
-                        proposed_execpolicy_amendment: v.proposed_execpolicy_amendment,
-                        proposed_network_policy_amendments: v
-                            .proposed_network_policy_amendments
-                            .map(|v| {
-                                v.into_iter()
-                                    .map(|v| ChatNetworkAmendment {
-                                        host: v.host,
-                                        allow: v.action == protocol::NetworkPolicyAction::Allow,
-                                    })
-                                    .collect()
-                            }),
                         network_approval_context: v.network_approval_context.map(|v| {
                             ChatNetworkContext {
                                 host: v.host,

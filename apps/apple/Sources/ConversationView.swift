@@ -12,13 +12,26 @@ struct ConversationView: View {
         case conversation(String)
     }
 
-    @State private var selection: Selection?
+    private var selection: Binding<Selection?> {
+        Binding(get: {
+            if let chat = model.selected { return .conversation(chat.itemId) }
+            return model.project.map { .project($0.projectId) }
+        }, set: { value in
+            switch value {
+            case let .project(id):
+                if let project = projects.first(where: { $0.projectId == id }) { model.useProject(project) }
+            case let .conversation(id):
+                if let chat = model.conversations.first(where: { $0.itemId == id }) { model.select(chat) }
+            case nil: break
+            }
+        })
+    }
     @State private var showControls = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            List(selection: $selection) {
+            List(selection: selection) {
                 Section("Execution project") {
                     ForEach(projects, id: \.itemId) { project in
                         NavigationLink(value: Selection.project(project.projectId)) {
@@ -39,16 +52,6 @@ struct ConversationView: View {
                 }
             }
             .navigationTitle("Conversations")
-            .onChange(of: selection) { value in
-                switch value {
-                case let .project(id):
-                    if let project = projects.first(where: { $0.projectId == id }) { model.useProject(project) }
-                case let .conversation(id):
-                    if let conversation = model.conversations.first(where: { $0.itemId == id }) { model.select(conversation) }
-                case nil:
-                    break
-                }
-            }
             #if !targetEnvironment(macCatalyst)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {

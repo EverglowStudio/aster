@@ -41,7 +41,7 @@ struct ConversationRequestView: View {
 
     @ViewBuilder private var content: some View {
         switch request.content {
-        case let .commandApproval(_, _, reason, command, cwd, available, amendment, networkAmendments, network, permissions, fields):
+        case let .commandApproval(_, _, reason, command, cwd, available, network, permissions, fields):
             Section("Command approval") {
                 if let reason { Text(reason) }
                 if let command { Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
@@ -49,7 +49,7 @@ struct ConversationRequestView: View {
                 if let network { Text("Network: \(network.host) · \(String(describing: network.`protocol`))") }
                 if let permissions { Text(permissionDescription(permissions)).textSelection(.enabled) }
                 if !fields.isEmpty { Text(chatValueText(.map(fields: fields))).textSelection(.enabled) }
-                ForEach(commandDecisions(available, amendment, networkAmendments), id: \.self) { decision in
+                ForEach(available, id: \.self) { decision in
                     Button(commandDecisionLabel(decision)) { commands.approve(request, response: .command(decision: decision)) }
                         .disabled(!enabled)
                 }
@@ -119,22 +119,6 @@ struct ConversationRequestView: View {
     private func answerBinding(_ id: String) -> Binding<String> {
         Binding(get: { answers[id] ?? "" }, set: { answers[id] = $0 })
     }
-}
-
-func requestID(_ id: ChatRequestId) -> String {
-    switch id {
-    case let .string(value): return "string: \(value)"
-    case let .integer(value): return "integer: \(value)"
-    }
-}
-
-func commandDecisions(_ available: [ChatCommandDecision]?, _ amendment: [String]?,
-                      _ network: [ChatNetworkAmendment]?) -> [ChatCommandDecision] {
-    if let available { return available }
-    var values: [ChatCommandDecision] = [.accept, .acceptForSession, .decline, .cancel]
-    if let amendment { values.append(.acceptWithExecpolicyAmendment(amendment: amendment)) }
-    for value in network ?? [] { values.append(.applyNetworkPolicyAmendment(host: value.host, allow: value.allow)) }
-    return values
 }
 
 func commandDecisionLabel(_ value: ChatCommandDecision) -> String {

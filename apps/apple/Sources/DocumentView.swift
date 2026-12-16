@@ -4,13 +4,18 @@ import SwiftUI
 @MainActor
 struct DocumentView: View {
     @ObservedObject var model: DocumentModel
-    @State private var projectID: String?
     @State private var showSources = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            List(selection: $projectID) {
+            List(selection: Binding(
+                get: { model.project?.itemId },
+                set: { id in
+                    if let project = model.projects.first(where: { $0.itemId == id }) {
+                        model.selectProject(project)
+                    }
+                })) {
                 Section { ConnectionView(model: model) }
                 Section("Projects") {
                     ForEach(model.projects, id: \.itemId) { project in
@@ -28,9 +33,6 @@ struct DocumentView: View {
                 }
             }
             .navigationTitle("Aster")
-            .onChange(of: projectID) { value in
-                if let project = model.projects.first(where: { $0.itemId == value }) { model.selectProject(project) }
-            }
             #if !targetEnvironment(macCatalyst)
             .toolbar {
                 ToolbarItem(id: "aster.library.refresh", placement: .primaryAction) {

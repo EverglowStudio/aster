@@ -41,6 +41,7 @@ final class ConversationModel: ObservableObject {
     func open(_ view: AsterConversations) {
         precondition(self.view == nil && closing == nil)
         self.view = view
+        cleanupError = nil
         do {
             let window = try view.window()
             self.window = window
@@ -68,7 +69,7 @@ final class ConversationModel: ObservableObject {
     }
 
     func select(_ conversation: ChatConversation?) {
-        commands.bind(nil)
+        commands.bind(conversation?.itemId)
         window?.select(itemId: conversation?.itemId)
         frame = window?.current()
     }
@@ -87,6 +88,10 @@ final class ConversationModel: ObservableObject {
         window?.entry(window: token, item: item, after: afterEntry)
     }
 
+    private func reportCleanup(_ message: String) {
+        cleanupError = cleanupMessage(cleanupError, adding: message)
+    }
+
     /// Generated close forwards cancellation, so teardown must outlive its waiter.
     @discardableResult func close() async -> String? {
         if let closing { return await closing.value }
@@ -97,12 +102,11 @@ final class ConversationModel: ObservableObject {
         let task = Task { () -> String? in
             await observing?.value
             await readerDrain.enqueue {
-                do { try await self.window?.close() } catch { self.cleanupError = conversationError(error) }
-                do { try await self.stream?.close() } catch { self.cleanupError = conversationError(error) }
+                do { try await self.window?.close() } catch { self.reportCleanup(conversationError(error)) }
+                do { try await self.stream?.close() } catch { self.reportCleanup(conversationError(error)) }
             }.value
-            await commands.close()
-            if let failure = commands.cleanupError { cleanupError = failure }
-            do { try await view?.close() } catch { cleanupError = conversationError(error) }
+            if let failure = await commands.finishLibrary() { reportCleanup(failure) }
+            do { try await view?.close() } catch { reportCleanup(conversationError(error)) }
             stream = nil; observing = nil; window = nil; view = nil; frame = nil
             closing = nil
             return cleanupError

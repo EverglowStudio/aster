@@ -1,5 +1,10 @@
 import Foundation
 
+func cleanupMessage(_ previous: String?, adding message: String) -> String {
+    guard let previous, previous != message else { return message }
+    return previous + "\n" + message
+}
+
 /// Owns teardown independently of the cancellable task that requested it.
 @MainActor
 final class ConversationDrain {

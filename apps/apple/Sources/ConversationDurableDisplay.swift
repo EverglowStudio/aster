@@ -28,3 +28,47 @@ func commandRouteLabel(_ route: ChatCommandRoute) -> String {
     case nil: return "No active route"
     }
 }
+
+func commandStatusLabel(_ value: ChatCommandStatus) -> String {
+    switch value {
+    case .queued: return "Queued by execution owner"
+    case .waitingForInput: return "Accepted by execution owner; waiting for the exact input body"
+    case .waitingForProject: return "Waiting for the execution project"
+    case .dispatching: return "Dispatching to Codex"
+    case .running: return "Running"
+    case .waitingForUser: return "Waiting for approval or answers"
+    case .awaitingResolution: return "Awaiting reconciliation"
+    case .completed: return "Completed"
+    case .cancelled: return "Cancelled"
+    case .failed: return "Failed"
+    case .withdrawn: return "Withdrawn by execution owner"
+    case .outcomeUnknown: return "Outcome unknown — check with execution owner"
+    }
+}
+
+func deliveryLabel(_ value: ChatDeliveryPhase) -> String {
+    switch value {
+    case .prepared: return "Prepared; delivery not acknowledged"
+    case .submitting: return "Submitting; receipt pending"
+    case .relayAccepted: return "Accepted by relay"
+    case .ownerObserved: return "Execution owner receipt received"
+    case .outcomeUnknown: return "Delivery outcome unknown"
+    case .failed: return "Delivery failed"
+    }
+}
+
+func withdrawalLabel(_ value: ChatWithdrawalState) -> String {
+    switch value {
+    case .notRequested: return "No withdrawal requested"
+    case .awaitingOwner: return "Withdrawal pending owner confirmation"
+    case .withdrawn: return "Owner confirmed withdrawal"
+    case .tooLate: return "Too late to withdraw; execution had already started"
+    }
+}
+
+func requestID(_ id: ChatRequestId) -> String {
+    switch id {
+    case let .string(value): return "string: \(value)"
+    case let .integer(value): return "integer: \(value)"
+    }
+}
