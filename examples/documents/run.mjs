@@ -108,6 +108,7 @@ try {
   const [initial, reopened] = await (host === 'web' ? webRun(profile) : electronRun(profile));
   assert.equal(initial.itemId, reopened.itemId);
   assert.equal(initial.creation, reopened.creation);
+  assert.equal(initial.creationSequence, reopened.creationSequence);
   console.log(JSON.stringify({ host, initial, reopened }));
 } finally {
   await rm(profile, { recursive: true, force: true });

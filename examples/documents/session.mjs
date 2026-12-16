@@ -27,8 +27,10 @@ export async function exercise(api, platform, databaseUrl, reopen, render) {
   const { identity, receipt } = await store.createDocument('create-notes', title);
   check(receipt.applied && receipt.durable && receipt.duplicate === reopen,
     'Expected a fresh creation followed by a durable duplicate');
-  const report = { itemId: identity.itemId, creation: receipt.batchId, duplicate: receipt.duplicate,
-    drained: 0 };
+  const report = {
+    itemId: identity.itemId, creation: receipt.batchId, creationSequence: String(receipt.sequence),
+    duplicate: receipt.duplicate, drained: 0,
+  };
 
   async function openSession() {
     const session = await store.openDocument(identity.itemId);

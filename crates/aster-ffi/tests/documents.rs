@@ -157,7 +157,9 @@ async fn ffi_surface_preserves_identity_versions_receipts_and_sqlite_reopen() {
         .create_document("create".into(), "Original".into())
         .await
         .unwrap();
-    assert!(original.receipt.duplicate);
+    assert!(original.receipt.applied && original.receipt.durable && original.receipt.duplicate);
+    assert_eq!(original.receipt.batch_id, created.receipt.batch_id);
+    assert_eq!(original.receipt.sequence, created.receipt.sequence);
     assert_eq!(original.identity, created.identity);
     let session = reopened
         .open_document(original.identity.item_id)

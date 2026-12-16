@@ -59,8 +59,9 @@ async function exercise(database: string, original: CreatedDocument | null, repo
     if (!receipt.applied || !receipt.durable || receipt.duplicate !== (original !== null)) {
       throw new Error('Unexpected creation receipt')
     }
-    if (original !== null && (item !== original.identity.itemId || receipt.batchId !== original.receipt.batchId)) {
-      throw new Error('Reopened a different document')
+    if (original !== null && (item !== original.identity.itemId ||
+      receipt.batchId !== original.receipt.batchId || receipt.sequence !== original.receipt.sequence)) {
+      throw new Error('Expected the original document and creation receipt')
     }
     const first = await observe(store, item,
       async (reader: AsterDocumentSession, changes: Changes, initial: DocumentState): Promise<void> => {

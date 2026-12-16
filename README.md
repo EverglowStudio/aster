@@ -59,25 +59,34 @@ The crate re-exports the shared Item body, metadata, version and receipt types, 
 
 ## Standalone document SDK examples
 
-The [Web and Electron](examples/documents/session.mjs),
-[iOS](examples/documents/Session.swift), [Android](examples/documents/Session.kt)
-and [HarmonyOS](examples/documents/Session.ets)
-examples use the same `aster-ffi` API. Enable `local-documents` to export `AsterLocalStore.open`,
-`createDocument`, `openDocument` and the editable `AsterDocumentSession`.
-Pass a private SQLite URL and a workspace ID. Each session exposes `states()`,
-`saveTitle`, `saveBody` and `close`. Close sessions before the store and await
-each close before releasing its reference. Only the local editor can write.
-The default `native-services` bindings retain the published-document reader,
-authenticated connections and execution controls used by the Apple app.
+Each example creates “Shared field notes” in a private SQLite database.
+One reader cancels an extra subscription and keeps its first stream open.
+A second session saves a new body. The reader must see the edit without
+acquiring the writer's receipt. Each session's active stream ends with
+`Closed` followed by EOF. After reopening, the same creation command must
+return the same Item and the original receipt's batch ID and sequence.
+The new reader must see the saved text.
 
-Install the pinned Rust toolchain and Python 3.11+. Run the commands below
-from the repository root. Add `--offline` when Cargo sources are cached.
-Each example opens a private SQLite database, creates synthetic field notes,
-then cancels one subscription while another stays active. A second session
-saves a new body. The reader must observe that edit without acquiring the
-writer's receipt. All sessions drain through `Closed` and EOF. Reopening the
-store and repeating the creation command must recover the same Item, body
-and original creation receipt.
+Install the pinned Rust toolchain, Python 3.11+ and your platform's tools below.
+Run one command from the repository root. Add `--offline` for cached Cargo sources.
+Keep Cargo output inside the checkout and run one example at a time.
+
+| Example | Command | What to check in the JSON report |
+| --- | --- | --- |
+| [Web](examples/documents/worker.mjs) | `python3 tools/document-sdk.py web` | Both launches report OPFS files and matching creation receipts |
+| [Electron](examples/documents/electron.cjs) | `python3 tools/document-sdk.py electron` | `initial.drained` is 2 and `reopened.drained` is 1 |
+| [iOS](examples/documents/Session.swift) | `python3 tools/document-sdk.py ios --device "$ASTER_SIMULATOR"` | The SwiftUI report ends in `PASS` |
+| [Android](examples/documents/Session.kt) | `python3 tools/document-sdk.py android --device emulator-5554` | The foreground activity shows the same `PASS` report |
+| [HarmonyOS](examples/documents/Session.ets) | `python3 tools/document-sdk.py harmony --device 127.0.0.1:5555` | The focused ArkUI window reports `PASS` |
+
+The launcher enables `aster-ffi`'s `local-documents` feature. Call
+`AsterLocalStore.open` with a SQLite URL and workspace ID, then use
+`createDocument` and `openDocument`. An `AsterDocumentSession` exposes
+`states()`, `saveTitle`, `saveBody` and `close`. Await each session's close
+before closing the store. Release each reference after its close completes.
+The [Apple app](apps/apple/README.md) uses the default `native-services`
+bindings for read-only published documents, authenticated connections and
+execution controls.
 
 **Web and Electron** require Node.js 24 and the Bun version in `package.json`.
 Run `bun install --frozen-lockfile --filter aster` once.
@@ -86,15 +95,10 @@ For Web, put LLVM's `clang` and `llvm-ar` on PATH for SQLite, then run
 executable. For Electron, set `ASTER_ELECTRON` to an Electron executable
 (tested with 44.1.1).
 
-```sh
-python3 tools/document-sdk.py web
-python3 tools/document-sdk.py electron
-```
-
+Web and Electron run the [same session code](examples/documents/session.mjs).
 Web uses a dedicated Wasm Worker and OPFS. Electron uses the generated N-API
 preload in an isolated renderer with Node integration off. The launcher checks
-the rendered title and body across two process launches, then removes the
-temporary profile.
+the rendered title and body across two launches, then removes the temporary profile.
 
 Each mobile command installs a disposable app on the specified ARM64 simulator
 or emulator, reads its report and uninstalls it. The app closes and reopens
@@ -106,12 +110,7 @@ generator hashes.
 silicon, install Xcode and the Rust target `aarch64-apple-ios-sim`. Set
 `ASTER_SIMULATOR` to the UDID of a booted iOS 17+ simulator from
 `xcrun simctl list devices booted`. The example displays the result in SwiftUI
-and writes it to its own app container. Its local editor is separate from
-the [read-only Apple app](apps/apple/README.md).
-
-```sh
-python3 tools/document-sdk.py ios --device "$ASTER_SIMULATOR"
-```
+and writes it to its own app container.
 
 For Android and HarmonyOS, replace the sample device with its serial from
 `adb devices` (Android 15) or local address from `hdc list targets` (HarmonyOS
@@ -126,20 +125,12 @@ Set `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME` and `KOTLIN_HOME`. Put `adb`
 JNA's Android AAR and `COROUTINES_JAR` at the kotlinx-coroutines-core-jvm JAR
 (tested with JNA 5.18.1 and coroutines 1.10.2).
 
-```sh
-python3 tools/document-sdk.py android --device emulator-5554
-```
-
 **HarmonyOS** builds the ArkTS bindings and native HAR with the pinned Weft
 generator's `ohos` feature. Install the Rust target `aarch64-unknown-linux-ohos`
 and DevEco Studio with HarmonyOS API 20. Set `DEVECO_SDK_HOME`, `OHOS_NDK_HOME`,
 `HOS_NDK_HOME`, `JAVA_HOME` and `NODE_HOME` to the SDK, OpenHarmony and HMS
 SDK directories, bundled JDK and Node.js respectively. Put `ohpm`, `hvigorw`,
 `hdc`, `java` and `node` on PATH. Use an emulator that accepts unsigned debug HAPs.
-
-```sh
-python3 tools/document-sdk.py harmony --device 127.0.0.1:5555
-```
 
 ## Dependencies and validation
 

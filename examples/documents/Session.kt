@@ -62,7 +62,8 @@ private suspend fun exercise(
         val receipt = created.receipt
         check(receipt.applied && receipt.durable && receipt.duplicate == (original != null))
         if (original != null) {
-            check(created.identity == original.identity && receipt.batchId == original.receipt.batchId)
+            check(created.identity == original.identity)
+            check(receipt.batchId == original.receipt.batchId && receipt.sequence == original.receipt.sequence)
         }
 
         val item = created.identity.itemId
@@ -78,9 +79,9 @@ private suspend fun exercise(
                 before == null -> {
                     check(body.text == "")
                     initialSequence = state.sequence
-                    // first() cancels just this additional, single-use Flow.
-                    val retired = reader.states()
-                    try { check(retired.first().identity == created.identity) } finally { retired.close() }
+                    // use waits for cleanup when first() ends the extra subscription.
+                    val current = reader.states().use { it.first() }
+                    check(current.identity == created.identity && current.error == null)
                     report.add("Extra subscription cancelled")
 
                     store.observe(item) { writer, ready ->
