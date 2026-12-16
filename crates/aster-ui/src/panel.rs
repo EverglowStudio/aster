@@ -507,7 +507,11 @@ impl Feature for Panel {
             }
         }
         if self.state.available() {
-            self.state.refreshing = true;
+            // A background read keeps the displayed cursors usable. If it replaces
+            // a foreground read, keep navigation blocked until the latest reply.
+            if !matches!(intent, Intent::Observe(_)) {
+                self.state.refreshing = true;
+            }
             cx.run_latest(&mut self.reading, self.position);
         }
     }
