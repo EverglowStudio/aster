@@ -3,7 +3,7 @@ use aster_client::execution::{ExecutionObservation, ExecutionState, PendingReque
 use aster_codex_protocol::{
     Generation, RequestContext, RequestId, ServerRequest, UserInputRequest,
 };
-use rust_state::Store;
+use rust_state::{Admission, Effect, Store};
 use weft_core::{
     peer::{RouteKind, RoutePhase, RouteStatus},
     relay::RelayTarget,
@@ -224,6 +224,89 @@ fn receipt(status: CommandStatus) -> CommandReceipt {
         turn_id: Some("turn".into()),
         publication_pending: true,
     }
+}
+
+#[test]
+fn receipt_navigation_supersedes_background_reads_and_preserves_both_cursors() {
+    fn read(step: &Step<Position, Fact>, after: (u64, u64)) -> TaskId {
+        let Some(Effect::Run { id, work }) = step.effects.last() else {
+            panic!("expected a receipt read after {after:?}");
+        };
+        assert_eq!((work.outbox, work.owner), after);
+        *id
+    }
+
+    let mut runtime = snapshot();
+    runtime.route = None;
+    let mut panel = Store::new(Panel::new(runtime.clone(), true));
+    let mut wake = || {
+        runtime.sequence += 1;
+        Intent::Observe(Arc::new(runtime.clone()))
+    };
+    let pages = |outbox, owner| {
+        let mut row = receipt(CommandStatus::Completed);
+        row.accepted_sequence = owner;
+        Ok((
+            Arc::new(OutboxPage {
+                entries: vec![], // A target-filtered page still advances the storage cursor.
+                through: outbox,
+                has_more: true,
+            }),
+            Arc::new(CommandPage {
+                entries: vec![row],
+                through: owner,
+                has_more: true,
+            }),
+        ))
+    };
+
+    assert!(panel.send(Intent::Refresh).view.refreshing);
+    let first = panel.send(wake());
+    assert!(first.view.refreshing);
+    let shown = panel.receive(read(&first.step, (0, 0)), pages(64, 17));
+    assert!(!shown.view.refreshing && shown.view.outbox.has_more && shown.view.owner.has_more);
+
+    // The host can tap Next on the displayed page after a wake starts another read.
+    let background = read(&panel.send(wake()).step, (0, 0));
+    let next = panel.send(Intent::NextOutbox);
+    let pending = read(&next.step, (64, 0));
+    assert!(next.view.refreshing);
+    assert!(panel.send(Intent::NextOutbox).step.effects.is_empty());
+    let old = panel.receive(background, pages(64, 17));
+    assert_eq!(old.step.admission, Admission::Stale);
+    assert!(old.view.refreshing);
+
+    let updated = panel.send(wake());
+    assert!(updated.view.refreshing);
+    assert!(panel.send(Intent::NextOwner).step.effects.is_empty());
+    let stale = panel.receive(pending, pages(128, 17));
+    assert_eq!(stale.step.admission, Admission::Stale);
+    let shown = panel.receive(read(&updated.step, (64, 0)), pages(128, 17));
+    assert!(!shown.view.refreshing);
+    assert_eq!(shown.view.outbox.through, 128);
+
+    let _ = read(&panel.send(wake()).step, (64, 0));
+    let owner = panel.send(Intent::NextOwner);
+    assert!(owner.view.refreshing);
+    let shown = panel.receive(read(&owner.step, (64, 17)), pages(128, 34));
+    assert_eq!(shown.view.owner.through, 34);
+    let _ = read(&panel.send(wake()).step, (64, 17));
+    let next = read(&panel.send(Intent::NextOutbox).step, (128, 17));
+    let refresh = panel.send(Intent::Refresh);
+    assert!(refresh.view.refreshing);
+    assert!(panel.send(Intent::NextOutbox).step.effects.is_empty());
+    let stale = panel.receive(next, pages(192, 34));
+    assert_eq!(stale.step.admission, Admission::Stale);
+    let reset = panel.receive(read(&refresh.step, (0, 0)), pages(64, 17));
+    assert!(!reset.view.refreshing && panel.pending().is_empty());
+
+    let background = panel.send(wake());
+    assert!(!background.view.refreshing);
+    runtime.failure = Some(UiError::closed());
+    let lost = panel.send(Intent::Observe(Arc::new(runtime)));
+    assert!(!lost.view.available() && panel.pending().is_empty());
+    let stale = panel.receive(read(&background.step, (0, 0)), pages(64, 17));
+    assert_eq!(stale.step.admission, Admission::Stale);
 }
 
 #[test]
