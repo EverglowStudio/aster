@@ -18,32 +18,41 @@ its temporary database/project are removed. Failure exits nonzero and leaves
 only synthetic evidence. Existing Apple document app product files are not changed.
 
 An Apple Silicon Mac can execute these sequential commands from the Aster
-repository root with the fixed dependencies already available. Reuse
-`CARGO_TARGET_DIR` when sharing a cache. The `sources(True)` call resolves and
-checks the actual fixed Weft/UniFFI runtime, macros, generator and host source;
-no second fork checkout or manually selected generator revision is used.
+repository root with the fixed dependencies already available. The Apple build
+helpers resolve and check the pinned Weft/UniFFI sources and return the Cargo
+artifact path for the corresponding generator.
 The literal `ASTER_S11_BINDINGS` name is consumed by the checked-in Swift package.
 
 ```sh
-export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
-python3 - <<'PY'
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=1 CARGO_NET_OFFLINE=true
+python3 -B - <<'PY'
 import json
+import os
 from pathlib import Path
 import sys
 sys.path.insert(0, "tools")
-from apple_sources import sources
+from apple_sources import build_generator, sources
 facts = sources(True)
 out = Path(".artifacts/s11-swift")
 out.mkdir(parents=True, exist_ok=True)
 (out / "sources.json").write_text(json.dumps(facts, indent=2) + "\n")
+generator = build_generator(facts, {**os.environ, "CARGO_TARGET_DIR": facts["cargo_target_directory"]})
+(out / "generator.path").write_text(str(generator))
 PY
 export CARGO_TARGET_DIR="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["cargo_target_directory"])')"
-ASTER_BINDGEN_MANIFEST="$(python3 -c 'import json; print(json.load(open(".artifacts/s11-swift/sources.json"))["generator_manifest"])')"
-cargo build --locked --offline --manifest-path "$ASTER_BINDGEN_MANIFEST"
-cargo build --locked --offline -p aster-host --example conversation_binding_fixture
-"$CARGO_TARGET_DIR/debug/weft-bindgen" artifacts build --release --manifest-path crates/aster-ffi/Cargo.toml --target apple --managed-layout --package-dir .artifacts/s11-swift/bindings --apple-target aarch64-apple-darwin --no-format
+cargo build --manifest-path "$PWD/Cargo.toml" --locked --offline -p aster-host --example conversation_binding_fixture
+"$(cat .artifacts/s11-swift/generator.path)" artifacts build --release \
+  --manifest-path "$PWD/crates/aster-ffi/Cargo.toml" --target apple --managed-layout \
+  --package-dir "$PWD/.artifacts/s11-swift/bindings" --apple-target aarch64-apple-darwin --no-format
 export ASTER_S11_BINDINGS="$PWD/.artifacts/s11-swift/bindings/artifacts/apple"
-swift build --configuration release --package-path crates/aster-ffi/tests/swift --scratch-path .artifacts/s11-swift/swift --jobs 2
+```
+
+For the smoke plus the app models and real WebKit, follow the
+[native macOS contracts](../../../../apps/apple/Contracts/README.md#native-macos-contracts).
+To run only the smoke, use the same artifacts.
+
+```sh
+swift build --configuration release --package-path crates/aster-ffi/tests/swift --scratch-path .artifacts/s11-swift/swift --jobs "$CARGO_BUILD_JOBS"
 python3 crates/aster-ffi/tests/swift/run.py --fixture "$CARGO_TARGET_DIR/debug/examples/conversation_binding_fixture" --consumer .artifacts/s11-swift/swift/release/ConversationSmoke --evidence .artifacts/s11-swift/run
 ```
 

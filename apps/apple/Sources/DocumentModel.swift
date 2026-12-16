@@ -26,9 +26,13 @@ final class DocumentModel: ObservableObject {
     private var sourceCommand: Task<Void, Never>?
     private var discovery: PeerDiscoveryBridge?
     private var wantsOpen = false
-    #if targetEnvironment(macCatalyst)
+    #if targetEnvironment(macCatalyst) || os(macOS)
     private let sourceDraft = AsterSourceDraft()
     #endif
+
+    init(configuration: LocalConfiguration? = nil) {
+        self.configuration = configuration
+    }
 
     var hostError: String? { frame?.cleanupError?.message ?? nativeError ?? frame?.error?.message }
     var readerError: String? { frame?.readerError?.message }
@@ -56,14 +60,23 @@ final class DocumentModel: ObservableObject {
         transition = Task {
             defer { transitioning = false; transition = nil }
             while wantsOpen != isOpen {
-                do {
-                    if wantsOpen { try await openRuntime() } else { try await closeRuntime() }
-                } catch {
-                    nativeError = Self.describe(error)
+                if !wantsOpen {
+                    if let failure = await closeRuntime() {
+                        nativeError = failure
+                        wantsOpen = false
+                    }
+                    continue
+                }
+                do { try await openRuntime() }
+                catch {
+                    let opening = Self.describe(error)
                     wantsOpen = false
-                    do { try await closeRuntime() } catch { nativeError = Self.describe(error) }
-                    lifecycle = "Connection unavailable"
-                    break
+                    if let cleanup = await closeRuntime() {
+                        nativeError = "\(opening) Cleanup: \(cleanup)"
+                    } else {
+                        nativeError = opening
+                        lifecycle = "Connection unavailable"
+                    }
                 }
             }
         }
@@ -75,7 +88,7 @@ final class DocumentModel: ObservableObject {
         lifecycle = "Opening library"
         let config = try configuration ?? LocalConfiguration.load()
         configuration = config
-        #if targetEnvironment(macCatalyst)
+        #if targetEnvironment(macCatalyst) || os(macOS)
         guard let socket = config.socketPath else { throw LocalConfiguration.failure("Configure the local Aster daemon connection.") }
         let desktop = try await AsterDaemonControl.connect(socketPath: socket, workspaceId: config.workspaceID)
         control = desktop
@@ -109,7 +122,7 @@ final class DocumentModel: ObservableObject {
                 if !Task.isCancelled { self?.nativeError = Self.describe(error) }
             }
         }
-        #if !targetEnvironment(macCatalyst)
+        #if !targetEnvironment(macCatalyst) && !os(macOS)
         do {
             let discoveryGeneration = try await opened.beginDiscovery()
             let bridge = try PeerDiscoveryBridge(generation: discoveryGeneration, sink: { [weak self, weak opened] event in
@@ -156,7 +169,7 @@ final class DocumentModel: ObservableObject {
         { [weak workspace, scope] href in workspace?.follow(scope: scope, href: href) }
     }
 
-    #if targetEnvironment(macCatalyst)
+    #if targetEnvironment(macCatalyst) || os(macOS)
     func publish(_ url: URL) {
         guard sourceCommand == nil, let control, canManageSources else { return }
         changingSources = true
@@ -190,7 +203,7 @@ final class DocumentModel: ObservableObject {
 
     func reportPickerFailure() { nativeError = "The selected source could not be opened. Choose it again and check access permissions." }
 
-    private func closeRuntime() async throws {
+    private func closeRuntime() async -> String? {
         lifecycle = "Closing library"
         isOpen = false
         stream?.cancel()
@@ -200,18 +213,18 @@ final class DocumentModel: ObservableObject {
         await observing?.value
         await sourceCommand?.value
         if let workspace { position = workspace.position() }
-        var failure: Error?
-        if let message = await conversations.close() { failure = LocalConfiguration.failure(message) }
-        do { try await stream?.close() } catch { failure = failure ?? error }
-        do { try await library?.close() } catch { failure = failure ?? error }
+        var failures: [String] = []
+        if let message = await conversations.close() { failures.append(message) }
+        do { try await stream?.close() } catch { failures.append(Self.describe(error)) }
+        do { try await library?.close() } catch { failures.append(Self.describe(error)) }
         stream = nil
         observing = nil
         workspace = nil
         frame = nil
         library = nil
         control = nil
-        lifecycle = failure == nil ? "Closed" : "Close failed"
-        if let failure { throw failure }
+        lifecycle = failures.isEmpty ? "Closed" : "Close failed"
+        return failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
     static func describe(_ error: Error) -> String {

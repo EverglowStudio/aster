@@ -36,6 +36,8 @@ never automatically resent. Stop/steer keep the complete execution target;
 approval/input keep the full live token, including request ID kind and ordinal.
 Expired requests are revoked by the complete Rust observation. An unavailable
 response payload remains query-only and is never reconstructed from a receipt.
+The Rust protocol exposes the precise choices an approval can accept. Swift
+displays them in order and never fills in an explicitly empty list.
 
 `NativeConversationInput` keeps its UIKit text view and first responder across
 stream updates. It does not replace marked text or submit while composing.
@@ -61,6 +63,32 @@ all existing known-total constraints remain. A missing body has `pending` status
 not a fabricated completed or empty assistant reply. Oversized encoded snapshots
 fail visibly without truncation; four individually valid large turn bodies can
 still exceed the existing aggregate 8 MiB display budget.
+
+## Native macOS contracts
+
+Build the [generated macOS package and synthetic daemon](../../../crates/aster-ffi/tests/swift/README.md)
+from the same checkout, using the release profile for the FFI library. With
+`ASTER_S11_BINDINGS` and `CARGO_TARGET_DIR` from those commands, run the following.
+
+```sh
+python3 tools/apple.py --offline renderer
+python3 tools/apple.py --offline native-contracts \
+  --bindings "$ASTER_S11_BINDINGS" \
+  --fixture "$CARGO_TARGET_DIR/debug/examples/conversation_binding_fixture"
+```
+
+The command extends the smoke consumer's SwiftPM manifest in a temporary
+directory and links the app's actual source and XCTest files. It runs the smoke
+and each suite against a fresh fixture, checks the passing test counts and
+daemon shutdown, then removes the temporary test products. The document
+contract publishes a temporary Markdown file, reads the rendered DOM from a
+nonpersistent WKWebView, changes the source outside the app and checks the new
+content before and after closing the library. It also exercises the app model's
+foreground lifecycle and borrowed command controls over Unix IPC.
+
+These are macOS process tests. They do not exercise the signed Catalyst or iOS
+app, UIKit navigation, input methods, system pickers, real model calls or LAN
+discovery. Keep the Tuist app and device checks separate.
 
 ## Execution and recovery wiring
 
@@ -310,7 +338,3 @@ hash, screenshot or AX observation and the corresponding owner/adapter fact.
 - Reuse all Apple document app source picker, read-only document, link, timeout and close/open
   regressions. No source permission, document mutation or LAN discovery route behavior
   change is authorized by the conversation integration.
-
-The original candidate remains frozen separately from the selected teardown repair delta.
-No worktree build, test, typecheck, install, binding generation, second review or
-runtime acceptance is claimed for this repair.

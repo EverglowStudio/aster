@@ -8,17 +8,13 @@ struct ConversationWebView: UIViewRepresentable {
     let onLink: (String) -> Void
     let onError: (String?) -> Void
 
-    func makeCoordinator() -> DocumentWebView.Coordinator {
-        DocumentWebView.Coordinator(onLink: onLink, onError: onError)
+    func makeCoordinator() -> RendererCoordinator {
+        RendererCoordinator(onLink: onLink, onError: onError) { UIPasteboard.general.string = $0 }
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        configuration.userContentController.add(context.coordinator, name: "asterRenderer")
+        let configuration = context.coordinator.configuration()
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .clear
         context.coordinator.attach(webView)
@@ -32,5 +28,5 @@ struct ConversationWebView: UIViewRepresentable {
         context.coordinator.publish(display)
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: DocumentWebView.Coordinator) { coordinator.close() }
+    static func dismantleUIView(_ webView: WKWebView, coordinator: RendererCoordinator) { coordinator.close() }
 }

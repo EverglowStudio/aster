@@ -2,6 +2,7 @@
 """Run already-built official bindings against the synthetic conversation fixture's Unix endpoint."""
 import argparse
 import json
+import os
 from pathlib import Path
 import selectors
 import subprocess
@@ -12,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description="运行已生成的 Swift 会话合同，不构建或安装")
     parser.add_argument("--fixture", type=Path, required=True)
     parser.add_argument("--consumer", type=Path, required=True)
+    parser.add_argument("--xctest", help="Run one class from an already-built native XCTest bundle")
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
     evidence = args.evidence.resolve()
@@ -29,9 +31,14 @@ def main():
             finish = Path(ready["finish"])
             handshake = evidence / "fixture.json"
             handshake.write_text(json.dumps(ready, indent=2) + "\n")
+            env = dict(os.environ)
+            if args.xctest:
+                env["ASTER_S14_FIXTURE"] = str(handshake)
+                command = ["xcrun", "xctest", "-XCTest", "AsterTests." + args.xctest, str(args.consumer.resolve())]
+            else:
+                command = [str(args.consumer.resolve()), str(handshake)]
             with (evidence / "swift.log").open("w") as output:
-                result = subprocess.run([str(args.consumer.resolve()), str(handshake)],
-                                        stdout=output, stderr=subprocess.STDOUT, timeout=60)
+                result = subprocess.run(command, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=60)
             finish.touch()
             remaining, _ = fixture.communicate(timeout=15)
             (evidence / "fixture.close.json").write_text(remaining)

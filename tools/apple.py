@@ -10,6 +10,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 from apple_sources import ROOT, build_generator, owned_target, digest, hashes, output, sources
@@ -185,6 +186,77 @@ def bindings(args, evidence: Path, env: dict) -> None:
     print(PACKAGE)
 
 
+def native_contracts(args, evidence: Path, env: dict) -> None:
+    """Exercise the app's models and WebKit coordinator without creating or installing a UIKit app."""
+    bindings = args.bindings.resolve(strict=True)
+    fixture = args.fixture.resolve(strict=True)
+    smoke = ROOT / "crates/aster-ffi/tests/swift"
+    report = json.loads(RENDERER_REPORT.read_text()) if RENDERER_REPORT.is_file() else {}
+    if report.get("sha256") != hashes(RENDERER / "dist") or report.get("inputs") != renderer_inputs():
+        raise RuntimeError("Build the current local renderer before running the WebKit contract.")
+
+    def inputs() -> dict:
+        return {**apple_inputs(sources(args.offline), {"sha256": hashes(bindings)}), "fixture": digest(fixture)}
+
+    before = inputs()
+    write(evidence / "inputs-before.json", before)
+    suites = {"ConversationFFIContracts": 2, "ConversationOwnerFFIContracts": 3,
+              "ConversationDurableFFIContracts": 4, "DocumentWorkspaceContracts": 3, "RendererTransferTests": 3,
+              "ConversationPresentationTests": 4, "ConversationDurablePresentationTests": 1}
+    with tempfile.TemporaryDirectory(prefix="aster-native-") as directory:
+        package = Path(directory)
+        home = package / "home"
+        home.mkdir(mode=0o700)
+        env = {key: env[key] for key in ("PATH", "TMPDIR", "LANG", "DEVELOPER_DIR", "CARGO_BUILD_JOBS") if key in env}
+        env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), ASTER_S11_BINDINGS=str(bindings),
+                   ASTER_RENDERER_PAGE=str(RENDERER / "dist/index.html"),
+                   ASTER_DISCOVERY=before["rust"]["peer_discovery"]["root"])
+        sources_dir = package / "Sources/Aster"
+        tests_dir = package / "Tests/AsterTests"
+        sources_dir.mkdir(parents=True)
+        tests_dir.mkdir(parents=True)
+        (package / "Sources/ConversationSmoke").symlink_to(smoke / "Sources/ConversationSmoke")
+        for name in ("ConversationModel", "ConversationCommands", "ConversationDrain", "ConversationDisplay",
+                     "ConversationDurableDisplay", "DocumentModel", "LocalConfiguration", "RendererTransfer",
+                     "RendererCoordinator", "UUIDv7"):
+            (sources_dir / f"{name}.swift").symlink_to(APP / f"Sources/{name}.swift")
+        for name in suites:
+            (tests_dir / f"{name}.swift").symlink_to(APP / f"Tests/{name}.swift")
+        (package / "Package.swift").write_text((smoke / "Package.swift").read_text() + """
+let ffi = Target.Dependency.product(name: "AsterFfiApple", package: "AsterFfiApple")
+package.dependencies.append(.package(path: ProcessInfo.processInfo.environment["ASTER_DISCOVERY"]!))
+package.targets.append(.target(name: "Aster", dependencies: [ffi, "WeftPeerDiscovery"]))
+package.targets.append(.testTarget(name: "AsterTests", dependencies: ["Aster", ffi]))
+""")
+        run(["swift", "build", "--package-path", package, "--configuration", "release", "--build-tests",
+             "-Xswiftc", "-enable-testing", "--jobs", env["CARGO_BUILD_JOBS"]], evidence, "swift-build", env=env)
+        products = package / ".build/release"
+        bundle, = products.glob("*.xctest")
+        runner = [sys.executable, smoke / "run.py", "--fixture", fixture]
+        run([*runner, "--consumer", products / "ConversationSmoke", "--evidence", evidence / "smoke"],
+            evidence, "smoke", env=env)
+        facts = json.loads((evidence / "smoke/swift.log").read_text())
+        if not all(facts.get(name) is True for name in ("typedConversation", "typedBody", "duplicateReceipt", "closed",
+                                                       "typedClosed", "terminalSnapshot", "isolatedCancellation")):
+            raise RuntimeError("Missing generated Swift smoke result")
+        for suite, count in suites.items():
+            case = evidence / suite
+            owner = suite == "ConversationOwnerFFIContracts"
+            run([*runner, "--consumer", bundle, "--xctest", suite, "--evidence", case],
+                evidence, suite, env={**env, "ASTER_CONVERSATION_OWNER_CONTRACTS": "1" if owner else "0"})
+            log = (case / "swift.log").read_text()
+            if len(re.findall(r"Test Case '.+?' passed", log)) != count or " skipped " in log:
+                raise RuntimeError(f"Unexpected XCTest outcome for {suite}")
+    for suite in ("smoke", *suites):
+        closed = json.loads((evidence / suite / "fixture.close.json").read_text())
+        restarts = 2 if suite == "ConversationOwnerFFIContracts" else 0
+        if closed != {"expected_execution_failures": restarts, "failure": False, "reaped": True}:
+            raise RuntimeError(f"Unexpected fixture shutdown for {suite}")
+    require_unchanged(before, inputs(), evidence)
+    write(evidence / "result.json", {"native_macos": suites, "smoke": "passed", "fixture": before["fixture"]})
+    print(evidence)
+
+
 def build(args, evidence: Path, env: dict) -> None:
     if not REPORT.is_file():
         raise RuntimeError("请先用 bindings 子命令生成并核验正式来源制品")
@@ -255,6 +327,9 @@ def main() -> None:
     sub.add_parser("renderer", help="用既有 Bun/Vite 构建本地展示资源；不安装依赖")
     binding = sub.add_parser("bindings", help="生成 simulator 和 macabi Swift package")
     binding.add_argument("--device-slice", action="store_true", help="同时生成 iOS 真机 slice")
+    native = sub.add_parser("native-contracts", help="用 macOS 真实绑定和合成守护进程运行应用契约")
+    native.add_argument("--bindings", required=True, type=Path)
+    native.add_argument("--fixture", required=True, type=Path)
     app = sub.add_parser("build", help="Tuist 生成工程并编译所选平台；运行必须另行验证")
     app.add_argument("--platform", choices=("simulator", "catalyst"), required=True)
     args = parser.parse_args()
@@ -263,19 +338,24 @@ def main() -> None:
         return
     evidence = OUT / "evidence" / f"{time.time_ns()}-{args.command}"
     evidence.mkdir(parents=True)
-    env = {**os.environ, "CARGO_BUILD_JOBS": "2", "CARGO_INCREMENTAL": "0",
+    env = {**os.environ, "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "2"), "CARGO_INCREMENTAL": "0",
            "IPHONEOS_DEPLOYMENT_TARGET": "16.0", "IPHONESIMULATOR_DEPLOYMENT_TARGET": "16.0"}
     if args.offline:
         env["CARGO_NET_OFFLINE"] = "true"
     try:
         if args.command == "bindings":
             bindings(args, evidence, env)
+        elif args.command == "native-contracts":
+            native_contracts(args, evidence, env)
         elif args.command == "renderer":
             renderer(args, evidence, env)
         else:
             build(args, evidence, env)
     except Exception as error:
-        write(evidence / "failure.json", {"error": str(error), "build": "failed", "runtime": "not run"})
+        if args.command == "native-contracts" and (evidence / "smoke").is_dir():
+            write(evidence / "failure.json", {"error": str(error), "build": "passed", "runtime": "failed"})
+        else:
+            write(evidence / "failure.json", {"error": str(error), "build": "failed", "runtime": "not run"})
         raise
 
 

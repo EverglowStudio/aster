@@ -9,7 +9,8 @@ surfaces. The local content renderer supplies Markdown, plain text, selection
 and code-copy display in WKWebView; TypeScript owns no business state.
 
 The [conversation consumer contract](Contracts/README.md) describes command,
-reader and native-input behavior. Source tests, generated bindings, installed
+reader and native-input behavior, including [native macOS contracts](Contracts/README.md#native-macos-contracts)
+for the app models, generated Swift, IPC, execution fixture and WKWebView. Source tests, generated bindings, installed
 model behavior and device execution are separate validation scopes.
 
 ## Native toolbar controls
