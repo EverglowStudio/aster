@@ -96,10 +96,12 @@ impl Endpoint {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let stop = CancellationToken::new();
-        let router = facts.register(peer.register(rpc::router(rpc::Handler::Owner {
+        let router = facts.register(peer.register(rpc::router(rpc::Handler::for_workspace(
             owner,
-            allow_proxy: false,
-        })));
+            false,
+            "aster",
+            target().workspace_id,
+        ))));
         let task = tokio::spawn(weft_core::lan::serve_ssh_loopback_service(
             listener,
             rpc::configured_service(router),

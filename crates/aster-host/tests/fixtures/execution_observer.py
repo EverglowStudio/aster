@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -IS
 """Lifecycle gates around the unchanged synthetic protocol fixture, never a model."""
 import os
 import pathlib
@@ -7,7 +7,7 @@ import sys
 import time
 
 root = pathlib.Path.cwd()
-protocol = pathlib.Path(__file__).with_name("execution_protocol.py")
+protocol = root / "execution_protocol.py"
 if sys.argv[1:] == ["--version"]:
     root.joinpath("version.pid").write_text(str(os.getpid()))
     runpy.run_path(str(protocol), run_name="__main__")

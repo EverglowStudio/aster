@@ -21,11 +21,11 @@ struct Fixture {
 impl Fixture {
     fn new(mode: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("codex-fixture");
-        std::fs::write(&executable, include_str!("fixtures/app_server.py")).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut options = Options::new(directory.path().canonicalize().unwrap());
-        options.executable = executable;
+        // Share only the read-only program. Each peer gets a private process,
+        // working directory, message log, and synchronization files.
+        options.executable =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/app_server.py");
         options.config_overrides.push(format!("fixture={mode}"));
         options.request_timeout = Duration::from_secs(5);
         options.shutdown_timeout = Duration::from_millis(200);
@@ -871,7 +871,6 @@ async fn event_identity_order_indices_and_final_snapshots_are_preserved() {
 #[tokio::test]
 async fn startup_reports_missing_executable_wrong_version_and_configuration_exit() {
     let mut fixture = Fixture::new("normal");
-    let executable = fixture.options.executable.clone();
     fixture.options.executable = fixture.directory.path().join("not-installed");
     assert!(matches!(
         Codex::spawn(fixture.options.clone())
@@ -881,10 +880,12 @@ async fn startup_reports_missing_executable_wrong_version_and_configuration_exit
             .failure,
         Failure::Spawn(_)
     ));
-    fixture.options.executable = executable.clone();
+    let executable = fixture.directory.path().join("wrong-version");
     let script =
         include_str!("fixtures/app_server.py").replace("codex-cli 0.142.5", "codex-cli 0.0.0");
-    std::fs::write(executable, script).unwrap();
+    std::fs::write(&executable, script).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.options.executable = executable;
     assert_eq!(
         Codex::spawn(fixture.options).await.err().unwrap().failure,
         Failure::VersionMismatch

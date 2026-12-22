@@ -16,7 +16,7 @@ use aster_host::{Daemon, EndpointConfig, ExecutionConfig, NetworkAccess};
 use aster_runtime::command::*;
 use common::*;
 use futures::StreamExt;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 use weft_core::{
     ErrorCode, client::Client, items::ItemBodyKey, peer::PeerScope,
     proto::weft::items::v1 as items_pb,
@@ -28,9 +28,8 @@ const TOKEN: &str = "s16-execution-contract-01234567890123456789";
 fn execution_fixture(mode: &str) -> Fixture {
     let mut fixture = Fixture::new();
     let root = fixture.directory.path();
-    let executable = root.join("execution-observer.py");
-    write_private(&executable, include_str!("fixtures/execution_observer.py"));
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let executable =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/execution_observer.py");
     write_private(
         &root.join("execution_protocol.py"),
         include_str!("../../aster-runtime/tests/fixtures/execution_server.py"),

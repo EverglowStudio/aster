@@ -83,10 +83,12 @@ impl CloudServer {
             },
             None => None,
         };
-        let router = peer.register(rpc::router(rpc::Handler::Owner {
-            owner: owner.clone(),
-            allow_proxy: false,
-        }));
+        let router = peer.register(rpc::router(rpc::Handler::for_workspace(
+            owner.clone(),
+            false,
+            "aster",
+            config.workspace.clone(),
+        )));
         let router = match &facts {
             Some(facts) => facts.register(router),
             None => router,

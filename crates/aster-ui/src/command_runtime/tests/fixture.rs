@@ -94,10 +94,12 @@ impl Mac {
         assert!(self.serving.is_none());
         let listener = tokio::net::TcpListener::bind(self.address).await.unwrap();
         let peer = PeerService::new(self.owner.clone(), scope()).unwrap();
-        let router = peer.register(rpc::router(rpc::Handler::Owner {
-            owner: self.owner.clone(),
-            allow_proxy: false,
-        }));
+        let router = peer.register(rpc::router(rpc::Handler::for_workspace(
+            self.owner.clone(),
+            false,
+            "aster",
+            WORKSPACE,
+        )));
         let service = rpc::configured_service(
             ExecutionService::new(self.execution.handle()).register(router),
         );

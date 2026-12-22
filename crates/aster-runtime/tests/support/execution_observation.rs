@@ -78,10 +78,7 @@ async fn actual_connect_observation_includes_responding_and_terminal_after_reap(
     let access =
         weft_core::lan::AccessConfig::new("observation-contract-01234567890123456789").unwrap();
     let router = ExecutionService::new(handle.clone()).register(weft_core::rpc::router(
-        weft_core::rpc::Handler::Owner {
-            owner: fixture.owner.clone(),
-            allow_proxy: false,
-        },
+        weft_core::rpc::Handler::for_workspace(fixture.owner.clone(), false, "aster", WORKSPACE),
     ));
     let serving = tokio::spawn(weft_core::lan::serve_ssh_loopback_service(
         listener,

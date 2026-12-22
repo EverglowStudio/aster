@@ -286,10 +286,12 @@ impl Daemon {
         let stop = CancellationToken::new();
         let listener_stop = CancellationToken::new();
         let mut listeners = JoinSet::new();
-        let local = rpc::router(rpc::Handler::Owner {
-            owner: owner.clone(),
-            allow_proxy: false,
-        });
+        let local = rpc::router(rpc::Handler::for_workspace(
+            owner.clone(),
+            false,
+            "aster",
+            config.workspace.clone(),
+        ));
         let local = control.register(local);
         // The private preparation API is deliberately absent from the LAN router.
         let local = match &commands {
@@ -308,10 +310,12 @@ impl Daemon {
                 .map_err(|_| unavailable("daemon IPC listener failed"))
         });
         if let Some((listener, access, _)) = lan {
-            let router = peer.register(rpc::router(rpc::Handler::Owner {
-                owner: owner.clone(),
-                allow_proxy: false,
-            }));
+            let router = peer.register(rpc::router(rpc::Handler::for_workspace(
+                owner.clone(),
+                false,
+                "aster",
+                config.workspace.clone(),
+            )));
             let router = match execution_service {
                 Some(execution) => execution.register(router),
                 None => router,

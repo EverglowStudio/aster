@@ -24,10 +24,9 @@ impl Endpoint {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let node = owner.identity().to_owned();
-        let router = weft_core::rpc::router(weft_core::rpc::Handler::Owner {
-            owner,
-            allow_proxy: false,
-        });
+        let router = weft_core::rpc::router(weft_core::rpc::Handler::for_workspace(
+            owner, false, "aster", WORKSPACE,
+        ));
         let service =
             weft_core::rpc::configured_service(ExecutionService::new(handle).register(router));
         let stop = CancellationToken::new();

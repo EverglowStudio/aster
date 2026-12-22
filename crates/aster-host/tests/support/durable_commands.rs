@@ -3,6 +3,7 @@ use aster_client::{
     durable::DaemonCommands,
     outgoing::{DeliveryState, OutboxEntry, OutgoingStore, PayloadAvailability, Preparation},
 };
+use std::os::unix::fs::PermissionsExt;
 use weft_core::{relay::RelayTarget, service::Owner};
 
 async fn durable_entry(

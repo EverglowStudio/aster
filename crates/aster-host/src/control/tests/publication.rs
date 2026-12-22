@@ -77,10 +77,12 @@ async fn catalog_wakeup_after_lost_registration_never_rewrites_until_explicit_sa
         sender,
         ..controller.clone()
     }
-    .register(rpc::router(rpc::Handler::Owner {
-        owner: owner.clone(),
-        allow_proxy: false,
-    }));
+    .register(rpc::router(rpc::Handler::for_workspace(
+        owner.clone(),
+        false,
+        "aster",
+        scope,
+    )));
     let socket = root.join("control.sock");
     let stop = CancellationToken::new();
     let listener = tokio::spawn(serve_unix_service(

@@ -13,7 +13,6 @@ use aster_runtime::{command::*, execution::*, execution_service::ExecutionServic
 use aster_ui::{ConversationActions, ConversationUi, PreparedCommand, WithdrawalState};
 use futures::StreamExt;
 use std::{
-    os::unix::fs::PermissionsExt,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -46,11 +45,9 @@ impl Fixture {
             .await
             .unwrap()
             .project_id;
-        let executable = temp.path().join("codex-fixture");
-        std::fs::write(&executable, include_str!("fixtures/execution_server.py")).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut options = aster_codex::Options::new(temp.path().canonicalize().unwrap());
-        options.executable = executable;
+        options.executable = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/execution_server.py");
         options.config_overrides.push(format!("fixture={mode}"));
         options.request_timeout = Duration::from_secs(5);
         options.shutdown_timeout = Duration::from_millis(200);
@@ -91,10 +88,9 @@ impl Endpoint {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let node = owner.identity().to_owned();
-        let router = weft_core::rpc::router(weft_core::rpc::Handler::Owner {
-            owner,
-            allow_proxy: false,
-        });
+        let router = weft_core::rpc::router(weft_core::rpc::Handler::for_workspace(
+            owner, false, "aster", WORKSPACE,
+        ));
         let service =
             weft_core::rpc::configured_service(ExecutionService::new(handle).register(router));
         let stop = CancellationToken::new();

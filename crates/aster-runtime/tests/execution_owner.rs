@@ -11,7 +11,7 @@ mod execution_receipt_segments;
 #[path = "support/execution_input.rs"]
 mod input_not_ready;
 
-use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use aster_codex::{
     Options, TurnTarget,
@@ -51,11 +51,9 @@ impl Fixture {
             .await
             .unwrap()
             .project_id;
-        let executable = temp.path().join("codex-fixture");
-        std::fs::write(&executable, include_str!("fixtures/execution_server.py")).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut options = Options::new(temp.path().canonicalize().unwrap());
-        options.executable = executable;
+        options.executable = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/execution_server.py");
         options.config_overrides.push(format!("fixture={mode}"));
         options.request_timeout = Duration::from_secs(5);
         options.shutdown_timeout = Duration::from_millis(200);
