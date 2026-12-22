@@ -40,7 +40,12 @@ impl DaemonActions {
         .await??;
         let stop = CancellationToken::new();
         let operations = Operations::new(stop.clone(), client.lifetime());
-        let (state, _) = watch::channel(snapshot(first));
+        let mut cursor = ObservationCursor::default();
+        let mut generation = cursor.reopen();
+        let first = cursor
+            .accept(generation, first)
+            .expect("first frame of the first stream");
+        let (state, _) = watch::channel(first);
         let inner = Arc::new(Inner {
             client,
             stop,
@@ -63,7 +68,10 @@ impl DaemonActions {
                     match next {
                         Some(Ok(value)) => {
                             let closed = value.closed;
-                            shared.state.send_replace(snapshot(value));
+                            let Some(next) = cursor.accept(generation, value) else {
+                                continue;
+                            };
+                            shared.state.send_replace(next);
                             if closed {
                                 break;
                             }
@@ -76,6 +84,7 @@ impl DaemonActions {
                                     UiError::new("Unavailable", "durable observation ended")
                                 });
                             shared.state.send_modify(|state| {
+                                state.sequence = cursor.next();
                                 state.live = None;
                                 state.observation_error = Some(error);
                             });
@@ -87,6 +96,7 @@ impl DaemonActions {
                                 _ = shared.refresh.notified() => {},
                                 _ = weft_core::sleep(std::time::Duration::from_secs(1)) => {},
                             }
+                            generation = cursor.reopen();
                             stream = shared.client.watch();
                         }
                     }
@@ -96,6 +106,7 @@ impl DaemonActions {
                 drop(stream);
                 let closed = shared.operations.close().await;
                 shared.state.send_modify(|state| {
+                    state.sequence = cursor.next();
                     state.live = None;
                     state.closed = true;
                 });
@@ -331,10 +342,50 @@ impl Drop for DaemonActions {
         self.inner.stop.cancel();
     }
 }
-fn snapshot(value: DurableSnapshot) -> RuntimeSnapshot {
+// A Unix daemon can restart with the same verified node and a smaller remote
+// sequence. Keep the stream epoch private and publish one continuous local cursor.
+#[derive(Default)]
+pub(crate) struct ObservationCursor {
+    generation: u64,
+    remote: Option<u64>,
+    local: u64,
+}
+
+impl ObservationCursor {
+    pub(crate) fn reopen(&mut self) -> u64 {
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("watch generation exhausted");
+        self.remote = None;
+        self.generation
+    }
+
+    fn next(&mut self) -> u64 {
+        self.local = self
+            .local
+            .checked_add(1)
+            .expect("observation sequence exhausted");
+        self.local
+    }
+
+    pub(crate) fn accept(
+        &mut self,
+        generation: u64,
+        value: DurableSnapshot,
+    ) -> Option<RuntimeSnapshot> {
+        if self.generation != generation || self.remote.is_some_and(|last| value.sequence < last) {
+            return None;
+        }
+        self.remote = Some(value.sequence);
+        Some(snapshot(value, self.next()))
+    }
+}
+
+fn snapshot(value: DurableSnapshot, sequence: u64) -> RuntimeSnapshot {
     let error = |v: aster_client::durable::DurableFailure| UiError::new(&v.code, v.message);
     RuntimeSnapshot {
-        sequence: value.sequence,
+        sequence,
         route: None,
         target: value.target,
         live: value.live.map(|observation| RuntimeLive {

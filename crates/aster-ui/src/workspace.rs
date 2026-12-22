@@ -8,7 +8,7 @@ use aster_client::{
     DaemonClient, DocumentCatalog, LocalSource, Page, ProjectRef, Selection, SourceDTO,
 };
 use aster_core::ItemDocumentUiState;
-use rust_state::{Context, Feature, Input, Step, TaskId};
+use rust_state::{Context, Feature, Input, Scope, Step, TaskId};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -33,7 +33,7 @@ impl Listings {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkspaceState {
     pub lists: Arc<Listings>,
     pub selected: Option<SourceDTO>,
@@ -65,6 +65,15 @@ struct Link {
 enum Read {
     List(Position, Option<String>),
     Link(Link),
+    Source(String),
+}
+
+// A link target can contain private path text. Keep only item identity and
+// the requested page in the receipt table. The link itself lives in Browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Expected {
+    Listings(Position, Option<String>),
+    Links { item: String, after: String },
     Source(String),
 }
 
@@ -100,8 +109,9 @@ enum Fact {
     Recover,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Browser {
+    selection: Scope<String>,
     view: WorkspaceState,
     position: Position,
     restoring: Option<String>,
@@ -110,13 +120,27 @@ struct Browser {
 }
 
 impl Browser {
-    fn select(&mut self, value: Option<SourceDTO>) {
+    fn select(&mut self, value: Option<SourceDTO>, cx: &mut Context<Read, Fact>) {
         self.link = None;
         self.restoring = None;
-        self.view.scope += 1;
-        self.view.document = None;
-        self.view.reader_error = None;
+        let item = value.as_ref().map(|source| source.item_id.clone());
+        if self.selection.transition(item, cx) {
+            self.view.scope = self.selection.generation();
+            self.view.document = None;
+            self.view.reader_error = None;
+        }
         self.view.selected = value;
+    }
+
+    fn read(&mut self, request: Read, cx: &mut Context<Read, Fact>) {
+        if let Some(previous) = self.reading {
+            self.selection.retire(previous);
+        }
+        let scoped = !matches!(request, Read::List(..));
+        let id = cx.run_latest(&mut self.reading, request);
+        if scoped {
+            self.selection.track(id);
+        }
     }
 
     fn list(&mut self, cx: &mut Context<Read, Fact>) {
@@ -127,11 +151,13 @@ impl Browser {
             .map(|v| v.item_id.clone())
             .or_else(|| self.restoring.clone());
         self.view.loading = true;
-        cx.run_latest(&mut self.reading, Read::List(self.position.clone(), source));
+        self.read(Read::List(self.position.clone(), source), cx);
     }
 
     fn complete(&mut self, reply: &Result<Found>, cx: &mut Context<Read, Fact>) {
-        self.reading = None;
+        if let Some(id) = self.reading.take() {
+            self.selection.retire(id);
+        }
         self.view.error = None;
         match reply {
             Ok(Found::Listed(lists, source)) => {
@@ -147,7 +173,7 @@ impl Browser {
                 if self.view.selected.as_ref().map(|v| &v.item_id)
                     != selected.as_ref().map(|v| &v.item_id)
                 {
-                    self.select(selected);
+                    self.select(selected, cx);
                 } else {
                     self.view.selected = selected;
                 }
@@ -155,7 +181,7 @@ impl Browser {
             }
             Ok(Found::Source(source)) => {
                 if self.view.lists.contains(source) {
-                    self.select(Some(source.clone()));
+                    self.select(Some(source.clone()), cx);
                     cx.fact(Fact::Navigated);
                 } else {
                     self.link = None;
@@ -172,7 +198,7 @@ impl Browser {
             }
             Ok(Found::Links(page)) => {
                 if let Some(target) = page.entries.first() {
-                    cx.run_latest(&mut self.reading, Read::Source(target.item_id.clone()));
+                    self.read(Read::Source(target.item_id.clone()), cx);
                 } else if let Some(next) = &page.next_cursor {
                     if let Some(link) = &mut self.link {
                         link.after = next.clone();
@@ -193,22 +219,78 @@ impl Browser {
         if self.reading.is_none()
             && let Some(link) = &self.link
         {
-            cx.run_latest(&mut self.reading, Read::Link(link.clone()));
+            self.read(Read::Link(link.clone()), cx);
         }
         self.view.loading = self.reading.is_some();
     }
 }
 
 impl Feature for Browser {
-    const SCHEMA: &'static str = "aster/workspace/v1";
+    const SCHEMA: &'static str = "aster/workspace/v2";
     type Intent = Intent;
     type Work = Read;
     type Reply = Result<Found>;
+    type ExpectedReply = Expected;
     type View = WorkspaceState;
     type Fact = Fact;
     type Metric = UiMetric;
 
+    fn expected(work: &Read) -> Expected {
+        match work {
+            Read::List(position, source) => Expected::Listings(position.clone(), source.clone()),
+            Read::Link(link) => Expected::Links {
+                item: link.item.clone(),
+                after: link.after.clone(),
+            },
+            Read::Source(item) => Expected::Source(item.clone()),
+        }
+    }
+
+    fn accepts(&self, id: TaskId, expected: &Expected, result: &Self::Reply) -> bool {
+        if self.reading != Some(id) || self.view.closed {
+            return false;
+        }
+        let Ok(found) = result else { return true };
+        match (expected, found) {
+            (Expected::Listings(position, requested), Found::Listed(lists, source)) => {
+                position == &self.position
+                    && lists.project.as_ref().map(|p| &p.item_id) == position.project.as_ref()
+                    && source.as_ref().map(|s| &s.item_id) == requested.as_ref()
+            }
+            (Expected::Links { item, after }, Found::Links(_) | Found::Changed) => {
+                self.selection.key() == Some(item)
+                    && self
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| &link.item == item && &link.after == after)
+            }
+            (Expected::Source(item), Found::Source(source)) => {
+                item == &source.item_id && self.link.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    fn check(&self) -> std::result::Result<(), &'static str> {
+        if self.view.scope != self.selection.generation()
+            || self.selection.key() != self.view.selected.as_ref().map(|s| &s.item_id)
+            || self
+                .view
+                .document
+                .as_ref()
+                .is_some_and(|d| Some(&d.key.item_id) != self.selection.key())
+        {
+            return Err("workspace.selection");
+        }
+        if self.view.loading != self.reading.is_some() {
+            return Err("workspace.reading");
+        }
+        Ok(())
+    }
+
     fn view(&self) -> WorkspaceState {
+        #[cfg(test)]
+        crate::pages::contract::projected();
         self.view.clone()
     }
     fn metrics(&self, _: &Input<Intent, Self::Reply>, step: &Step<Read, Fact>) -> Vec<UiMetric> {
@@ -255,7 +337,7 @@ impl Feature for Browser {
                     project: id.clone(),
                     ..Position::default()
                 };
-                self.select(None);
+                self.select(None, cx);
                 self.view.lists = Arc::new(Listings::default());
             }
             Intent::NextProjects | Intent::NextSources | Intent::NextLocal => {
@@ -286,19 +368,19 @@ impl Feature for Browser {
                     }
                     None => None,
                 };
-                self.select(selected);
+                self.select(selected, cx);
                 if !self.view.loading {
                     return;
                 }
             }
             Intent::Reload => {
-                if self.view.selected.is_some() {
-                    self.view.scope += 1;
-                    self.view.reader_error = None;
-                    if self.link.take().is_some() {
+                if let Some(source) = self.view.selected.clone() {
+                    self.selection.transition(None, cx);
+                    if self.link.is_some() {
                         cx.cancel_slot(&mut self.reading);
                         self.view.loading = false;
                     }
+                    self.select(Some(source), cx);
                 }
                 return;
             }
@@ -316,11 +398,11 @@ impl Feature for Browser {
                 };
                 self.view.loading = true;
                 self.link = Some(link.clone());
-                cx.run_latest(&mut self.reading, Read::Link(link));
+                self.read(Read::Link(link), cx);
                 return;
             }
             Intent::Observed(scope, update) => {
-                if *scope != self.view.scope || self.view.selected.is_none() {
+                if *scope != self.selection.generation() || self.selection.key().is_none() {
                     return;
                 }
                 match update {

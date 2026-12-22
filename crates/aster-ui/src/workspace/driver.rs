@@ -1,4 +1,5 @@
 use super::*;
+use crate::pages::ReadOwner;
 use aster_core::ItemDocumentSession;
 use futures::{StreamExt, future, stream::BoxStream};
 use std::time::Duration;
@@ -130,26 +131,58 @@ impl Source {
 pub struct Workspace {
     pages: Arc<Pages<Browser>>,
     done: crate::Completion,
+    stop: CancellationToken,
+    grant: Option<DaemonClient>,
     pub metrics: UiMetrics,
 }
 
 impl Workspace {
-    pub fn open(catalog: DocumentCatalog, daemon: Option<DaemonClient>) -> Self {
+    /// A replicated catalog never authorizes local source management.
+    pub fn open(catalog: DocumentCatalog) -> Self {
+        Self::start(Source {
+            catalog,
+            daemon: None,
+        })
+    }
+
+    /// Only this daemon's own catalog may use its original IPC capability.
+    pub fn open_local(daemon: DaemonClient) -> Self {
+        Self::start(Source {
+            catalog: daemon.catalog(),
+            daemon: Some(daemon),
+        })
+    }
+
+    fn start(source: Source) -> Self {
         let metrics = UiMetrics::new();
         let pages = Arc::new(Pages::new(Browser::default(), metrics.clone()));
-        let source = Source { catalog, daemon };
+        let grant = source.daemon.clone();
         let stop = CancellationToken::new();
         pages.send(Intent::Refresh);
         let done = crate::Completion::spawn(
             stop.clone(),
-            Box::pin(run(source, pages.clone(), stop, metrics.clone())),
+            Box::pin(run(source, pages.clone(), stop.clone(), metrics.clone())),
             crate::task_lost,
         );
         Self {
             pages,
             done,
+            stop,
+            grant,
             metrics,
         }
+    }
+
+    pub(crate) fn management(&self) -> Result<&DaemonClient> {
+        if self.stop.is_cancelled() || self.current().closed {
+            return Err(UiError::closed());
+        }
+        self.grant.as_ref().ok_or_else(|| {
+            UiError::new(
+                "PermissionDenied",
+                "Source controls require the workspace's local daemon.",
+            )
+        })
     }
 
     pub fn states(&self) -> BoxStream<'static, WorkspaceState> {
@@ -204,13 +237,17 @@ async fn run(
 ) -> Result<()> {
     let parent = source.catalog.platform_client().lifetime();
     let mut active = None;
+    let mut owner = ReadOwner::default();
     tokio::select! {
         biased;
         _ = stop.cancelled() => (),
         _ = parent.cancelled() => (),
         _ = observe(&source,&pages) => (),
-        _ = read(&source,&pages) => (),
+        _ = read(&source,&pages,&mut owner) => (),
         _ = document(&source,&pages,&mut active) => (),
+    }
+    if let Err(error) = owner.finish().await {
+        pages.send(Intent::Cleanup(error));
     }
     if let Some(reader) = active
         && let Err(error) = reader.close().await
@@ -251,7 +288,7 @@ async fn observe(source: &Source, pages: &Pages<Browser>) {
     }
 }
 
-async fn read(source: &Source, pages: &Pages<Browser>) {
+async fn read(source: &Source, pages: &Pages<Browser>, owner: &mut ReadOwner) {
     let mut reads = pages.reads();
     while reads.changed().await.is_ok() {
         let Some((id, request)) = reads.borrow_and_update().clone() else {
@@ -260,7 +297,7 @@ async fn read(source: &Source, pages: &Pages<Browser>) {
         tokio::select! {
             biased;
             _ = reads.changed() => reads.mark_changed(),
-            reply = source.read(request) => pages.receive(id,reply),
+            reply = owner.run(source.read(request)) => pages.receive(id,reply),
         }
     }
 }
@@ -310,7 +347,7 @@ async fn document(
             };
             match opened {
                 Ok(reader) => {
-                    let mut values = Box::pin(reader.states());
+                    let mut values = Box::pin(reader.changes());
                     *active = Some(reader);
                     loop {
                         let update = tokio::select! {

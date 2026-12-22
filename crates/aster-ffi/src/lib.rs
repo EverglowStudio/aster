@@ -206,7 +206,7 @@ pub struct AsterDocumentSession {
 impl AsterDocumentSession {
     /// Independent, coalescing Rust snapshots; readers do not retain the session.
     pub fn states(&self) -> BoxStream<'static, Result<DocumentState, AsterError>> {
-        Box::pin(self.inner.states().map(|state| Ok(state.into())))
+        Box::pin(self.inner.changes().map(|state| Ok(state.into())))
     }
 
     pub async fn save_title(

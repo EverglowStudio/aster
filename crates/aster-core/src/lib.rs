@@ -146,6 +146,11 @@ impl ItemDocumentSession {
         self.inner.states()
     }
 
+    /// Coalesced display snapshots without unchanged liveness heartbeats.
+    pub fn changes(&self) -> impl futures::Stream<Item = ItemDocumentUiState> + use<> {
+        self.inner.changes()
+    }
+
     /// Save against the observed organization version; identical retries retain their version.
     pub async fn save_title(
         &self,

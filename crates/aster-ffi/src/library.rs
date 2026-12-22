@@ -365,7 +365,7 @@ impl AsterDocumentReader {
         };
         let documents = self
             .inner
-            .states()
+            .changes()
             .map(|value| Update::Document(Box::new(value.into())));
         let connections = library.connection_states().map(Update::Connection);
         let stop = self.stop.clone();

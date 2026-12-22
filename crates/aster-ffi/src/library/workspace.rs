@@ -140,7 +140,10 @@ impl AsterLibrary {
         }
         let workspace = children.workspace.get_or_insert_with(|| {
             Arc::new(AsterWorkspace {
-                inner: aster_ui::Workspace::open(self.catalog.clone(), self.daemon.clone()),
+                inner: match &self.daemon {
+                    Some(daemon) => aster_ui::Workspace::open_local(daemon.clone()),
+                    None => aster_ui::Workspace::open(self.catalog.clone()),
+                },
                 library: Arc::downgrade(&self),
             })
         });

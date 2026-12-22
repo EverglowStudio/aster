@@ -283,13 +283,13 @@ pub struct CommandReceipt {
     pub publication_pending: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandPage {
     pub entries: Vec<CommandReceipt>,
     pub through: u64,
     pub has_more: bool,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Withdrawal {
     Withdrawn(CommandReceipt),
     TooLate(CommandReceipt),
@@ -325,6 +325,9 @@ pub fn ledger_error(error: weft_storage::ledger::LedgerError) -> ConnectError {
     use weft_storage::ledger::LedgerError;
     match error {
         LedgerError::Conflict => conflict(),
+        LedgerError::Fenced => {
+            ConnectError::failed_precondition("command ledger writer was superseded")
+        }
         LedgerError::Capacity => capacity(),
         LedgerError::Corrupt => schema(),
         LedgerError::InvalidRevision => invalid("receipt revision"),

@@ -1,6 +1,8 @@
 use super::*;
+use crate::writer::{Writer, states};
 use crate::{UiMetric, UiMetrics};
-use rust_state::{Context, Feature, Input, Step, Store};
+use rust_state::{Context, Feature, Input, Step, TaskId};
+use std::convert::Infallible;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
@@ -28,8 +30,17 @@ struct Receipt(CommandViewState);
 impl Feature for Receipt {
     const SCHEMA: &'static str = "aster/command-receipt/v1";
     type Intent = Event;
-    type Reply = ();
-    type Work = ();
+    type Reply = Infallible;
+    type Work = Infallible;
+    type ExpectedReply = Infallible;
+
+    fn expected(work: &Infallible) -> Infallible {
+        match *work {}
+    }
+    fn accepts(&self, _: TaskId, expected: &Infallible, _: &Infallible) -> bool {
+        match *expected {}
+    }
+
     type Fact = Fact;
     type View = CommandViewState;
     type Metric = UiMetric;
@@ -38,9 +49,12 @@ impl Feature for Receipt {
         self.0.clone()
     }
 
-    fn reduce(&mut self, input: &Input<Event, ()>, cx: &mut Context<(), Fact>) {
+    fn reduce(&mut self, input: &Input<Event, Infallible>, cx: &mut Context<Infallible, Fact>) {
         let state = &mut self.0;
-        let Input::Send(event) = input else { return };
+        let event = match input {
+            Input::Send(event) => event,
+            Input::Receive { reply, .. } => match *reply {},
+        };
         if state.closed {
             return;
         }
@@ -141,7 +155,11 @@ impl Feature for Receipt {
         state.sequence = state.sequence.saturating_add(1);
     }
 
-    fn metrics(&self, _: &Input<Event, ()>, step: &Step<(), Fact>) -> Vec<UiMetric> {
+    fn metrics(
+        &self,
+        _: &Input<Event, Infallible>,
+        step: &Step<Infallible, Fact>,
+    ) -> Vec<UiMetric> {
         step.facts
             .iter()
             .filter_map(|fact| match fact {
@@ -154,53 +172,40 @@ impl Feature for Receipt {
     }
 }
 
-/// The watch write lock serializes RPC completions and observation events.
+/// RPC completions and observation events share one writer. Observing a
+/// command never retains the writer or its task state.
 #[derive(Clone)]
 pub(super) struct Publication {
-    state: watch::Sender<Store<Receipt>>,
-    metrics: UiMetrics,
+    writer: Arc<Mutex<Writer<Receipt>>>,
+    state: watch::Receiver<CommandViewState>,
 }
 
 impl Publication {
     pub(super) fn new(state: CommandViewState, metrics: UiMetrics) -> Self {
+        let (writer, state) = Writer::new(Receipt(state), metrics);
         Self {
-            state: watch::channel(Store::new(Receipt(state))).0,
-            metrics,
+            writer: Arc::new(Mutex::new(writer)),
+            state,
         }
     }
     pub(super) fn current(&self) -> CommandViewState {
-        self.state.borrow().state().view()
+        self.state.borrow().clone()
     }
     pub(super) fn states(&self) -> BoxStream<'static, CommandViewState> {
-        let mut state = self.state.subscribe();
-        Box::pin(async_stream::stream! {
-            loop {
-                let value = state.borrow_and_update().state().view();
-                let closed = value.closed;
-                yield value;
-                if closed || state.changed().await.is_err() { break; }
-            }
-        })
+        states(self.state.clone(), |view| view.closed)
     }
     pub(super) fn send(&self, event: Event) -> Result<()> {
-        let mut result = Ok(());
-        self.state.send_if_modified(|store| {
-            let sequence = store.state().0.sequence;
-            let tx = store.send(event);
-            self.metrics.record(tx.metrics);
-            result = match tx.step.facts.first() {
-                Some(Fact::WrongOwner) => Err(UiError::new(
-                    "Conflict",
-                    "execution receipt identity mismatch",
-                )),
-                Some(Fact::WrongRelay) => {
-                    Err(UiError::new("Conflict", "relay receipt identity mismatch"))
-                }
-                _ => Ok(()),
-            };
-            tx.view.sequence != sequence
-        });
-        result
+        let batch = self.writer.lock().unwrap().apply(Input::Send(event));
+        match batch.step.facts.first() {
+            Some(Fact::WrongOwner) => Err(UiError::new(
+                "Conflict",
+                "execution receipt identity mismatch",
+            )),
+            Some(Fact::WrongRelay) => {
+                Err(UiError::new("Conflict", "relay receipt identity mismatch"))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -211,9 +216,8 @@ mod tests {
     use std::num::NonZeroUsize;
     use weft_core::relay::RelayTarget;
 
-    #[test]
-    fn unknown_is_read_only_until_a_matching_fact_arrives_and_replay_only_projects() {
-        let initial = CommandViewState {
+    fn initial() -> CommandViewState {
+        CommandViewState {
             sequence: 1,
             command_id: "synthetic".into(),
             target: RelayTarget {
@@ -230,7 +234,12 @@ mod tests {
             error: None,
             observation_error: None,
             closed: false,
-        };
+        }
+    }
+
+    #[test]
+    fn unknown_is_read_only_until_a_matching_fact_arrives_and_replay_only_projects() {
+        let initial = initial();
         let receipt = CommandReceipt {
             command_id: initial.command_id.clone(),
             digest: initial.digest.clone(),
@@ -253,14 +262,17 @@ mod tests {
                 s.send(Event::Submitting, |e| {
                     e.state.0.sequence = 2;
                     e.state.0.phase = DeliveryPhase::Submitting;
-                    *e.view = e.state.0.clone();
+                    e.view.sequence = 2;
+                    e.view.phase = DeliveryPhase::Submitting;
                 });
                 let error = UiError::unknown("synthetic response lost");
                 s.send(Event::Failed(error.clone()), |e| {
                     e.state.0.sequence = 3;
                     e.state.0.phase = DeliveryPhase::OutcomeUnknown;
-                    e.state.0.error = Some(error);
-                    *e.view = e.state.0.clone();
+                    e.state.0.error = Some(error.clone());
+                    e.view.sequence = 3;
+                    e.view.phase = DeliveryPhase::OutcomeUnknown;
+                    e.view.error = Some(error);
                     e.fact(Fact::Unknown);
                     e.metric(UiMetric::OutcomeUnknown);
                 });
@@ -275,7 +287,10 @@ mod tests {
                     e.state.0.owner = Some(receipt.clone());
                     e.state.0.phase = DeliveryPhase::OwnerObserved;
                     e.state.0.error = None;
-                    *e.view = e.state.0.clone();
+                    e.view.sequence = 4;
+                    e.view.owner = Some(receipt.clone());
+                    e.view.phase = DeliveryPhase::OwnerObserved;
+                    e.view.error = None;
                     e.fact(Fact::Owner);
                     e.metric(UiMetric::OwnerReceipt);
                 });
@@ -287,7 +302,8 @@ mod tests {
                 s.send(Event::Closed(None), |e| {
                     e.state.0.sequence = 5;
                     e.state.0.closed = true;
-                    *e.view = e.state.0.clone();
+                    e.view.sequence = 5;
+                    e.view.closed = true;
                 });
                 s.send(owner.clone(), |_| {});
             },
@@ -298,5 +314,48 @@ mod tests {
             tape.metrics().map(|(_, m)| *m).collect::<Vec<_>>(),
             [UiMetric::OutcomeUnknown, UiMetric::OwnerReceipt]
         );
+    }
+
+    #[test]
+    fn foreign_relay_is_a_call_error_without_a_snapshot_or_delivery_metric() {
+        use futures::FutureExt;
+        use weft_core::relay::RelayCommand;
+        let initial = initial();
+        let metrics = UiMetrics::new();
+        metrics.set_enabled(true);
+        let publication = Publication::new(initial.clone(), metrics.clone());
+        let mut states = publication.states();
+        assert_eq!(states.next().now_or_never(), Some(Some(initial.clone())));
+        let mut relay = RelayReceipt {
+            command: RelayCommand {
+                command_id: initial.command_id,
+                target: initial.target,
+                digest: initial.digest,
+            },
+            sequence: 1,
+            revision: 1,
+            withdrawn: false,
+            acknowledged_revision: 1,
+        };
+        relay.command.target.node_id = "wrong".into();
+        let send = |value| publication.send(Event::Relay(Box::new(value)));
+        assert_eq!(send(relay.clone()).unwrap_err().code, "Conflict");
+        assert!(states.next().now_or_never().is_none());
+        assert!(metrics.drain().events.is_empty());
+        relay.command.target.node_id = "node".into();
+        send(relay.clone()).unwrap();
+        let accepted = states.next().now_or_never().unwrap().unwrap();
+        assert_eq!(accepted.sequence, 2);
+        assert_eq!(accepted.phase, DeliveryPhase::RelayAccepted);
+        assert_eq!(accepted.relay.as_ref(), Some(&relay));
+        assert!(accepted.owner.is_none());
+        publication.send(Event::Closed(None)).unwrap();
+        relay.revision += 1;
+        send(relay).unwrap();
+        let closed = states.next().now_or_never().unwrap().unwrap();
+        assert!(closed.closed && closed.sequence == 3);
+        assert_eq!(closed.relay, accepted.relay);
+        assert_eq!(states.next().now_or_never(), Some(None));
+        assert_eq!(metrics.drain().events, [UiMetric::RelayReceipt]);
     }
 }

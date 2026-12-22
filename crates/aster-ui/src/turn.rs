@@ -1,9 +1,11 @@
-use crate::{ConversationUi, Result, UiError, UiMetric, UiMetrics, UiPhase, domain, types::*};
+use crate::writer::{Writer, states};
+use crate::{ConversationUi, Result, UiError, UiMetric, UiPhase, domain, types::*};
 use aster_core::conversation::{
     EntryCursor, TurnContent, TurnProjection, TurnRecord, project_body,
 };
 use futures::{StreamExt, stream::BoxStream};
-use rust_state::{Context, Feature, Input, Step, Store};
+use rust_state::{Context, Feature, Input, Step, TaskId};
+use std::convert::Infallible;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use weft_core::{
@@ -58,7 +60,15 @@ impl TurnReader {
             content: BodyContent::Loading,
             error: None,
         };
-        let (publish, state_rx) = watch::channel(state.clone());
+        let (rules, state_rx) = Writer::new(
+            Turn {
+                state,
+                content: None,
+                start: 0,
+                limit,
+            },
+            owner.metrics.clone(),
+        );
         let (pages_tx, pages) = mpsc::channel(MAX_UI_OPERATIONS);
         let stop = CancellationToken::new();
         let done = crate::Completion::spawn(
@@ -66,14 +76,7 @@ impl TurnReader {
             Actor {
                 client,
                 daemon: owner.daemon.clone(),
-                rules: Store::new(Turn {
-                    state,
-                    content: None,
-                    start: 0,
-                    limit,
-                }),
-                metrics: owner.metrics.clone(),
-                publish,
+                rules,
                 pages,
                 stop: stop.clone(),
                 view_stop: owner.stop.clone(),
@@ -91,15 +94,7 @@ impl TurnReader {
         }))
     }
     pub fn states(&self) -> BoxStream<'static, TurnViewState> {
-        let mut state = self.state.clone();
-        Box::pin(async_stream::stream! {
-            loop {
-                let value = state.borrow_and_update().clone();
-                let closed = value.phase == UiPhase::Closed;
-                yield value;
-                if closed || state.changed().await.is_err() { break; }
-            }
-        })
+        states(self.state.clone(), |value| value.phase == UiPhase::Closed)
     }
     pub fn current(&self) -> TurnViewState {
         self.state.borrow().clone()
@@ -148,9 +143,7 @@ impl Drop for TurnReader {
 struct Actor {
     client: Client,
     daemon: Option<aster_client::DaemonClient>,
-    rules: Store<Turn>,
-    metrics: UiMetrics,
-    publish: watch::Sender<TurnViewState>,
+    rules: Writer<Turn>,
     pages: mpsc::Receiver<PageRequest>,
     stop: CancellationToken,
     view_stop: CancellationToken,
@@ -162,7 +155,7 @@ impl Actor {
         let mut source = observe(
             self.client.clone(),
             self.daemon.clone(),
-            self.rules.state().state.record.key.clone(),
+            self.rules.hub.view().record.key.clone(),
         );
         let mut failure = None;
         loop {
@@ -182,7 +175,7 @@ impl Actor {
                         if let Err(error) = self.apply(Event::Body(Box::new(body))) { failure = Some(error); break; }
                     },
                     Some(Err(error)) => { let _ = self.apply(Event::Interrupted(error)); },
-                    None => { failure = Some(self.rules.state().state.error.clone().unwrap_or_else(|| UiError::new("Unavailable", "turn observation ended"))); break; },
+                    None => { failure = Some(self.rules.hub.view().error.clone().unwrap_or_else(|| UiError::new("Unavailable", "turn observation ended"))); break; },
                 },
             }
         }
@@ -214,16 +207,11 @@ impl Actor {
     }
 
     fn apply(&mut self, event: Event) -> Result<TurnViewState> {
-        let tx = self.rules.send(event);
-        self.metrics.record(tx.metrics);
-        match tx.step.facts.into_iter().next() {
-            Some(Err(error)) => Err(error),
-            Some(Ok(())) => {
-                self.publish.send_replace(tx.view.clone());
-                Ok(tx.view)
-            }
-            None => Ok(tx.view),
+        let batch = self.rules.apply(Input::Send(event));
+        if let Some(result) = batch.step.facts.into_iter().next() {
+            result?;
         }
+        Ok(batch.view)
     }
 }
 
@@ -246,8 +234,17 @@ struct Turn {
 impl Feature for Turn {
     const SCHEMA: &'static str = "aster/turn/v1";
     type Intent = Event;
-    type Reply = ();
-    type Work = ();
+    type Reply = Infallible;
+    type Work = Infallible;
+    type ExpectedReply = Infallible;
+
+    fn expected(work: &Infallible) -> Infallible {
+        match *work {}
+    }
+    fn accepts(&self, _: TaskId, expected: &Infallible, _: &Infallible) -> bool {
+        match *expected {}
+    }
+
     type Fact = Result<()>;
     type View = TurnViewState;
     type Metric = UiMetric;
@@ -256,8 +253,15 @@ impl Feature for Turn {
         self.state.clone()
     }
 
-    fn reduce(&mut self, input: &Input<Event, ()>, cx: &mut Context<(), Self::Fact>) {
-        let Input::Send(event) = input else { return };
+    fn reduce(
+        &mut self,
+        input: &Input<Event, Infallible>,
+        cx: &mut Context<Infallible, Self::Fact>,
+    ) {
+        let event = match input {
+            Input::Send(event) => event,
+            Input::Receive { reply, .. } => match *reply {},
+        };
         if self.state.phase == UiPhase::Closed {
             return;
         }
@@ -295,7 +299,11 @@ impl Feature for Turn {
         cx.fact(result);
     }
 
-    fn metrics(&self, input: &Input<Event, ()>, step: &Step<(), Self::Fact>) -> Vec<UiMetric> {
+    fn metrics(
+        &self,
+        input: &Input<Event, Infallible>,
+        step: &Step<Infallible, Self::Fact>,
+    ) -> Vec<UiMetric> {
         if !matches!(step.facts.first(), Some(Ok(()))) {
             return vec![];
         }
@@ -422,12 +430,12 @@ fn observe(
             let source_client = client.clone();
             let item = key.clone();
             let mut source = crate::observation::verified_watch(daemon.clone(), move || {
-                source_client.item_body_watch(item)
+                source_client.item_body_updates(item)
             });
             let mut samples = 0;
             loop {
                 match weft_core::timeout(Duration::from_secs(6), source.next()).await {
-                    Ok(Some(Ok(value))) => { samples += 1; yield Ok(value); },
+                    Ok(Some(Ok(value))) => { samples += 1; if let Some(snapshot) = value { yield Ok(snapshot); } },
                     other => {
                         let error = match other {
                             Ok(Some(Err(error))) | Err(error) => UiError::from(error),
@@ -445,4 +453,94 @@ fn observe(
             weft_core::sleep(Duration::from_millis(250 * (1u64 << (failures - 1).min(4)))).await;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_core::conversation::TurnRole;
+    use rust_state::Recorder;
+    use std::num::NonZeroUsize;
+    use weft_core::items::{ItemBodyAvailability, ItemBodyKey, ItemBodyState, ItemSpaceKey};
+
+    fn initial() -> Turn {
+        Turn {
+            state: TurnViewState {
+                sequence: 1,
+                phase: UiPhase::Connecting,
+                record: TurnRecord {
+                    key: ItemBodyKey {
+                        space: ItemSpaceKey {
+                            app_id: "aster".into(),
+                            workspace_id: "fixture".into(),
+                        },
+                        item_id: "turn".into(),
+                    },
+                    conversation_id: "chat".into(),
+                    role: TurnRole::Assistant,
+                    execution_node_id: "remote".into(),
+                    cause_item_id: None,
+                    source: None,
+                    input_digest: None,
+                },
+                body: None,
+                content: BodyContent::Loading,
+                error: None,
+            },
+            content: None,
+            start: 0,
+            limit: 1,
+        }
+    }
+
+    #[test]
+    fn page_failure_is_local_and_recovery_never_rolls_back_a_peer() {
+        let turn = initial();
+        let key = turn.state.record.key.clone();
+        let body = |peer, head| {
+            Event::Body(Box::new(ItemBodySnapshot {
+                state: ItemBodyState {
+                    key: key.clone(),
+                    peer_id: Some(peer),
+                    head,
+                    applied_version: vec![],
+                    pending: 0,
+                    availability: ItemBodyAvailability::NotLoaded,
+                    selected: false,
+                },
+                text: None,
+                structured: None,
+            }))
+        };
+        let mut tape = Recorder::new(turn, NonZeroUsize::new(16).unwrap());
+        let ready = tape.send(body(7, 5)).view;
+        assert_eq!(ready.phase, UiPhase::Ready);
+        assert_eq!(ready.sequence, 2);
+        assert_eq!(
+            ready.content,
+            BodyContent::Unavailable(ItemBodyAvailability::NotLoaded)
+        );
+        let invalid = tape.send(Event::Page(PageTarget::AfterEntry("gone".into()), 1));
+        assert_eq!(
+            invalid.step.facts[0].as_ref().unwrap_err().code,
+            "Unavailable"
+        );
+        assert!(invalid.metrics.is_empty());
+        assert_eq!(invalid.view, ready);
+        let fault = UiError::new("Unavailable", "test interruption");
+        let interrupted = tape.send(Event::Interrupted(fault.clone()));
+        assert_eq!(interrupted.view.phase, UiPhase::Reconnecting);
+        assert_eq!(interrupted.view.error, Some(fault));
+        assert_eq!(interrupted.metrics, [UiMetric::TurnReconnecting]);
+        assert_eq!(tape.send(body(7, 4)).view, interrupted.view);
+        let resumed = tape.send(body(7, 5)).view;
+        assert_eq!(resumed.phase, UiPhase::Ready);
+        assert!(resumed.error.is_none());
+        let replacement = tape.send(body(8, 1)).view;
+        assert_eq!(replacement.body.unwrap().peer_id, Some(8));
+        let closed = tape.send(Event::Close(None)).view;
+        assert_eq!(closed.phase, UiPhase::Closed);
+        assert_eq!(tape.send(body(8, 2)).view, closed);
+        assert_eq!(tape.finish().replay().unwrap().state, closed);
+    }
 }

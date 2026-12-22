@@ -64,6 +64,80 @@ pub struct CommandPanelState {
     pub accepted_draft: Option<String>,
 }
 
+// Pointer equality handles the unchanged-page fast path. Independently
+// materialized pages, including merges during replay, compare by visible
+// facts. Never use a transport error's opaque source as a UI identity.
+fn same_outbox(a: &Arc<OutboxPage>, b: &Arc<OutboxPage>) -> bool {
+    Arc::ptr_eq(a, b)
+        || (a.through == b.through
+            && a.has_more == b.has_more
+            && a.entries.len() == b.entries.len()
+            && a.entries.iter().zip(&b.entries).all(|(a, b)| {
+                a.command_id == b.command_id
+                    && a.target == b.target
+                    && a.digest == b.digest
+                    && a.conversation_id == b.conversation_id
+                    && a.sequence == b.sequence
+                    && a.revision == b.revision
+                    && a.delivery == b.delivery
+                    && a.payload == b.payload
+                    && a.withdraw_requested == b.withdraw_requested
+                    && a.owner == b.owner
+                    && a.relay == b.relay
+                    && a.withdrawal == b.withdrawal
+                    && a.error.as_ref().map(|e| (e.code, &e.message))
+                        == b.error.as_ref().map(|e| (e.code, &e.message))
+            }))
+}
+
+fn same_runtime(a: &Arc<RuntimeSnapshot>, b: &Arc<RuntimeSnapshot>) -> bool {
+    Arc::ptr_eq(a, b)
+        || (a.sequence == b.sequence
+            && a.route == b.route
+            && a.target == b.target
+            && a.observation_error == b.observation_error
+            && a.failure == b.failure
+            && a.closed == b.closed
+            && match (&a.live, &b.live) {
+                (Some(left), Some(right)) => {
+                    let (a, b) = (&left.observation, &right.observation);
+                    left.route_generation == right.route_generation
+                        && a.incarnation_revision == b.incarnation_revision
+                        && a.generation == b.generation
+                        && a.state.revision == b.state.revision
+                        && a.state.closed == b.state.closed
+                        && a.state.failure.as_ref().map(|e| (e.code, &e.message))
+                            == b.state.failure.as_ref().map(|e| (e.code, &e.message))
+                        && a.requests.len() == b.requests.len()
+                        && a.requests.iter().zip(&b.requests).all(|(x, y)| {
+                            x.conversation_id == y.conversation_id
+                                && x.token == y.token
+                                && x.responding == y.responding
+                                && Arc::ptr_eq(&x.request, &y.request)
+                        })
+                }
+                (None, None) => true,
+                _ => false,
+            })
+}
+
+impl PartialEq for CommandPanelState {
+    fn eq(&self, other: &Self) -> bool {
+        same_runtime(&self.runtime, &other.runtime)
+            && same_outbox(&self.outbox, &other.outbox)
+            && self.owner == other.owner
+            && self.has_owner_page == other.has_owner_page
+            && self.steer == other.steer
+            && self.unconfirmed == other.unconfirmed
+            && self.selected == other.selected
+            && self.busy == other.busy
+            && self.refreshing == other.refreshing
+            && self.closed == other.closed
+            && self.error == other.error
+            && self.accepted_draft == other.accepted_draft
+    }
+}
+
 impl CommandPanelState {
     pub fn available(&self) -> bool {
         !self.closed && !self.runtime.closed && self.runtime.failure.is_none()
@@ -87,7 +161,7 @@ impl CommandPanelState {
         self.can_submit() && self.unconfirmed.is_none()
     }
     pub fn can_withdraw(&self, row: &OutboxEntry) -> bool {
-        self.unconfirmed.is_none() && may_request_withdrawal(row)
+        self.can_prepare() && self.runtime.target == row.target && may_request_withdrawal(row)
     }
     pub fn receipt_action(&self, receipt: &CommandReceipt) -> Option<ReceiptAction> {
         if !self.available() || self.unconfirmed.is_some() {
@@ -221,13 +295,13 @@ enum Intent {
     Close,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Position {
     outbox: u64,
     owner: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Panel {
     state: CommandPanelState,
     position: Position,
@@ -325,14 +399,36 @@ enum Fact {
 }
 
 impl Feature for Panel {
-    const SCHEMA: &'static str = "aster/command-panel/v1";
+    const SCHEMA: &'static str = "aster/command-panel/v2";
     type Intent = Intent;
     type Work = Position;
-    type Reply = Result<(Arc<OutboxPage>, Arc<CommandPage>)>;
+    type Reply = (Position, Result<(Arc<OutboxPage>, Arc<CommandPage>)>);
+    type ExpectedReply = Position;
     type Fact = Fact;
     type Metric = UiMetric;
     type View = CommandPanelState;
+    fn expected(work: &Position) -> Position {
+        *work
+    }
+    fn accepts(&self, id: TaskId, expected: &Position, (position, result): &Self::Reply) -> bool {
+        self.state.available()
+            && self.reading == Some(id)
+            && expected == &self.position
+            && position == expected
+            && match result {
+                Err(_) => true,
+                Ok((outbox, owner)) => {
+                    outbox
+                        .entries
+                        .iter()
+                        .all(|row| row.target == self.state.runtime.target)
+                        && (self.state.has_owner_page || owner.entries.is_empty())
+                }
+            }
+    }
     fn view(&self) -> Self::View {
+        #[cfg(test)]
+        crate::pages::contract::projected();
         self.state.clone()
     }
     fn metrics(
@@ -354,7 +450,9 @@ impl Feature for Panel {
             return;
         }
         let intent = match input {
-            Input::Receive { reply, .. } => {
+            Input::Receive {
+                reply: (_, reply), ..
+            } => {
                 self.reading = None;
                 self.state.refreshing = false;
                 match reply {
@@ -380,7 +478,9 @@ impl Feature for Panel {
                 }
                 let previous = &self.state.runtime;
                 let route = |s: &RuntimeSnapshot| s.route.as_ref().map(|r| r.generation);
-                if route(snapshot) < route(previous) {
+                if route(snapshot) < route(previous)
+                    || (route(snapshot) == route(previous) && snapshot.sequence < previous.sequence)
+                {
                     return;
                 }
                 if route(snapshot) != route(previous)

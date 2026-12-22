@@ -1,43 +1,39 @@
-//! A visible page has one replaceable read and zero or more watchers. Newer
-//! navigation supersedes an unfinished read. Mutations never enter this slot.
-use crate::{UiMetric, UiMetrics};
+//! A visible page has a single replaceable read and independent observers.
+//! Durable actions use their own drivers and never enter this coalescing slot.
+use crate::{
+    UiMetric, UiMetrics,
+    writer::{Writer, states},
+};
 use futures::stream::BoxStream;
-use rust_state::{Admission, Effect, Feature, Input, Store, TaskId};
+use rust_state::{Admission, Effect, Feature, Input, TaskId};
+use std::sync::Mutex;
 use tokio::sync::watch;
 
 pub(crate) struct Pages<S: Feature> {
-    values: watch::Sender<Store<S>>,
+    writer: Mutex<Writer<S>>,
+    values: watch::Receiver<S::View>,
     read: watch::Sender<Option<(TaskId, S::Work)>>,
-    metrics: UiMetrics,
 }
 
 impl<S> Pages<S>
 where
-    S: Feature<Metric = UiMetric> + Send + Sync + 'static,
-    S::View: Send + 'static,
+    S: Feature<Metric = UiMetric, View: Clone + PartialEq + Send + Sync + 'static>,
 {
     pub fn new(initial: S, metrics: UiMetrics) -> Self {
+        let (writer, values) = Writer::new(initial, metrics);
         Self {
-            values: watch::channel(Store::new(initial)).0,
+            writer: Mutex::new(writer),
+            values,
             read: watch::channel(None).0,
-            metrics,
         }
     }
 
     pub fn current(&self) -> S::View {
-        self.values.borrow().state().view()
+        self.values.borrow().clone()
     }
 
     pub fn states(&self, closed: fn(&S::View) -> bool) -> BoxStream<'static, S::View> {
-        let mut values = self.values.subscribe();
-        Box::pin(async_stream::stream! {
-            loop {
-                let value = values.borrow_and_update().state().view();
-                let end = closed(&value);
-                yield value;
-                if end || values.changed().await.is_err() { break; }
-            }
-        })
+        states(self.values.clone(), closed)
     }
 
     pub fn reads(&self) -> watch::Receiver<Option<(TaskId, S::Work)>> {
@@ -47,7 +43,7 @@ where
     }
 
     pub fn active(&self, id: TaskId) -> bool {
-        self.values.borrow().pending().contains(&id)
+        self.writer.lock().unwrap().hub.pending().contains(&id)
     }
 
     pub fn send(&self, intent: S::Intent) -> Vec<S::Fact> {
@@ -59,27 +55,107 @@ where
     }
 
     fn apply(&self, input: Input<S::Intent, S::Reply>) -> Vec<S::Fact> {
-        let mut facts = Vec::new();
-        self.values.send_if_modified(|store| {
-            let tx = store.dispatch(input);
-            if tx.step.admission != Admission::Applied {
-                return false;
-            }
-            self.metrics.record(tx.metrics);
-            facts = tx.step.facts;
-            debug_assert!(store.pending().len() <= 1);
-            for effect in tx.step.effects {
-                match effect {
-                    Effect::Run { id, work } => {
-                        self.read.send_replace(Some((id, work)));
-                    }
-                    Effect::Cancel { .. } => {
-                        self.read.send_replace(None);
-                    }
+        let mut writer = self.writer.lock().unwrap();
+        let batch = writer.apply(input);
+        // Publish the final slot once. A cancelled read yields to its replacement
+        // without an intermediate wakeup, even when the projection is unchanged.
+        let completed = batch.step.admission == Admission::Applied
+            && matches!(batch.input, Input::Receive { .. });
+        let mut update = completed.then_some(None);
+        for effect in batch.step.effects {
+            match effect {
+                Effect::Run { id, work } => {
+                    assert!(matches!(update, None | Some(None)), "parallel page reads");
+                    update = Some(Some((id, work)));
                 }
+                Effect::Cancel { .. } => update = Some(None),
+                Effect::Notify { .. } => unreachable!("page reads require completion"),
             }
-            true
+        }
+        if let Some(slot) = update {
+            self.read.send_replace(slot);
+        }
+        batch.step.facts
+    }
+}
+
+/// A cancelled select branch drops its business future immediately. The
+/// session retains this owner outside select so replacement and shutdown
+/// both wait for the transport's actual asynchronous cleanup.
+#[derive(Default)]
+pub(crate) struct ReadOwner {
+    context: Option<rust_runtime::CallContext>,
+    failure: Option<crate::UiError>,
+}
+
+impl ReadOwner {
+    pub async fn run<T>(
+        &mut self,
+        read: impl Future<Output = crate::Result<T>>,
+    ) -> crate::Result<T> {
+        self.drain().await;
+        let context = self.context.insert(rust_runtime::CallContext::default());
+        let result = context
+            .run(read)
+            .await
+            .map_err(|_| crate::UiError::closed());
+        self.drain().await;
+        result?
+    }
+
+    async fn drain(&mut self) {
+        if let Some(context) = &self.context
+            && let Err(error) = context.wait_cleanup().await
+        {
+            self.failure
+                .get_or_insert_with(|| crate::UiError::new("Internal", error.to_string()));
+        }
+        self.context = None;
+    }
+
+    pub async fn finish(mut self) -> crate::Result<()> {
+        self.drain().await;
+        self.failure.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod contract;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::FutureExt;
+    use std::cell::Cell;
+
+    #[test]
+    fn cancelled_read_and_dropped_drain_waiter_keep_the_transport_slot_occupied() {
+        let (release, released) = tokio::sync::oneshot::channel();
+        let mut owner = ReadOwner::default();
+        let old = owner.run(async move {
+            rust_runtime::current_context()
+                .unwrap()
+                .defer_cleanup_result(async move {
+                    let _ = released.await;
+                    Err(std::io::Error::other("test cleanup failed"))
+                })
+                .unwrap();
+            std::future::pending::<crate::Result<()>>().await
         });
-        facts
+        assert!(old.now_or_never().is_none());
+        let started = Cell::new(false);
+        let replacement = || async {
+            started.set(true);
+            Ok(())
+        };
+        assert!(owner.run(replacement()).now_or_never().is_none());
+        assert!(!started.get());
+        release.send(()).unwrap();
+        assert_eq!(owner.run(replacement()).now_or_never(), Some(Ok(())));
+        assert!(started.get());
+        assert_eq!(
+            owner.finish().now_or_never().unwrap().unwrap_err().code,
+            "Internal"
+        );
     }
 }

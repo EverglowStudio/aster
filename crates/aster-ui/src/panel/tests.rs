@@ -243,27 +243,33 @@ fn receipt_navigation_supersedes_background_reads_and_preserves_both_cursors() {
         runtime.sequence += 1;
         Intent::Observe(Arc::new(runtime.clone()))
     };
-    let pages = |outbox, owner| {
+    let pages = |after: (u64, u64), outbox, owner| {
         let mut row = receipt(CommandStatus::Completed);
         row.accepted_sequence = owner;
-        Ok((
-            Arc::new(OutboxPage {
-                entries: vec![], // A target-filtered page still advances the storage cursor.
-                through: outbox,
-                has_more: true,
-            }),
-            Arc::new(CommandPage {
-                entries: vec![row],
-                through: owner,
-                has_more: true,
-            }),
-        ))
+        (
+            Position {
+                outbox: after.0,
+                owner: after.1,
+            },
+            Ok((
+                Arc::new(OutboxPage {
+                    entries: vec![], // A target-filtered page still advances the storage cursor.
+                    through: outbox,
+                    has_more: true,
+                }),
+                Arc::new(CommandPage {
+                    entries: vec![row],
+                    through: owner,
+                    has_more: true,
+                }),
+            )),
+        )
     };
 
     assert!(panel.send(Intent::Refresh).view.refreshing);
     let first = panel.send(wake());
     assert!(first.view.refreshing);
-    let shown = panel.receive(read(&first.step, (0, 0)), pages(64, 17));
+    let shown = panel.receive(read(&first.step, (0, 0)), pages((0, 0), 64, 17));
     assert!(!shown.view.refreshing && shown.view.outbox.has_more && shown.view.owner.has_more);
 
     // The host can tap Next on the displayed page after a wake starts another read.
@@ -272,40 +278,60 @@ fn receipt_navigation_supersedes_background_reads_and_preserves_both_cursors() {
     let pending = read(&next.step, (64, 0));
     assert!(next.view.refreshing);
     assert!(panel.send(Intent::NextOutbox).step.effects.is_empty());
-    let old = panel.receive(background, pages(64, 17));
+    let old = panel.receive(background, pages((0, 0), 64, 17));
     assert_eq!(old.step.admission, Admission::Stale);
     assert!(old.view.refreshing);
 
     let updated = panel.send(wake());
     assert!(updated.view.refreshing);
     assert!(panel.send(Intent::NextOwner).step.effects.is_empty());
-    let stale = panel.receive(pending, pages(128, 17));
+    let stale = panel.receive(pending, pages((64, 0), 128, 17));
     assert_eq!(stale.step.admission, Admission::Stale);
-    let shown = panel.receive(read(&updated.step, (64, 0)), pages(128, 17));
+    let shown = panel.receive(read(&updated.step, (64, 0)), pages((64, 0), 128, 17));
     assert!(!shown.view.refreshing);
     assert_eq!(shown.view.outbox.through, 128);
 
     let _ = read(&panel.send(wake()).step, (64, 0));
     let owner = panel.send(Intent::NextOwner);
     assert!(owner.view.refreshing);
-    let shown = panel.receive(read(&owner.step, (64, 17)), pages(128, 34));
+    let id = read(&owner.step, (64, 17));
+    for wrong in [(64, 0), (0, 17)] {
+        let rejected = panel.receive(id, pages(wrong, 128, 34));
+        assert_eq!(rejected.step.admission, Admission::InvalidReply);
+        assert!(panel.pending().contains(&id));
+        assert_eq!(rejected.view.owner.through, 17);
+    }
+    let shown = panel.receive(id, pages((64, 17), 128, 34));
     assert_eq!(shown.view.owner.through, 34);
     let _ = read(&panel.send(wake()).step, (64, 17));
     let next = read(&panel.send(Intent::NextOutbox).step, (128, 17));
     let refresh = panel.send(Intent::Refresh);
     assert!(refresh.view.refreshing);
     assert!(panel.send(Intent::NextOutbox).step.effects.is_empty());
-    let stale = panel.receive(next, pages(192, 34));
+    let stale = panel.receive(next, pages((128, 17), 192, 34));
     assert_eq!(stale.step.admission, Admission::Stale);
-    let reset = panel.receive(read(&refresh.step, (0, 0)), pages(64, 17));
+    let reset = panel.receive(read(&refresh.step, (0, 0)), pages((0, 0), 64, 17));
     assert!(!reset.view.refreshing && panel.pending().is_empty());
 
     let background = panel.send(wake());
     assert!(!background.view.refreshing);
     runtime.failure = Some(UiError::closed());
+    let mut obsolete = runtime.clone();
+    obsolete.failure = None;
+    obsolete.sequence -= 1;
     let lost = panel.send(Intent::Observe(Arc::new(runtime)));
     assert!(!lost.view.available() && panel.pending().is_empty());
-    let stale = panel.receive(read(&background.step, (0, 0)), pages(64, 17));
+    let restored = panel.send(Intent::Observe(Arc::new(obsolete)));
+    assert!(!restored.view.available());
+    let denied = panel.send(Intent::Begin {
+        id: "late-action".into(),
+        access: Access::Create {
+            node: "node".into(),
+            valid_title: true,
+        },
+    });
+    assert!(denied.step.facts.is_empty() && !denied.view.busy);
+    let stale = panel.receive(read(&background.step, (0, 0)), pages((0, 0), 64, 17));
     assert_eq!(stale.step.admission, Admission::Stale);
 }
 
@@ -416,4 +442,127 @@ fn routed_panels_keep_offline_admission_but_never_reconcile_a_thread() {
     assert!(store.send(check).step.facts.is_empty());
     let closed = store.send(Intent::Close).view;
     assert!(closed.check_binding("node").is_err());
+}
+
+#[test]
+fn two_cursors_replay_interrupted_reads_as_one_terminal_panel() {
+    use rust_state::Recorder;
+    use std::num::NonZeroUsize;
+    let mut tape = Recorder::new(Panel::new(snapshot(), true), NonZeroUsize::new(12).unwrap());
+    let first = tape.send(Intent::Refresh);
+    let [Effect::Run { id, work }] = first.step.effects.as_slice() else {
+        panic!("missing initial receipt read")
+    };
+    assert_eq!((work.outbox, work.owner), (0, 0));
+    let interrupted = UiError::new("Unavailable", "interrupted");
+    let failure = tape.receive(*id, (Position::default(), Err(interrupted.clone())));
+    assert_eq!(failure.view.error, Some(interrupted));
+    assert!(!failure.view.refreshing);
+    let next = tape.send(Intent::Refresh);
+    assert!(next.view.refreshing);
+    let [Effect::Run { id, .. }] = next.step.effects.as_slice() else {
+        panic!("missing refresh")
+    };
+    let closed = tape.send(Intent::Close);
+    assert_eq!(closed.step.effects, [Effect::Cancel { id: *id }]);
+    assert!(closed.view.closed);
+    assert!(!closed.view.can_submit());
+    assert_eq!(
+        tape.receive(*id, (Position::default(), Err(UiError::closed())))
+            .step
+            .admission,
+        Admission::Stale
+    );
+    let finished = tape.finish().replay().unwrap();
+    assert!(finished.state.closed && finished.reading.is_none());
+}
+
+#[test]
+fn restarted_daemon_revokes_old_authority_even_if_loss_was_coalesced() {
+    use crate::daemon_commands::ObservationCursor;
+    use aster_client::durable::DurableSnapshot;
+    let original = snapshot();
+    let token = original.current_live().unwrap().observation.requests[0]
+        .token
+        .clone();
+    let frame = |sequence, live: bool| DurableSnapshot {
+        target: original.target.clone(),
+        sequence,
+        live: live.then(|| original.current_live().unwrap().observation.clone()),
+        failure: None,
+        observation_error: None,
+        closed: false,
+    };
+    let mut cursor = ObservationCursor::default();
+    let old = cursor.reopen();
+    let authorized = cursor.accept(old, frame(900, true)).unwrap();
+    let mut panel = Store::new(Panel::new(authorized.clone(), true));
+    assert!(panel.state().state.can_answer("conversation", &token));
+    let current = cursor.reopen();
+    let revoked = cursor.accept(current, frame(1, false)).unwrap();
+    assert!(revoked.sequence > authorized.sequence);
+    assert!(revoked.route.is_none());
+    let revoked = panel.send(Intent::Observe(Arc::new(revoked)));
+    assert!(!revoked.view.can_answer("conversation", &token));
+    assert!(cursor.accept(old, frame(901, true)).is_none());
+    assert!(cursor.accept(current, frame(0, true)).is_none());
+    let late = panel.send(Intent::Observe(Arc::new(authorized)));
+    assert!(!late.view.can_answer("conversation", &token));
+    let restored = cursor.accept(current, frame(2, true)).unwrap();
+    let restored = panel.send(Intent::Observe(Arc::new(restored)));
+    assert!(restored.view.can_answer("conversation", &token));
+}
+
+#[test]
+fn two_readers_project_once_and_complete_the_replacement_receipt_read() {
+    let shown = crate::pages::contract::two_readers(
+        Panel::new(snapshot(), true),
+        Intent::NextOutbox,
+        Intent::Refresh,
+        |position| {
+            assert_eq!(position, Position::default());
+            (
+                position,
+                Ok((
+                    Arc::new(OutboxPage {
+                        entries: vec![],
+                        through: 3,
+                        has_more: true,
+                    }),
+                    Arc::new(CommandPage {
+                        entries: vec![],
+                        through: 4,
+                        has_more: true,
+                    }),
+                )),
+            )
+        },
+        |v| v.refreshing,
+        UiMetric::ReceiptPage,
+    );
+    assert_eq!((shown.outbox.through, shown.owner.through), (3, 4));
+    assert!(shown.error.is_none() && !shown.busy);
+}
+
+#[test]
+fn background_read_delivers_its_fact_even_when_both_pages_are_identical() {
+    use futures::{FutureExt, StreamExt};
+    let metrics = UiMetrics::new();
+    metrics.set_enabled(true);
+    let pages = Pages::new(Panel::new(snapshot(), true), metrics.clone());
+    let mut reads = pages.reads();
+    let mut next = snapshot();
+    next.sequence += 1;
+    pages.send(Intent::Observe(Arc::new(next)));
+    let (id, position) = reads.borrow_and_update().clone().unwrap();
+    let mut values = pages.states(|v| v.closed);
+    let before = values.next().now_or_never().unwrap().unwrap();
+    assert!(!before.refreshing);
+    pages.receive(
+        id,
+        (position, Ok((before.outbox.clone(), before.owner.clone()))),
+    );
+    assert!(values.next().now_or_never().is_none());
+    assert_eq!(metrics.drain().events, [UiMetric::ReceiptPage]);
+    assert!(!pages.active(id));
 }

@@ -18,7 +18,7 @@ impl AsterDaemonControl {
     // waiter is cancelled before it receives the response.
     async fn source_change<T, F>(
         &self,
-        operation: impl FnOnce(DaemonClient, Arc<AsterWorkspace>) -> F + Send + 'static,
+        operation: impl FnOnce(Arc<AsterWorkspace>) -> F + Send + 'static,
     ) -> Result<T, AsterError>
     where
         T: Clone + Send + Sync + 'static,
@@ -26,11 +26,11 @@ impl AsterDaemonControl {
     {
         let permit = self.library.opening.clone().read_owned().await;
         let workspace = self.library.clone().workspace()?;
-        let daemon = self.daemon()?.clone();
+        self.daemon()?;
         weft_core::task::Owned::observe(
             async move {
                 let _permit = permit;
-                operation(daemon, workspace).await
+                operation(workspace).await
             },
             || {
                 Err(aster_ui::UiError::new(
@@ -61,19 +61,16 @@ impl AsterDaemonControl {
             relative_path,
             kind,
         };
-        self.source_change(move |daemon, workspace| async move {
-            draft
-                .inner
-                .publish(&daemon, &workspace.inner, request)
-                .await
+        self.source_change(move |workspace| async move {
+            draft.inner.publish(&workspace.inner, request).await
         })
         .await
     }
 
     pub async fn stop_publishing(&self, selection_id: String) -> Result<(), AsterError> {
-        self.source_change(move |daemon, workspace| async move {
-            workspace.inner.deselect(&daemon, selection_id).await
-        })
+        self.source_change(
+            move |workspace| async move { workspace.inner.deselect(selection_id).await },
+        )
         .await
     }
 }

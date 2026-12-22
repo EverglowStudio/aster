@@ -72,6 +72,7 @@ impl From<weft_core::items::ItemError> for Failure {
             ItemError::NotFound => "NotFound",
             ItemError::Conflict => "Conflict",
             ItemError::BodyNotReady => "BodyNotReady",
+            ItemError::Fenced => "Fenced",
             ItemError::StaleVersion => "StaleVersion",
             ItemError::Capacity => "Capacity",
             ItemError::Schema => "Schema",

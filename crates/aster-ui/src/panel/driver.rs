@@ -404,6 +404,7 @@ async fn run(session: Arc<Session>) -> Result<()> {
             }
         }
     };
+    let mut owner = crate::pages::ReadOwner::default();
     let read = async {
         let mut reads = session.pages.reads();
         while reads.changed().await.is_ok() {
@@ -412,8 +413,8 @@ async fn run(session: Arc<Session>) -> Result<()> {
             };
             // Accepted RPCs retain their permit until completion. Coalesce wakes
             // during a read instead of repeatedly starting unobserved calls.
-            let result = session.endpoint.read(position).await;
-            session.pages.receive(id, result);
+            let result = owner.run(session.endpoint.read(position)).await;
+            session.pages.receive(id, (position, result));
         }
     };
     tokio::select! {
@@ -424,11 +425,12 @@ async fn run(session: Arc<Session>) -> Result<()> {
     }
     session.stop.cancel();
     drop(changes);
+    let cleanup = owner.finish().await;
     let call = session.call.lock().unwrap().take();
     let result = match call {
         Some(call) => call.wait().await,
         None => Ok(()),
     };
     session.pages.send(Intent::Close);
-    result
+    result.and(cleanup)
 }

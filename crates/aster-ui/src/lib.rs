@@ -12,6 +12,7 @@ mod turn;
 mod types;
 mod window;
 mod workspace;
+mod writer;
 
 pub use catalog::ConversationUi;
 pub use command_runtime::*;

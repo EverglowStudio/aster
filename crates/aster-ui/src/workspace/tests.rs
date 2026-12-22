@@ -203,3 +203,108 @@ fn reader_recovery_depends_only_on_the_current_scope_and_survives_first_open_fai
     assert!(closed.view.cleanup_error.is_some() && closed.view.selected.is_none());
     assert!(store.send(Intent::Reload).step.effects.is_empty());
 }
+
+#[test]
+fn changed_project_retires_links_and_mismatched_listings_do_not_consume_the_read() {
+    use rust_state::Recorder;
+    use std::num::NonZeroUsize;
+    let mut store = Recorder::from_store(page(), NonZeroUsize::new(16).unwrap());
+    let scope = store.state().view.scope;
+    let _ = store.send(Intent::Follow(scope, "private-link".into()));
+    let old = task(store.store());
+    let _ = store.send(Intent::Project(Some("other".into())));
+    let current = task(store.store());
+    assert_ne!(old, current);
+    assert_eq!(
+        store.receive(old, links(None, true)).step.admission,
+        Admission::Stale
+    );
+    let update = store.send(Intent::Observed(scope, observed("a", UiPhase::Ready)));
+    assert!(update.view.document.is_none() && update.view.selected.is_none());
+    let lists = |item: &str| {
+        Arc::new(Listings {
+            project: Some(ProjectRef {
+                item_id: item.into(),
+                project_id: "other-project".into(),
+                title: "Other".into(),
+                execution_node_id: "other-node".into(),
+            }),
+            ..Default::default()
+        })
+    };
+    for wrong in [
+        links(None, true),
+        Ok(Found::Listed(lists("p"), None)),
+        Ok(Found::Listed(lists("other"), Some(source("a")))),
+    ] {
+        let rejected = store.receive(current, wrong);
+        assert_eq!(rejected.step.admission, Admission::InvalidReply);
+        assert!(store.store().pending().contains(&current));
+        assert!(!rejected.view.lists.can_manage);
+    }
+    let loaded = store.receive(current, Ok(Found::Listed(lists("other"), None)));
+    assert_eq!(loaded.step.admission, Admission::Applied);
+    assert_eq!(loaded.view.lists.project.as_ref().unwrap().item_id, "other");
+    assert!(!loaded.view.lists.can_manage && !loaded.view.loading);
+    assert!(store.store().check().is_ok());
+    let replayed = store.finish().replay().unwrap();
+    assert!(replayed.view.document.is_none() && replayed.selection.key().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_read_only_workspace_cannot_acquire_management_from_its_displayed_sources() {
+    use weft_core::{client::Client, service::Owner};
+    let owner = Owner::open("sqlite::memory:").await.unwrap();
+    let client = Client::direct(owner.clone());
+    let catalog = DocumentCatalog::new(client.clone(), "fixture".into()).unwrap();
+    let workspace = Workspace::open(catalog);
+    let draft = SourceDraft::default();
+    let publish = draft
+        .publish(
+            &workspace,
+            SourceRequest {
+                root: "/private/fixture".into(),
+                relative_path: "source".into(),
+                kind: aster_client::SelectionKind::File,
+                title: "fixture".into(),
+            },
+        )
+        .await;
+    assert_eq!(publish.unwrap_err().code, "PermissionDenied");
+    assert_eq!(
+        workspace.deselect("old".into()).await.unwrap_err().code,
+        "PermissionDenied"
+    );
+    workspace.close().await.unwrap();
+    assert!(workspace.current().closed);
+    assert_eq!(
+        workspace.deselect("old".into()).await.unwrap_err().code,
+        "Closed"
+    );
+    client.close().await;
+    owner.close().await.unwrap();
+}
+
+#[test]
+fn two_readers_project_once_and_complete_the_replacement_project_read() {
+    let shown = crate::pages::contract::two_readers(
+        Browser::default(),
+        Intent::NextProjects,
+        Intent::Refresh,
+        |read| {
+            assert_eq!(read, Read::List(Position::default(), None));
+            Ok(Found::Listed(
+                Arc::new(Listings {
+                    next_project: Some("more".into()),
+                    ..Default::default()
+                }),
+                None,
+            ))
+        },
+        |v| v.loading,
+        UiMetric::ProjectPage,
+    );
+    assert_eq!(shown.lists.next_project.as_deref(), Some("more"));
+    assert!(shown.error.is_none() && shown.selected.is_none());
+}
