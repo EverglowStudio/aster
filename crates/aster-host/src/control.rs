@@ -503,6 +503,8 @@ impl wire::SourceControl for Control {
 
 #[cfg(test)]
 mod tests {
+    mod publication;
+
     use super::*;
     use futures::StreamExt;
     use tokio::sync::Notify;
