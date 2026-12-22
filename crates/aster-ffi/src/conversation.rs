@@ -1,8 +1,8 @@
 //! Product conversation bindings. Native execution is supplied by a real client, never embedded.
 pub mod durable;
-mod panel;
+pub mod panel;
 pub use panel::*;
-mod window;
+pub mod window;
 pub use durable::*;
 pub use window::*;
 

@@ -1,6 +1,6 @@
 //! Read-only product sessions and a separate, local-only source control capability.
-mod publication;
-mod workspace;
+pub mod publication;
+pub mod workspace;
 use crate::{
     mobile::{CloseResult, LibraryClose, MobileRuntime, close_result, failure, route_error},
     *,
