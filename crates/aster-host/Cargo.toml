@@ -16,7 +16,7 @@ aster-core = { path = "../aster-core" }
 aster-codex = { path = "../aster-codex" }
 aster-runtime = { path = "../aster-runtime" }
 aster-ui = { path = "../aster-ui" }
-weft-host = { git = "https://github.com/EverglowStudio/weft.git", rev = "76293c6f1c4bc7b0782646f316b4ec2dea28da91" }
+weft-host = { git = "https://github.com/EverglowStudio/weft.git", rev = "ea47ffb61d3694487059507fab0d63014a828cf7" }
 weft-core.workspace = true
 weft-storage.workspace = true
 weft-host-logging.workspace = true
@@ -42,6 +42,6 @@ path = "src/bin/aster-server.rs"
 required-features = ["postgres"]
 
 [target.'cfg(all(unix, not(target_os = "ios"), not(target_arch = "wasm32")))'.dev-dependencies]
-weft-host = { git = "https://github.com/EverglowStudio/weft.git", rev = "76293c6f1c4bc7b0782646f316b4ec2dea28da91", features = ["test-support"] }
+weft-host = { git = "https://github.com/EverglowStudio/weft.git", rev = "ea47ffb61d3694487059507fab0d63014a828cf7", features = ["test-support"] }
 tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
